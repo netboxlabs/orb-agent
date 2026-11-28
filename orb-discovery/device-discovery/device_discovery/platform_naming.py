@@ -28,14 +28,11 @@ def render_platform_name(template: str, os_version: str) -> str:
     A long ``os_version`` is shortened so that the name fits ``PLATFORM_NAME_MAX``
     with the template's own text intact: cutting the rendered name instead would
     drop text after ``{os_version}`` (``{os_version} Fabric Engine``), and two OS
-    families could end up with the same name.
+    families could end up with the same name. ``platform_template_problem``
+    guarantees a single ``{os_version}`` and room for at least one character of it.
     """
-    pieces = template.split(_PLACEHOLDER)
-    count = len(pieces) - 1
-    if not count:
-        return template
-    room = max(PLATFORM_NAME_MAX - len("".join(pieces)), 0) // count
-    return os_version[:room].join(pieces)
+    room = max(PLATFORM_NAME_MAX - len(template.replace(_PLACEHOLDER, "")), 0)
+    return template.replace(_PLACEHOLDER, os_version[:room])
 
 
 def platform_template_problem(template: str) -> str | None:
@@ -45,7 +42,7 @@ def platform_template_problem(template: str) -> str | None:
     Rejects: empty/whitespace; placeholders other than ``{os_version}``
     (including attribute access / format specs); a missing ``{os_version}``
     (without it the template is a fixed name, which ``defaults.device.platform``
-    covers); stray or unbalanced braces; and a template that is nothing but
+    covers) or more than one; stray or unbalanced braces; and a template that is nothing but
     ``{os_version}`` or whose other text vanishes from the slug (``--- {os_version}``,
     an OS name without ASCII letters or digits) or leaves no room for the version
     within ``PLATFORM_NAME_MAX``. NetBox identifies a platform by its name and by its slug
@@ -63,6 +60,8 @@ def platform_template_problem(template: str) -> str | None:
             return f"unknown placeholder {{{tok}}}"
     if "os_version" not in tokens:
         return "template must include the {os_version} placeholder"
+    if tokens.count("os_version") > 1:
+        return "template must include the {os_version} placeholder only once"
     residual = template.replace(_PLACEHOLDER, "")
     if "{" in residual or "}" in residual:
         return "template has stray or unbalanced braces"

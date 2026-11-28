@@ -817,6 +817,9 @@ def test_platform_name_template_missing_os_version(sample_device_info, sample_de
         ("OS {} {os_version}", "unknown placeholder {}"),
         ("OS {os_version", "must include the {os_version}"),
         ("OS {os_version}}", "stray or unbalanced braces"),
+        # {os_version} more than once: no use, and it would split the room for the version
+        ("{os_version} OS {os_version}", "only once"),
+        ("x" * 99 + "{os_version}{os_version}", "only once"),
         # attribute / item access, conversions and format specs (str.format injection)
         ("OS {os_version.__class__}", "disallowed placeholder"),
         ("OS {os_version[0]}", "disallowed placeholder"),
@@ -840,14 +843,6 @@ def test_platform_name_template_long_os_version_keeps_text(sample_device_info, s
     assert len(name) == 100
     assert "Fabric Engine" in name
     assert name.replace("Fabric Engine", "").strip() == "9" * 86
-
-
-def test_render_platform_name_shares_room_between_placeholders():
-    """With {os_version} twice, each copy gets an equal share of the room left."""
-    from device_discovery.platform_naming import render_platform_name
-
-    name = render_platform_name("{os_version} OS {os_version}", "9" * 150)
-    assert name == "9" * 48 + " OS " + "9" * 48
 
 
 def test_platform_name_template_text_must_leave_room():
