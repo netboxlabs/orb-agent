@@ -1,5 +1,3 @@
-# A model NDX catalogs is named as its NDX device type, so the device binds to
-# the imported type; the others keep their existing name.
 devices:
   # Dell EMC OS10 switches, from DELLEMC-OS10-PRODUCTS-MIB
   # (enterprise 674.11000.5000.100.2).

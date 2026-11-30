@@ -4,8 +4,6 @@
 #    HM2-PRODUCTS-MIB
 #  - OWL industrial cellular routers under .248.40 from HIRSCHMANN-WAN-PRODUCTS-MIB
 # The bare hm2ProductsMib module anchor is excluded.
-# A model NDX catalogs is named as its NDX device type, so the device binds to
-# the imported type; the others keep their existing name.
 devices:
   .1.3.6.1.4.1.248.11.2.1.1.1: ees20-0600
   .1.3.6.1.4.1.248.11.2.1.1.2: ees25-0600

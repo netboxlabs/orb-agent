@@ -4,8 +4,6 @@
 # clean product names from BMC Configipedia's supported-SNMP-devices list and
 # line up with NDX device-type model: strings. The shared MINI-LINK radio OID
 # .1.3.6.1.4.1.193.223.2.1 (7 models) is collapsed to a family label.
-# A model NDX catalogs is named as its NDX device type, so the device binds to
-# the imported type.
 devices:
   .1.3.6.1.4.1.193.72.1400.20: ECN330
   .1.3.6.1.4.1.193.72.1400.40: ECN430

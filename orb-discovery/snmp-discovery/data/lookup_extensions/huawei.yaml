@@ -6,8 +6,6 @@
 # HUAWEI-MIB management/object subtrees and MIB-module registration anchors
 # (module, flash, configFile, *Mib, hwIas*, ...) are excluded — they are not
 # device sysObjectIDs and would otherwise surface as bogus model strings.
-# A model NDX catalogs is named as its NDX device type, so the device binds to
-# the imported type; the others keep their existing name.
 devices:
   .1.3.6.1.4.1.2011.2.1.1: atmAccess
   .1.3.6.1.4.1.2011.2.1.2.1: r8750

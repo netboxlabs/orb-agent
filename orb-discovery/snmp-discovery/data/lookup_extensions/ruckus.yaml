@@ -1,5 +1,3 @@
-# A model NDX catalogs is named as its NDX device type, so the device binds to
-# the imported type; the others keep their existing name.
 devices:
   .1.3.6.1.4.1.25053.3.1.4.74: ruckusT300
   .1.3.6.1.4.1.25053.3.1.4.67: ruckusR300
