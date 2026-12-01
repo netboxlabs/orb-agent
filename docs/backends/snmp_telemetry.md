@@ -149,7 +149,7 @@ Every poll also writes `snmp.target_up` for its target, under the policy's scope
 | `error` | Anything else, such as a host name that does not resolve. |
 
 - It carries no profile tag: those are read from the device, and a device that does not answer gives none.
-- `reason` makes a target's 0 and its 1 two series downstream. To read only the latest poll, query a range a little wider than one `metrics_interval`, such as `last_over_time(snmp_target_up[90s])` at `metrics_interval: 60`.
+- `reason` makes a target's 0 and its 1 two series downstream. A query over a range a little wider than one `metrics_interval`, such as `last_over_time(snmp_target_up[90s])` at `metrics_interval: 60`, limits how long an old outcome stays visible, but it reads each series separately: both outcomes can still appear for a short time after a change, so it does not select only the target's latest poll.
 - A policy over a prefix has one series at 0 for every address with no device behind it.
 - A profile symbol that would export as `snmp.target_up` is skipped with a warning, and a policy with no `metrics_interval`, which only receives traps, has none.
 
