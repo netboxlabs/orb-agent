@@ -127,7 +127,7 @@ names below.
 
 | Check | Workflow | What it checks |
 |-------|----------|----------------|
-| `agent-tests` | `tests.yaml` | `go test` for the agent, when `agent/`, `cmd/`, `go.mod`, `go.sum` or the root `Makefile` changes. Of `agent/docker/`, only `default_config.yaml` counts, because the tests load it. |
+| `agent-tests` | `tests.yaml` | `go test` for the agent, when `agent/`, `cmd/`, `go.mod`, `go.sum` or the root `Makefile` changes. Under `agent/docker/`, every file counts except `Dockerfile`, `orb-agent-entry.sh` and `stamp_version.py`: the tests load `default_config.yaml`, and a new file counts until it is excluded. |
 | `gnmi-discovery-tests`, `gnmi-telemetry-tests`, `network-discovery-tests`, `snmp-discovery-tests`, `snmp-telemetry-tests` | `<backend>-tests.yaml` | `go test` for that backend, when its directory changes, except its `docker/`. The tests of `gnmi-discovery`, `network-discovery` and `snmp-discovery` check the policy samples in their pages under `docs/backends/`, so those pages count too; for `network-discovery` and `snmp-discovery`, so do `docs/config_samples.md`, `docs/advanced_config/env_config.md` and `docs/configs/agent_yaml.md`. |
 | `device-discovery-tests`, `worker-tests` | `<backend>-tests.yaml` | `pytest` on Python 3.11 to 3.14 for that backend, when its directory changes. |
 | `lint` | `lint.yaml` | golangci-lint on the agent and each Go backend (the `go-lint (<dir>)` jobs) and Ruff on each Python backend (the `py-lint (<dir>)` jobs), when a Go or Python file, a `go.mod`, `go.sum` or `pyproject.toml`, or the lint configuration changes. |
@@ -140,11 +140,14 @@ names below.
 The workflows of a pull request from someone who has not contributed before
 wait for a maintainer to approve them, so its checks stay pending until then.
 
-The checks run when a pull request is opened, reopened or gets a new commit.
-Changing its base branch does not run them again: after retargeting a pull
-request to `develop`, push a commit, or close and reopen it. A head commit
-whose message contains `[skip ci]` runs no workflows, so its checks never
-report.
+The workflows that run on `pull_request` (the test and lint workflows,
+`Dependency Review` and `Build & Scan`) run when a pull request is opened,
+reopened or gets a new commit. Changing its base branch does not run them
+again: after retargeting a pull request to `develop`, push a commit, or close
+and reopen it. `Validate PR title` runs on `pull_request_target`, which
+includes edits, so it runs again after any change to the title or the base
+branch. A head commit whose message contains `[skip ci]` runs none of the
+`pull_request` workflows, so their checks never report.
 
 ### When a check fails
 
