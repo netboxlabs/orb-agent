@@ -7,7 +7,7 @@ on:
   push:
     branches-ignore:
       - release
-    paths: &lint-paths
+    paths:
       - "**/*.go"
       - "**/*.py"
       - "**/go.mod"
@@ -16,15 +16,44 @@ on:
       - "**/.golangci.yaml"
       - ".github/golangci.yaml"
       - ".github/workflows/lint.yaml"
+  # Every pull request runs this workflow, so the lint check always reports.
+  # The changes job decides whether the linters run.
   pull_request:
-    paths: *lint-paths
 
 permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      # A push is filtered by its trigger, so only a pull request is filtered here.
+      code: ${{ steps.filter.outputs.code || 'true' }}
+    steps:
+      - name: Filter changed paths
+        id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            code:
+              - "**/*.go"
+              - "**/*.py"
+              - "**/go.mod"
+              - "**/go.sum"
+              - "**/pyproject.toml"
+              - "**/.golangci.yaml"
+              - ".github/golangci.yaml"
+              - ".github/workflows/lint.yaml"
+
   go-lint:
     name: go-lint (${{ matrix.dir }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     env:
       GOWORK: "off"
@@ -67,6 +96,8 @@ jobs:
 
   py-lint:
     name: py-lint (${{ matrix.dir }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -92,3 +123,46 @@ jobs:
         # extra packages like device-discovery's custom_napalm/ are covered too.
         # Blocking (no continue-on-error) so Python lint actually gates, like go-lint.
         run: ruff check --output-format=github .
+
+  # The result check, the one to require on develop, in place of the matrix
+  # names: a skipped matrix job reports no go-lint (<dir>) names, and the set of
+  # names changes whenever a directory is added. It runs even when the run is
+  # cancelled: a skipped check counts as passing, so a cancelled lint has to
+  # fail it instead. Only a pull request run posts it under that name; a push
+  # run on the same commit appends its event, so it cannot stand in.
+  lint:
+    name: ${{ github.event_name == 'pull_request' && 'lint' || format('lint ({0})', github.event_name) }}
+    needs: [changes, go-lint, py-lint]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Result
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          GO_LINT: ${{ needs.go-lint.result }}
+          PY_LINT: ${{ needs.py-lint.result }}
+        run: |
+          if [ "$CHANGES" != success ]; then
+            echo "::error::The changes job ended $CHANGES."
+            exit 1
+          fi
+          if [ "$CODE" != true ]; then
+            echo "No Go or Python source or lint config changed, so lint did not run."
+            exit 0
+          fi
+          failed=0
+          if [ "$GO_LINT" != success ]; then
+            echo "::error::go-lint ended $GO_LINT. See the go-lint (<dir>) jobs in this run."
+            failed=1
+          fi
+          if [ "$PY_LINT" != success ]; then
+            echo "::error::py-lint ended $PY_LINT. See the py-lint (<dir>) jobs in this run."
+            failed=1
+          fi
+          if [ "$failed" = 1 ]; then
+            exit 1
+          fi
+          echo "Lint passed."

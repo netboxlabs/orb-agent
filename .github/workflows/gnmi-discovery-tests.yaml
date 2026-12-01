@@ -6,14 +6,16 @@ on:
       - release
     paths:
       - "orb-discovery/gnmi-discovery/**"
+      - "docs/backends/gnmi_discovery.md"
       - "!orb-discovery/gnmi-discovery/docker/**"
+  # Every pull request runs this workflow, so its result check always reports.
+  # The changes job decides whether the tests run.
   pull_request:
-    paths:
-      - "orb-discovery/gnmi-discovery/**"
-      - "!orb-discovery/gnmi-discovery/docker/**"
 
+# One group per ref. Every pull request runs this workflow, and a group shared
+# by all refs would cancel one pull request's queued run when another queued.
 concurrency:
-  group: ${{ github.workflow }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -21,7 +23,67 @@ permissions:
   pull-requests: write
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      # A push is filtered by its trigger, and a dispatch always tests, so only
+      # a pull request is filtered here.
+      code: ${{ steps.filter.outputs.code || 'true' }}
+    steps:
+      - name: Filter changed paths
+        id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          # A file counts when an include pattern matches it and no "!" pattern does.
+          predicate-quantifier: some-with-excludes
+          filters: |
+            code:
+              - "orb-discovery/gnmi-discovery/**"
+              - "docs/backends/gnmi_discovery.md"
+              - "!orb-discovery/gnmi-discovery/docker/**"
+              - ".github/workflows/gnmi-discovery-tests.yaml"
+              - ".github/workflows/_backend-test-go.yaml"
+
   test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/_backend-test-go.yaml
     with:
       app-name: gnmi-discovery
+
+  # The result check, the one to require on develop. It runs even when the run
+  # is cancelled: a skipped check counts as passing, so a cancelled test has to
+  # fail it instead. Only a pull request run posts it under that name; a push or
+  # dispatch run on the same commit appends its event, so it cannot stand in.
+  gnmi-discovery-tests:
+    name: ${{ github.event_name == 'pull_request' && 'gnmi-discovery-tests' || format('gnmi-discovery-tests ({0})', github.event_name) }}
+    needs: [changes, test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Result
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          if [ "$CHANGES" != success ]; then
+            echo "::error::The changes job ended $CHANGES."
+            exit 1
+          fi
+          if [ "$CODE" != true ]; then
+            echo "Nothing these tests cover changed, so they did not run."
+            exit 0
+          fi
+          if [ "$TEST" != success ]; then
+            echo "::error::The tests ended $TEST. See the test jobs in this run."
+            exit 1
+          fi
+          echo "The tests passed."

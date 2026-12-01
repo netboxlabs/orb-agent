@@ -106,3 +106,70 @@ should use the `repo` scope or be split into per-component PRs.
 - `docs(device-discovery): lead with supported driver and vendor counts`
 - `chore(deps): bump go.opentelemetry.io/otel/sdk`
 - `ci(repo): bump GitHub Actions to Node 24-compatible releases`
+
+## Checks on a pull request
+
+Pull requests to `develop` get the checks below. The result checks of the test
+and lint workflows (`agent-tests`, the `<backend>-tests` checks and `lint`) and
+`Dependency Review` report on every pull request. The others are skipped in the
+cases the table names.
+
+The test and lint workflows run on every pull request. Each starts with a
+`changes` job that compares the pull request's files with the paths the
+workflow covers. When none of them changed, the test or lint jobs are skipped
+and the workflow's result check passes. The result check fails when a test or
+lint job fails, is cancelled or times out. A test workflow also runs its tests
+when its own workflow file, or the reusable workflow it calls
+(`_backend-test-go.yaml` or `_backend-test-python.yaml`), changes. A push or
+manual run of these workflows names its result check after its event, for
+example `lint (push)`, so only the pull request's own run reports under the
+names below.
+
+| Check | Workflow | What it checks |
+|-------|----------|----------------|
+| `agent-tests` | `tests.yaml` | `go test` for the agent, when `agent/`, `cmd/`, `go.mod`, `go.sum` or the root `Makefile` changes. Of `agent/docker/`, only `default_config.yaml` counts, because the tests load it. |
+| `gnmi-discovery-tests`, `gnmi-telemetry-tests`, `network-discovery-tests`, `snmp-discovery-tests`, `snmp-telemetry-tests` | `<backend>-tests.yaml` | `go test` for that backend, when its directory changes, except its `docker/`. The tests of `gnmi-discovery`, `network-discovery` and `snmp-discovery` check the policy samples in their pages under `docs/backends/`, so those pages count too; for `network-discovery` and `snmp-discovery`, so do `docs/config_samples.md`, `docs/advanced_config/env_config.md` and `docs/configs/agent_yaml.md`. |
+| `device-discovery-tests`, `worker-tests` | `<backend>-tests.yaml` | `pytest` on Python 3.11 to 3.14 for that backend, when its directory changes. |
+| `lint` | `lint.yaml` | golangci-lint on the agent and each Go backend (the `go-lint (<dir>)` jobs) and Ruff on each Python backend (the `py-lint (<dir>)` jobs), when a Go or Python file, a `go.mod`, `go.sum` or `pyproject.toml`, or the lint configuration changes. |
+| `Dependency Review` | `dependency-review.yml` | Fails when the pull request adds a runtime dependency with a known High or Critical vulnerability. |
+| `Build & Scan` | `build.yaml` | Builds the agent image and scans it with Trivy. Fails on a Critical or High vulnerability that has a fix. It does not run when the pull request changes only `docs/` or Markdown files. |
+| `Trivy` | Code scanning | Shows the Trivy findings that `Build & Scan` uploads to code scanning. The gate is `Build & Scan`, not this check. |
+| `Analyze (actions)`, `Analyze (go)`, `Analyze (python)`, `CodeQL` | CodeQL default setup | CodeQL analysis. `CodeQL` fails when the change adds a code scanning alert at or above the repository's severity threshold. Default setup does not analyse pull requests from forks, so these checks are missing on them. |
+| `Validate PR title` | `pr-title-lint.yaml` | The [PR title convention](#pr-title-convention-enforced). |
+
+The workflows of a pull request from someone who has not contributed before
+wait for a maintainer to approve them, so its checks stay pending until then.
+
+The checks run when a pull request is opened, reopened or gets a new commit.
+Changing its base branch does not run them again: after retargeting a pull
+request to `develop`, push a commit, or close and reopen it. A head commit
+whose message contains `[skip ci]` runs no workflows, so its checks never
+report.
+
+### When a check fails
+
+- **`agent-tests` or a `<backend>-tests` check.** Open the failing test job in
+  the same run (`go-test`, `test / go-test` or `test / tests (3.x)`) and read
+  the test output. To run the tests locally, use `make test` at the repository
+  root for the agent, `make test` in the backend's directory for a Go backend,
+  or `pip install '.[test]' && pytest` in the backend's directory for a Python
+  backend. If the result check says the `changes` job failed, re-run the
+  workflow.
+- **`lint`.** Open the failing `go-lint (<dir>)` or `py-lint (<dir>)` job. For
+  Go, run `make fix-lint` in that directory. For Python, run
+  `ruff check --fix .` in that directory with Ruff 0.15.10, the version CI
+  uses.
+- **`Dependency Review`.** The job summary lists each vulnerable dependency
+  and its advisory. A pull request from a branch in this repository also gets
+  a comment; one from a fork does not, because its token is read-only. Upgrade
+  to a version that fixes it, or use another dependency. If no fixed version
+  exists, ask a maintainer.
+- **`Build & Scan`.** The job summary lists the vulnerabilities in the image,
+  and so does a comment on a pull request from a branch in this repository.
+  Upgrade the package or the base image. An
+  accepted risk goes in `.trivyignore.yaml` with an expiry date and the reason,
+  as that file describes, and a maintainer reviews it.
+- **`CodeQL`.** Open the alert from the check's details and fix the code. If
+  you think the alert is wrong, explain why in the pull request and ask a
+  maintainer to review it.
+- **`Validate PR title`.** Edit the title. The check runs again.
