@@ -14,7 +14,6 @@ manufacturers:
   1588: Brocade
   6321: Calix
   2620: Check Point
-  1271: Ciena
   5951: Citrix
   20992: Cradlepoint
   3808: CyberPower
@@ -85,6 +84,8 @@ manufacturers:
   # Barracuda + phion (Barracuda AG)
   10704: Barracuda
   20632: Barracuda
+  1271: Ciena
+  6141: Ciena
   # Cisco — ciscoSystems + Meraki (NDX files Meraki device-types under Cisco)
   9: Cisco
   29671: Cisco
@@ -98,6 +99,7 @@ manufacturers:
   11: HPE
   232: HPE
   14823: HPE
+  23867: HPE
   37447: HPE
   47196: HPE
   # Juniper + Unisphere/ERX (acquired by Juniper)
