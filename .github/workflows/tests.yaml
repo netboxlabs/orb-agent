@@ -1,14 +1,20 @@
 name: Orb Agent - tests
 on:
+  # The same paths as the changes job's filter below, as GitHub globs: a later
+  # "!" pattern excludes what the earlier ones matched.
   push:
-    branches:
-      - "!release"
+    branches-ignore:
+      - release
     paths:
       - "agent/**"
       - "cmd/**"
       - "go.mod"
       - "go.sum"
-      - "!agent/docker/**"
+      - "Makefile"
+      - "!agent/docker/Dockerfile"
+      - "!agent/docker/orb-agent-entry.sh"
+      - "!agent/docker/stamp_version.py"
+      - ".github/workflows/tests.yaml"
   # Every pull request runs this workflow, so its result check always reports.
   # The changes job decides whether the tests run.
   pull_request:
@@ -19,8 +25,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
+# go-test posts the coverage comment on a pull request; nothing writes contents.
 permissions:
-  contents: write
+  contents: read
   pull-requests: write
 
 jobs:
@@ -31,8 +38,8 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      # Only a pull request is filtered here. The push trigger lists only a
-      # negated branch, so it matches no push.
+      # Only a pull request is filtered here. A push is filtered by the
+      # trigger's paths, so every push run tests.
       code: ${{ steps.filter.outputs.code || 'true' }}
     steps:
       - name: Filter changed paths

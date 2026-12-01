@@ -5,7 +5,7 @@ name: Dependency Review
 #
 # Other netboxlabs repositories call the reusable workflow
 # netboxlabs/internal-workflows/.github/workflows/reusable-dependency-review.yml
-# (pinned at 61ddd37ffcf6c5d9de3c71d838a854c224f1e028). That repository is
+# (at d9b75bea6b178ddfb48399b6d9ee62b0ef10a103, on its main branch). That repository is
 # private, and GitHub lets only private repositories use a private repository's
 # reusable workflows, so this public repository cannot call it. This job runs
 # the same action, at the same commit, with the same inputs instead. Keep them
