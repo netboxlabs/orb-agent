@@ -116,7 +116,7 @@ orb:
 
 - Keys start with an ASCII letter, are valid UTF-8 and are case-sensitive; no other convention is enforced. OTel-style names keep them clear of the names the profiles export: a `netbox.` namespace with the property named, such as `netbox.site.name`, which Prometheus shows as `netbox_site_name`. A string, `true` or `false`, an integer within 64 bits or a float is exported as a string, a boolean, a 64-bit integer or a double.
 - A target's attributes are bounded in number, in the length of each key and string value, and in their size together, since every series and every export repeats them; the limits are under [Attributes](../../orb-telemetry/snmp-telemetry/README.md#attributes).
-- The policy is refused, with an error naming the policy, the target and the key, for a null, map, list, empty string or unquoted date, an integer past 64 bits, an empty key, a key the backend sets itself (`device_ip`, `device_port`, `netbox_id`, `snmp_context`, `row_index`, `trap_name`, `version`), `policy_name` (the policy scope key of earlier releases), a key in the `orb` namespace (`orb.`, `orb_` and the like), which the Orb platform strips, or, for a policy that polls, a key a profile of the policy's profile set exports, such as `model` or `serial_number` in the bundled set.
+- The policy is refused, with an error naming the policy, the target and the key, for a null, map, list, empty string or unquoted date, an integer past 64 bits, an empty key, a key the backend sets itself (`device_ip`, `device_port`, `netbox_id`, `snmp_context`, `row_index`, `reason`, `trap_name`, `version`), `policy_name` (the policy scope key of earlier releases), a key in the `orb` namespace (`orb.`, `orb_` and the like), which the Orb platform strips, or, for a policy that polls, a key a profile of the policy's profile set exports, such as `model` or `serial_number` in the bundled set.
 - Keys are also compared as Prometheus writes them, every character outside `[A-Za-z0-9_]` turned into an underscore: `netbox.id` is refused because it becomes `netbox_id`, `netbox.site.name` beside `netbox_site_name` because the two become one label, and `job`, `instance` or a key starting with `otel_scope_` because Prometheus sets or reserves those labels itself, the `otel_scope_` ones from the instrumentation scope every policy's series carry. A key must start with a letter because Prometheus prefixes any other: `2 cents` would become `key_2_cents`.
 - `snmp.traps_received` carries the attributes of the target its `device_ip` came from, only the keys every target at that address agrees on, and none on the overflow series.
 - A change takes effect when the policy is applied again: an edit reaches the backend as a removal followed by an apply.
@@ -133,6 +133,28 @@ Every series of a policy is exported under an instrumentation scope carrying `or
 
 The `trap_name` set and the drop reasons are listed under [Receiving traps](../../orb-telemetry/snmp-telemetry/README.md#receiving-traps).
 
+Every poll also writes `snmp.target_up` for its target, under the policy's scope: 1 when the poll collected from the target, 0 when it failed. A failed poll exports none of the device's values, so this is what tells a device that stopped answering from a policy that collects nothing, and a target that has failed since its first poll has a series too.
+
+| Series | Type | Attributes | Value |
+|:-------|:-----|:-----------|:------|
+| `snmp.target_up` | gauge | `device_ip`, `device_port`, `netbox_id` and `snmp_context` when the target has them, the policy's `attributes` for the target, and `reason` when the value is 0 | 1 when the target's last poll collected from it, 0 when it failed |
+
+`reason` is one of four values, never the error's text, which is in the policy's `last_error`:
+
+| `reason` | The poll failed because |
+|:---------|:------------------------|
+| `timeout` | The device did not answer in time, or the poll did not finish within `metrics_interval`. A wrong SNMPv1 or v2c community reads as this, since a device drops such a request without an answer, and so does a wrong SNMPv3 privacy passphrase. |
+| `auth_failed` | SNMPv3 only: the device reported that it refuses the credential. |
+| `no_profile` | The device answered and no profile matches its `sysObjectID`, so nothing is collected from it. |
+| `error` | Anything else, such as a host name that does not resolve. |
+
+- It carries no profile tag: those are read from the device, and a device that does not answer gives none.
+- `reason` makes a target's 0 and its 1 two series downstream. A query over a range a little wider than one `metrics_interval`, such as `last_over_time(snmp_target_up[90s])` at `metrics_interval: 60`, limits how long an old outcome stays visible, but it reads each series separately: both outcomes can still appear for a short time after a change, so it does not select only the target's latest poll.
+- A policy over a prefix has one series at 0 for every address with no device behind it.
+- A profile symbol that would export as `snmp.target_up` is skipped with a warning, and a policy with no `metrics_interval`, which only receives traps, has none.
+
+More is under [Whether a target answers](../../orb-telemetry/snmp-telemetry/README.md#whether-a-target-answers) in the backend README.
+
 Tag values read from an OCTET STRING are rendered as valid UTF-8 before export, since one value that is not would drop the whole export of every policy:
 
 - UTF-8 text is kept, and a value of only NUL bytes, an unset string, is empty.
@@ -145,7 +167,7 @@ Each poll's values are exported once, by the first export after the poll. `otel_
 
 - A check exports a device's latest poll, so a policy whose `metrics_interval` is shorter than `otel_export_period` has only its latest poll before each check exported; the polls in between are not. Starting such a policy logs a warning naming both periods. Keep `otel_export_period` at or below the shortest `metrics_interval` of any policy.
 - A declaration throttled by `poll_time_sec` leaves with every poll, from the reading it kept, so every series of a device has one sample per poll.
-- A run that fails or is cut short exports nothing: the device's earlier values are not sent again as if they were current.
+- A run that fails or is cut short exports none of the device's values: the earlier ones are not sent again as if they were current. It exports the target's `snmp.target_up` at 0, once, like any poll's values, unless the policy was removed or edited under it.
 - An export that would carry no policy's values, only the backend's own counters (`snmp.traps_datagrams`, `snmp.traps_dropped`, `snmp.invalid_utf8_repaired`, `snmp.exports_failed`), is sent at most once a minute. The counters are cumulative, so the next export carries their totals, and the export made at shutdown is sent whatever it carries, so they leave with their final totals.
 - Trap counts are not polled: `snmp.traps_received` is exported at every check while a policy holds it, as before.
 - A poll whose export still fails after the OTLP exporter's own retries is not sent again. `snmp.exports_failed` counts such exports, and leaves with the next export that gets through. When the agent's OTLP bridge has no room for an export, it asks the exporter to send it again after 5 seconds, which the exporter does once within its 10 second export timeout.

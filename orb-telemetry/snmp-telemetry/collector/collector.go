@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -338,6 +339,13 @@ type MetricsCollector struct {
 	// policy's callbacks back and Close all of them.
 	registrations map[string][]metric.Registration
 
+	// upPending is, per policy, the target_up point each target's last poll
+	// left and no collection has observed yet (see noteTargetUp). It is kept
+	// apart from deviceStore, under a lock of its own: a device whose poll
+	// failed is forgotten there, and its point here is how that poll shows.
+	upMu      sync.Mutex
+	upPending map[string]map[deviceKey]upPoint
+
 	// Profiles already checked for conversions the collector cannot apply.
 	reviewMu         sync.Mutex
 	reviewedProfiles map[string]struct{}
@@ -375,6 +383,7 @@ func NewMetricsCollector(clientFactory snmp.ClientFactory, matcher *profiles.Mat
 		deviceStore:      make(map[deviceKey]map[string][]observedPoint),
 		policyDevices:    make(map[string]map[deviceKey]struct{}),
 		unexported:       make(map[deviceKey]map[string]struct{}),
+		upPending:        make(map[string]map[deviceKey]upPoint),
 		instruments:      make(map[instrumentKey]metric.Int64ObservableGauge),
 		registrations:    make(map[string][]metric.Registration),
 		reviewedProfiles: make(map[string]struct{}),
@@ -573,6 +582,10 @@ func (c *MetricsCollector) Close() {
 	c.unexported = make(map[deviceKey]map[string]struct{})
 	c.storeMu.Unlock()
 
+	c.upMu.Lock()
+	c.upPending = make(map[string]map[deviceKey]upPoint)
+	c.upMu.Unlock()
+
 	c.pollMu.Lock()
 	c.pollState = make(map[deviceKey]map[string]time.Time)
 	c.pollMu.Unlock()
@@ -617,6 +630,10 @@ func (c *MetricsCollector) ForgetPolicy(policyName string) {
 	}
 	delete(c.policyDevices, policyName)
 	c.storeMu.Unlock()
+
+	c.upMu.Lock()
+	delete(c.upPending, policyName)
+	c.upMu.Unlock()
 
 	c.pollMu.Lock()
 	for key := range c.pollState {
@@ -780,8 +797,12 @@ func reservedTagName(name string) bool {
 
 // ReservedAttributeName reports whether a policy attribute of this name would
 // take the key of an identity attribute, the same names a profile tag may not
-// use.
-func ReservedAttributeName(name string) bool { return reservedTagName(name) }
+// use, or of the reason snmp.target_up carries beside the policy's
+// attributes. A profile tag may be named after that reason: target_up carries
+// no profile tag.
+func ReservedAttributeName(name string) bool {
+	return reservedTagName(name) || name == targetUpReasonAttr
+}
 
 // ProfileAttribute reports whether a profile of the set can put an attribute
 // on a series that key collides with, as written or once translated to
@@ -899,14 +920,16 @@ const maxInterruptedRuns = 3
 // Returns nil if the device has no matching profile (not an error condition).
 // A run that the device failed leaves nothing behind for the device it was
 // polling; a run the collector cut short keeps what the device left, for up to
-// maxInterruptedRuns consecutive such runs.
+// maxInterruptedRuns consecutive such runs. Every run leaves the target's
+// snmp.target_up point, whatever its outcome (see noteTargetUp).
 func (c *MetricsCollector) CollectTarget(ctx context.Context, target config.Target, auth *config.Authentication, policyName string, dial DialOptions) error {
 	key := deviceKey{policy: policyName, host: target.Host, port: target.Port, id: target.ID}
 	if auth != nil {
 		key.context = auth.ContextName
 	}
 	err := c.collect(ctx, key, target, auth, dial)
-	if err == nil {
+	c.noteTargetUp(ctx, key, target, err)
+	if err == nil || errors.Is(err, errNoProfile) {
 		c.clearInterruptedRuns(key)
 		return nil
 	}
@@ -974,7 +997,7 @@ func (c *MetricsCollector) collect(ctx context.Context, key deviceKey, target co
 		// left exporting.
 		c.forgetDevice(key)
 		c.logger.Debug("No SNMP profile matched, skipping metrics collection", "host", config.SanitizeLogValue(target.Host), "sysObjectID", config.SanitizeLogValue(sysOIDValue))
-		return nil
+		return errNoProfile
 	}
 	c.logger.Debug("Matched SNMP profile", "host", config.SanitizeLogValue(target.Host), "sysObjectID", config.SanitizeLogValue(sysOIDValue), "profile", profile.FileName)
 	// Before anything reads a poll window: a device that now matches a
@@ -1317,6 +1340,13 @@ func unusableSymbolReason(sym *profiles.Symbol) string {
 	if pollPeriodPastBound(sym) {
 		return fmt.Sprintf("declares a poll_time_sec of %d seconds, past the bound of %d",
 			sym.PollTimeSec, config.MaxDurationSeconds)
+	}
+	if sym.MetricName() == targetUpName {
+		// The collector registers that gauge itself, on every policy's scope.
+		// A profile's would be a second instrument of the name beside it,
+		// with the device's values in the series that says whether the
+		// device answers.
+		return "would export as " + targetUpName + ", which the collector writes itself"
 	}
 	return ""
 }

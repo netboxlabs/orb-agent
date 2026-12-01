@@ -33,8 +33,11 @@ device's latest poll, so keep the period at or below the shortest
 has only its latest poll before each check exported, and starting one logs a
 warning naming both periods. A declaration throttled by `poll_time_sec` leaves
 with each poll from the reading it kept, so every series of a device has one
-sample per poll. A run that fails or is cut short exports nothing, rather than
-its device's previous values again. A check that finds no policy's values to
+sample per poll. A run that fails or is cut short exports none of its device's
+values, rather than the previous ones again; it exports its target's
+`snmp.target_up`, which says the poll failed (see
+[Whether a target answers](#whether-a-target-answers)). A check that finds no
+policy's values to
 send, only the process's own counters (trap datagrams and drops, UTF-8
 repairs, failed exports), sends an export at most once a minute; the counters
 are cumulative, so the next export carries their totals, and the export made
@@ -176,7 +179,8 @@ targets' last poll failed. `last_error` names each failing target and its
 error, for example
 `metrics collection failed: 10.0.0.1:161: getting sysObjectID from 10.0.0.1: request timeout`.
 A target that answers again leaves the list, and the policy is `running` once
-none fails.
+none fails. Each target's outcome is exported as well, as `snmp.target_up`;
+see [Whether a target answers](#whether-a-target-answers).
 
 A device that does not answer times out, and so does one sent a wrong
 SNMPv1/v2c community, which a device drops without an answer. A device that
@@ -204,6 +208,61 @@ report without authentication, so whoever can send packets from the device's
 address can forge one. A forged report changes only the text of a collection
 that has already failed. It cannot make a collection succeed, and nothing
 else in it is read.
+
+### Whether a target answers
+
+A poll that fails exports none of its device's values, which is also what a
+policy that collects nothing looks like. So every poll of every target also
+writes one point of the gauge `snmp.target_up`, under the policy's scope: 1
+when the poll collected from the target, 0 when it failed. A target that has
+failed since its first poll has a series too.
+
+| Series | Type | Attributes | Value |
+|:-------|:-----|:-----------|:------|
+| `snmp.target_up` | gauge | `device_ip`, `device_port`, `netbox_id` and `snmp_context` when the target has them, the target's [`attributes`](#attributes), and `reason` when the value is 0 | 1 when the target's last poll collected from it, 0 when it failed |
+
+It carries the attributes every series of the target carries, apart from the
+profile's tags: those are read from the device, and a device that does not
+answer gives none. `reason` says why a poll failed. It is one of four values
+and never the error's text, since every value of an attribute is a series:
+
+| `reason` | The poll failed because |
+|:---------|:------------------------|
+| `timeout` | The device did not answer in time, or the poll did not finish within `metrics_interval`. A wrong SNMPv1 or v2c community reads as this, since a device drops such a request without an answer, and so does a wrong SNMPv3 privacy passphrase, for the same reason. |
+| `auth_failed` | SNMPv3 only: the device reported that it refuses the credential, for its user, its authentication, its security level, or a request it cannot decrypt. |
+| `no_profile` | The device answered and no profile matches its `sysObjectID`, so nothing is collected from it. The policy's status does not count this as an error. |
+| `error` | Anything else, such as a host name that does not resolve or a port the host refuses. |
+
+The text of each failing target's error is in the policy's `last_error`; see
+[A policy's status](#a-policys-status).
+
+- The point leaves once per poll, by the first export after it, as the poll's
+  values do. A poll ended by its policy being removed or edited writes none.
+- `reason` is an attribute, so a target's 0 and its 1 are two series
+  downstream, and a failure with another reason is a third. Each stops
+  getting samples when the outcome changes, while Prometheus goes on
+  answering an instant query from a series' last sample for its lookback,
+  five minutes by default, so for that long both answer. A query over a range
+  a little wider than one `metrics_interval`, such as
+  `last_over_time(snmp_target_up[90s])` at `metrics_interval: 60`, limits how
+  long an old outcome remains visible, but selects each label set separately.
+  Both outcomes can still appear after a change; this does not select only the
+  target's latest poll.
+- A policy over a prefix polls every address of it, so every address with no
+  device behind it is one `snmp.target_up` series at 0, stored downstream
+  like any other. Name the devices, or the smallest prefix that holds them.
+- One export carries at most 9,999 `snmp.target_up` points of a policy, one
+  short of the ceiling on the attribute sets of one instrument (see
+  [Receiving traps](#receiving-traps)), past which the SDK would fold the
+  rest into one `otel.metric.overflow` point that names no target. A policy
+  with more targets than that sends the rest with the exports that follow,
+  and a target polled again before its point left sends the newer one.
+- A policy with no `metrics_interval` only receives traps: it polls nothing
+  and has no `snmp.target_up`.
+- The name is the backend's own. A profile symbol that would export as
+  `snmp.target_up` is skipped, with the warning the backend logs for a symbol
+  it cannot collect, and a policy attribute named `reason` is refused; see
+  [Attributes](#attributes).
 
 ### Receiving traps
 
@@ -605,9 +664,9 @@ key, when:
   as a float or an unsigned integer, and either would export a different
   number from the one written;
 - a key is one the backend sets itself: `device_ip`, `device_port`,
-  `netbox_id`, `snmp_context`, `row_index`, the `trap_name` and `version` of
-  `snmp.traps_received`, and `policy_name`, the policy scope key of earlier
-  releases;
+  `netbox_id`, `snmp_context`, `row_index`, the `reason` of `snmp.target_up`,
+  the `trap_name` and `version` of `snmp.traps_received`, and `policy_name`,
+  the policy scope key of earlier releases;
 - a key is in the `orb` namespace: lowercase `orb` followed by a character that
   is not an ASCII letter or digit, such as `orb.site`, `orb_site` or `orb-site`. The Orb
   platform sets its own `orb_*` labels and strips these keys from every series,
