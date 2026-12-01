@@ -454,7 +454,7 @@ devices:
   .1.3.6.1.4.1.9.1.489: catalyst2955C12
   .1.3.6.1.4.1.9.1.2101: ciscoASR92024TZM
   .1.3.6.1.4.1.9.1.2874: Catalyst 9300-48H
-  .1.3.6.1.4.1.9.1.2276: ciscoC6840xle
+  .1.3.6.1.4.1.9.1.2276: Catalyst 6840-X-LE-40G
 ```
 
 #### Example Device Lookup Files

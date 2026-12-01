@@ -542,9 +542,9 @@ func TestEmbeddedLookupExtensions_ExtremeBaseMIB(t *testing.T) {
 		// Products registered under a series node.
 		".1.3.6.1.4.1.1916.2.131.15":  "summitWM3700",
 		".1.3.6.1.4.1.1916.2.504.1.1": "8730-32D", // extreme873032D
-		// Entries that predate the MIB import. NDX catalogs only the last.
+		// Entries that predate the MIB import. NDX catalogs the last two.
 		".1.3.6.1.4.1.1916.2":     "extremeSwitch",
-		".1.3.6.1.4.1.1916.2.89":  "extremeSummitX250e",
+		".1.3.6.1.4.1.1916.2.89":  "X250e-24p",
 		".1.3.6.1.4.1.1916.2.343": "X435-24P-4S",
 	} {
 		model, err := deviceLookup.GetDeviceModel(oid, map[string]string{})
@@ -565,22 +565,28 @@ func TestEmbeddedLookupExtensions_ExtremeBaseMIB(t *testing.T) {
 }
 
 func TestEmbeddedLookupExtensions_NDXModels(t *testing.T) {
-	// sysObjectIDs the tables gained or had corrected, named as their NDX
-	// device type: one per source of evidence.
+	// sysObjectIDs the tables gained or had corrected, one per source of
+	// evidence. Most take their NDX device type; MIB fixes keep the MIB name.
 	deviceLookup, err := LoadDeviceLookupExtensions("")
 	require.NoError(t, err)
 
 	for oid, want := range map[string]string{
-		".1.3.6.1.4.1.11.2.3.7.11.140":         "Aruba 2530-24G",    // HP-ICF-OID hpSwitchJ9776A, added
-		".1.3.6.1.4.1.11.2.3.7.11.129":         "Aruba 2620-24",     // was arubaSwitch129, hpSwitchJ9623A
-		".1.3.6.1.4.1.6486.801.1.1.2.1.11.1.1": "OS6860-24",         // AOS 7 deviceOmniSwitch6860-24, added
-		".1.3.6.1.4.1.2636.1.1.1.2.34":         "SRX3600",           // was juniSRX5400, jnxProductNameSRX3600
-		".1.3.6.1.4.1.2636.1.1.1.2.105":        "SRX5400",           // jnxProductNameSRX5400, added
-		".1.3.6.1.4.1.12356.101.1.644":         "FortiGate 60F",     // was fw60EI, fgt60F
-		".1.3.6.1.4.1.12356.103.1.4007":        "FortiManager 400G", // fmg400G, added
-		".1.3.6.1.4.1.3097.1.5.57":             "Firebox M4600",     // WATCHGUARD-PRODUCTS-MIB M4600, added
-		".1.3.6.1.4.1.6321.1.2.4.1.6":          "E9-2",              // CALIX-PRODUCT-MIB axosDevices e9-2, added
-		".1.3.6.1.4.1.1182.1.79":               "WLX322",            // Yamaha, from NDX, added
+		".1.3.6.1.4.1.11.2.3.7.11.140":         "Aruba 2530-24G",         // HP-ICF-OID hpSwitchJ9776A, added
+		".1.3.6.1.4.1.11.2.3.7.11.129":         "Aruba 2620-24",          // was arubaSwitch129, hpSwitchJ9623A
+		".1.3.6.1.4.1.6486.801.1.1.2.1.11.1.1": "OS6860-24",              // AOS 7 deviceOmniSwitch6860-24, added
+		".1.3.6.1.4.1.2636.1.1.1.2.34":         "SRX3600",                // was juniSRX5400, jnxProductNameSRX3600
+		".1.3.6.1.4.1.2636.1.1.1.2.105":        "SRX5400",                // jnxProductNameSRX5400, added
+		".1.3.6.1.4.1.12356.101.1.644":         "FortiGate 60F",          // was fw60EI, fgt60F
+		".1.3.6.1.4.1.12356.103.1.4007":        "FortiManager 400G",      // fmg400G, added
+		".1.3.6.1.4.1.3097.1.5.57":             "Firebox M4600",          // WATCHGUARD-PRODUCTS-MIB M4600, added
+		".1.3.6.1.4.1.6321.1.2.4.1.6":          "E9-2",                   // CALIX-PRODUCT-MIB axosDevices e9-2, added
+		".1.3.6.1.4.1.1182.1.79":               "WLX322",                 // Yamaha, from NDX, added
+		".1.3.6.1.4.1.9.1.1411":                "ASA5512-X",              // was ciscoASA5512sc, NDX binds the OID
+		".1.3.6.1.4.1.47196.4.1.1.1.70":        "arubaWiredSwitchJL636A", // was arubaCX6300; the MIB gives .70 to the JL636A 8325-32C
+		".1.3.6.1.4.1.3375.2.1.3.4.111":        "BIG-IP i7800",           // was f5BIGIP, bigipi7800
+		".1.3.6.1.4.1.6141.1.85":               "3930",                   // was cn3930, now under Ciena
+		".1.3.6.1.4.1.23867.1.2.52":            "Aruba EC-US",            // was spsECUS, now under HPE
+		".1.3.6.1.4.1.789.2.3":                 "netappClusteredFiler",   // was netappFAS2554A
 	} {
 		model, err := deviceLookup.GetDeviceModel(oid, map[string]string{})
 		assert.NoError(t, err, "OID %s should resolve", oid)
@@ -762,9 +768,11 @@ func TestManufacturerResolver_CanonicalNDXOverrides(t *testing.T) {
 		"47196": "HPE",                // Aruba CX
 		"232":   "HPE",                // Compaq
 		"37447": "HPE",                // Nimble Storage
+		"23867": "HPE",                // Silver Peak (EdgeConnect)
 		"6527":  "Nokia",              // Nokia formerly AlcatelLucent
 		"7483":  "Nokia",              // Nokia 1830 PSS (Alcatel-Lucent registry)
 		"2352":  "Ericsson",           // Ericsson formerly RedBack Networks
+		"6141":  "Ciena",              // World Wide Packets
 		"2011":  "Huawei",             // HUAWEI Technology CoLtd
 		"25461": "Palo Alto Networks", // PALO ALTO NETWORKS
 		"50114": "Palo Alto Networks", // CloudGenix (Prisma SD-WAN)
