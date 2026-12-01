@@ -103,10 +103,10 @@ func TestParsePolicies_RefusesAnAttributeItCannotExport(t *testing.T) {
 }
 
 // Every key the backend sets itself is refused, in the scope and on a target:
-// a polled series' identity and row index, the scope's policy name, and a
-// received trap series' own dimensions.
+// a polled series' identity and row index, the scope's policy name, the
+// reason on snmp.target_up, and a received trap series' own dimensions.
 func TestParsePolicies_RefusesReservedAttributeKeys(t *testing.T) {
-	for _, key := range []string{"device_ip", "device_port", "netbox_id", "snmp_context", "row_index", "policy_name", "trap_name", "version"} {
+	for _, key := range []string{"device_ip", "device_port", "netbox_id", "snmp_context", "row_index", "policy_name", "reason", "trap_name", "version"} {
 		_, err := newTestManager().ParsePolicies([]byte(attributePolicy("        "+key+": x", "            role: edge")))
 		require.Error(t, err, key)
 		assert.Contains(t, err.Error(), fmt.Sprintf(`scope: attribute key %q is reserved`, key))

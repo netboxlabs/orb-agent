@@ -74,3 +74,19 @@ func TestRunMetrics_NamesARefusedSNMPv3Credential(t *testing.T) {
 		})
 	}
 }
+
+// The policy's status and the reason on snmp.target_up say the same of an
+// error: what the status calls a refused credential is auth_failed there,
+// and a device that went silent after engine discovery, or that never
+// answered, is a refusal in neither.
+func TestCredentialRefusal_IsWhatTargetUpCallsAuthFailed(t *testing.T) {
+	for _, err := range []error{gosnmp.ErrUnknownUsername, gosnmp.ErrWrongDigest, gosnmp.ErrDecryption, gosnmp.ErrUnknownSecurityLevel} {
+		assert.Contains(t, credentialRefusal(err).Error(), "refused the SNMPv3 credential", "%v", err)
+		assert.True(t, snmp.CredentialRefused(err), "%v", err)
+	}
+	timeout := errors.New("request timeout (after 1 retries)")
+	for _, err := range []error{timeout, &snmp.NoAnswerAfterDiscoveryError{Err: timeout}} {
+		assert.NotContains(t, credentialRefusal(err).Error(), "refused", "%v", err)
+		assert.False(t, snmp.CredentialRefused(err), "%v", err)
+	}
+}
