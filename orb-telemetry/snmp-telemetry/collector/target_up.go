@@ -33,7 +33,7 @@ const (
 	// reasonTimeout is a device that did not answer in time, which is also how
 	// a wrong SNMPv1 or v2c community reads, since a device drops such a
 	// request without an answer; and a poll that ran past the policy's
-	// metrics_interval.
+	// metrics_interval, whatever error its deadline left it with.
 	reasonTimeout = "timeout"
 	// reasonAuthFailed is an SNMPv3 credential the device reported it does
 	// not accept (see snmp.CredentialRefused). A wrong privacy passphrase gets
@@ -67,14 +67,20 @@ type upPoint struct {
 }
 
 // failureReason is the targetUpReasonAttr value for a poll that failed with
-// err.
-func failureReason(err error) string {
+// err, under ctx.
+//
+// What the device said comes first: a sysObjectID no profile matches, or a
+// credential it reported it refuses. After that the context decides with the
+// error, as it does in CollectTarget: a poll its deadline ended is a timeout
+// whatever its error says, since creating the client, connecting and reading
+// sysObjectID do not all carry the deadline when it is what ended them.
+func failureReason(ctx context.Context, err error) string {
 	switch {
 	case errors.Is(err, errNoProfile):
 		return reasonNoProfile
 	case snmp.CredentialRefused(err):
 		return reasonAuthFailed
-	case snmp.TimedOut(err):
+	case snmp.TimedOut(err), errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return reasonTimeout
 	default:
 		return reasonError
@@ -99,7 +105,7 @@ func (c *MetricsCollector) noteTargetUp(ctx context.Context, key deviceKey, targ
 	pt := upPoint{value: 1, attrs: appendIdentityAttrs(slices.Clip(target.AttributeKeyValues()), key)}
 	if err != nil {
 		pt.value = 0
-		pt.attrs = append(pt.attrs, attribute.String(targetUpReasonAttr, failureReason(err)))
+		pt.attrs = append(pt.attrs, attribute.String(targetUpReasonAttr, failureReason(ctx, err)))
 	}
 	c.upMu.Lock()
 	pending := c.upPending[key.policy]

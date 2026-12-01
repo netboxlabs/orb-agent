@@ -213,6 +213,64 @@ func TestTargetUp_IsZeroWithErrorForAnyOtherFailure(t *testing.T) {
 	}
 }
 
+// refusingConnect is a walker whose connection fails.
+type refusingConnect struct {
+	recordingWalker
+	err error
+}
+
+func (r *refusingConnect) Connect() error { return r.err }
+
+// A poll its deadline ended is a timeout whatever its error says. Creating
+// the client, connecting and reading sysObjectID can each fail with an error
+// that carries neither the deadline nor gosnmp's timeout text when the
+// deadline is what ended them, so the context decides, as it does for what
+// CollectTarget keeps of the device. The same errors under a live context
+// are the device's, and read as error.
+func TestTargetUp_APollItsDeadlineEndedIsATimeoutWhateverItsErrorSays(t *testing.T) {
+	plain := errors.New("use of closed network connection")
+	for name, factory := range map[string]snmp.ClientFactory{
+		"creating the client": func(context.Context, string, uint16, int, time.Duration, *config.Authentication, *slog.Logger) (snmp.Walker, error) {
+			return nil, plain
+		},
+		"connecting":          walkerFactory(&refusingConnect{err: plain}),
+		"reading sysObjectID": walkerFactory(&recordingWalker{walkErrs: map[string]error{sysObjectIDOID: plain}}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, tc := range []struct {
+				ended bool
+				want  string
+			}{{true, "timeout"}, {false, "error"}} {
+				reader := withManualReader(t)
+				c := newCollector(factory, onceProfile())
+				ctx := context.Background()
+				if tc.ended {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithDeadline(ctx, time.Now().Add(-time.Second))
+					defer cancel()
+				}
+
+				require.ErrorIs(t, c.CollectTarget(ctx, upTarget(), mustAuth(), "p", DialOptions{}), plain)
+
+				got := upPoints(t, reader, "p")
+				require.Len(t, got, 1)
+				assert.Equal(t, int64(0), got[0].value)
+				assert.Equal(t, tc.want, got[0].attrs["reason"], "deadline ended the poll: %v", tc.ended)
+			}
+		})
+	}
+}
+
+// What the device said outlasts the deadline: a refusal it reported, or a
+// sysObjectID no profile matches, is still that when the deadline passes as
+// the poll returns.
+func TestTargetUp_ADeadlineDoesNotHideWhatTheDeviceSaid(t *testing.T) {
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	assert.Equal(t, "auth_failed", failureReason(ctx, fmt.Errorf("getting sysObjectID from 10.0.0.1: %w", gosnmp.ErrWrongDigest)))
+	assert.Equal(t, "no_profile", failureReason(ctx, errNoProfile))
+}
+
 // A run that observed nothing and failed its walks failed with the error of
 // one of them, and is named by it.
 func TestTargetUp_ReasonOfARunThatFailedItsWalksIsTheWalksOwn(t *testing.T) {
@@ -553,6 +611,6 @@ func TestFailureReason_IsOneOfAFixedSet(t *testing.T) {
 		{errors.New("read udp 10.0.0.1:40000->10.0.0.150:161: read: connection refused"), "error"},
 		{net.ErrClosed, "error"},
 	} {
-		assert.Equal(t, tc.want, failureReason(tc.err), "%v", tc.err)
+		assert.Equal(t, tc.want, failureReason(context.Background(), tc.err), "%v", tc.err)
 	}
 }
