@@ -103,9 +103,9 @@ manufacturers:
   # Juniper + Unisphere/ERX (acquired by Juniper)
   2636: Juniper
   4874: Juniper
-  # Palo Alto — PAN-OS + CloudGenix (Prisma SD-WAN)
   6527: Nokia
   7483: Nokia
+  # Palo Alto — PAN-OS + CloudGenix (Prisma SD-WAN)
   25461: Palo Alto Networks
   50114: Palo Alto Networks
   # Quantum Corporation (two enterprise numbers)
