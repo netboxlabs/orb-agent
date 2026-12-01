@@ -244,8 +244,10 @@ The text of each failing target's error is in the policy's `last_error`; see
   answering an instant query from a series' last sample for its lookback,
   five minutes by default, so for that long both answer. A query over a range
   a little wider than one `metrics_interval`, such as
-  `last_over_time(snmp_target_up[90s])` at `metrics_interval: 60`, reads the
-  latest polls only.
+  `last_over_time(snmp_target_up[90s])` at `metrics_interval: 60`, limits how
+  long an old outcome remains visible, but selects each label set separately.
+  Both outcomes can still appear after a change; this does not select only the
+  target's latest poll.
 - A policy over a prefix polls every address of it, so every address with no
   device behind it is one `snmp.target_up` series at 0, stored downstream
   like any other. Name the devices, or the smallest prefix that holds them.
