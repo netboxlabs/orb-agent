@@ -247,8 +247,8 @@ def _parseable_mac(value: object, if_name: str) -> str | None:
     reports ``"None"``: logical units (``ae1.300``, ``lo0.0``) and pseudo interfaces
     (``dsc``, ``esi``, ``fti0``). The Diode plugin rejects the whole interface over such
     a value ("Invalid MAC address format"), so none of its changes reach NetBox;
-    omitting the field is what a missing MAC means. Logged at DEBUG: on Junos it
-    happens for those interfaces on every run.
+    omitting the field is what a missing MAC means. Logged at DEBUG, with the interface
+    name but not the value: on Junos it happens for those interfaces on every run.
     """
     value = blank_to_none(value)
     if not value:
@@ -256,7 +256,7 @@ def _parseable_mac(value: object, if_name: str) -> str | None:
     try:
         return normalize_mac(str(value).replace(" ", ""))
     except Exception:
-        logger.debug("%s: dropping MAC %s - not a MAC address", if_name, value)
+        logger.debug("%s: dropping MAC - not a MAC address", if_name)
         return None
 
 

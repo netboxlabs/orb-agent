@@ -1413,14 +1413,16 @@ def test_svi_named_interface_is_virtual_by_the_same_predicate(
 
 @pytest.mark.parametrize("if_name", ["ae1.300", "dsc"])
 @pytest.mark.parametrize("mac", ["None", "none", "Unspecified", "not-a-mac"])
-def test_translate_interface_drops_mac_that_does_not_parse(sample_device_info, sample_defaults, mac, if_name):
+def test_translate_interface_drops_mac_that_does_not_parse(sample_device_info, sample_defaults, mac, if_name, caplog):
     """
     A MAC that does not parse is omitted, and the rest of the interface still goes out.
 
     napalm's junos driver reports ``"None"`` for every interface without a MAC — logical
     units and pseudo interfaces alike; sent as is, the Diode plugin rejects the whole
-    interface ("Invalid MAC address format").
+    interface ("Invalid MAC address format"). The DEBUG line names the interface, not the
+    value.
     """
+    caplog.set_level(logging.DEBUG, logger="device_discovery.interface")
     device = translate_device(sample_device_info, sample_defaults, config_info=None, options=None)
     interface = translate_interface(
         device,
@@ -1430,6 +1432,8 @@ def test_translate_interface_drops_mac_that_does_not_parse(sample_device_info, s
     )
     assert not interface.HasField("primary_mac_address")
     assert interface.description == "MGMT: firewall uplink"
+    dropped = [r.getMessage() for r in caplog.records if "dropping MAC" in r.getMessage()]
+    assert dropped == [f"{if_name}: dropping MAC - not a MAC address"]
 
 
 @pytest.mark.parametrize(

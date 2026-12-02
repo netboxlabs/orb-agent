@@ -17,6 +17,11 @@ on PATH.
   `cmd/`) or a manual `workflow_dispatch` — not from backend-only changes.
 - See **[CONTRIBUTING.md](CONTRIBUTING.md)** for the full scope allowlist and the
   type→release mapping.
+- Every PR to `develop` reports one result check per test workflow
+  (`agent-tests`, `<backend>-tests`), plus `lint` and `Dependency Review`, even
+  when nothing they cover changed.
+  [Checks on a pull request](CONTRIBUTING.md#checks-on-a-pull-request) lists
+  every check, what it checks and what to do when one fails.
 
 ## Commands
 
