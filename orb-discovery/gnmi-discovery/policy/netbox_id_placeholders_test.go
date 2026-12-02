@@ -121,7 +121,7 @@ func siteAndRole(d *diode.Device) (site, role string) {
 // site too, so it is looked up by its name.
 func TestNetboxIDTargetKeepsTheDeviceSiteAndRole(t *testing.T) {
 	id := 7
-	ents := placeholderRunner(t, config.Defaults{Location: "Row 1"}, &id)
+	ents := placeholderRunner(t, config.Defaults{Location: "Row 1", Rack: "R12"}, &id)
 	devices := reachable[diode.Device](ents)
 	require.GreaterOrEqual(t, len(devices), 3, "the device, its interface's ref and its primary IP's")
 	for _, d := range devices {
@@ -135,6 +135,10 @@ func TestNetboxIDTargetKeepsTheDeviceSiteAndRole(t *testing.T) {
 	require.NotNil(t, dev.Location)
 	assert.Equal(t, "Row 1", *dev.Location.Name)
 	assert.Nil(t, dev.Location.Site, "no placeholder site on the location")
+	require.NotNil(t, dev.Rack)
+	assert.Nil(t, dev.Rack.Site, "no placeholder site on the rack: the plugin refuses it for want of one, as in device-discovery")
+	require.NotNil(t, dev.Rack.Location)
+	assert.Nil(t, dev.Rack.Location.Site)
 	for _, site := range vlanSites(t, ents) {
 		assert.Empty(t, site, "a VLAN in the placeholder site cannot go on an interface of a device in another")
 	}

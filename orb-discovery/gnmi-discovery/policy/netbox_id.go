@@ -7,7 +7,8 @@ import (
 )
 
 // dropPlaceholders clears the placeholder site and role on a device sent with
-// netbox_id, on its location and on the VLANs in entities.
+// netbox_id, and the placeholder site on its location, its rack and the VLANs
+// in entities.
 //
 // Such a device is updated, never created, and the plugin applies every field
 // the payload carries. The placeholders stand in for a site and role the
@@ -28,8 +29,13 @@ func dropPlaceholders(entities []diode.Entity, d *diode.Device) {
 	if d.Role != nil && isPlaceholder(d.Role.Name) {
 		d.Role = nil
 	}
+	// The location and rack take the device's site, and belong to this device
+	// alone, so they are changed in place; the rack shares the location.
 	if d.Location != nil && d.Location.Site != nil && isPlaceholder(d.Location.Site.Name) {
 		d.Location.Site = nil
+	}
+	if d.Rack != nil && d.Rack.Site != nil && isPlaceholder(d.Rack.Site.Name) {
+		d.Rack.Site = nil
 	}
 }
 
