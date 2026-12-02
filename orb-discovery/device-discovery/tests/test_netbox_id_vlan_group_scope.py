@@ -25,7 +25,7 @@ _IFACE = {
 
 
 def _translate(defaults: Defaults, netbox_id: int | None) -> list[pb.Entity]:
-    """Translate a switch with an access port, a trunk and a VLAN only the trunk names."""
+    """Translate a switch with an access port, a trunk, a VLAN only the trunk names and an SVI."""
     data = {
         "driver": "ios",
         "device": {
@@ -35,25 +35,25 @@ def _translate(defaults: Defaults, netbox_id: int | None) -> list[pb.Entity]:
             "os_version": "1.0",
             "serial_number": "SN0001",
             "uptime": 1000,
-            "interface_list": ["Gi1/0/1", "Gi1/0/24"],
+            "interface_list": ["Gi1/0/1", "Gi1/0/24", "Vlan10"],
             "fqdn": "sw1.example.com",
         },
-        "interface": {"Gi1/0/1": dict(_IFACE), "Gi1/0/24": dict(_IFACE)},
-        "interface_ip": {},
+        "interface": {"Gi1/0/1": dict(_IFACE), "Gi1/0/24": dict(_IFACE), "Vlan10": dict(_IFACE)},
+        "interface_ip": {"Vlan10": {"ipv4": {"192.0.2.1": {"prefix_length": 24}}}},
         "vlan": {"1": {"name": "default"}, "10": {"name": "DATA"}},
         "interfaces_vlans": {
             "Gi1/0/1": {"mode": "access", "tagged": [], "untagged": 10},
             "Gi1/0/24": {"mode": "trunk", "tagged": [10, 99], "untagged": 1},
         },
         "defaults": defaults,
-        "options": Options(),
+        "options": Options(emit_prefix_vlan="svi-name"),
         "netbox_id": netbox_id,
     }
     return list(translate_data(data))
 
 
 def _groups(entities: list[pb.Entity]) -> list[pb.VLANGroup]:
-    """Every VLAN group the payload carries: on the VLANs and on the interfaces' refs."""
+    """Every VLAN group the payload carries: on the VLANs, the interfaces' refs and the SVI's prefix."""
     vlans = [e.vlan for e in entities if e.HasField("vlan")]
     for e in entities:
         if e.HasField("interface"):
@@ -61,8 +61,11 @@ def _groups(entities: list[pb.Entity]) -> list[pb.VLANGroup]:
             if iface.HasField("untagged_vlan"):
                 vlans.append(iface.untagged_vlan)
             vlans.extend(iface.tagged_vlans)
+    prefix_vlans = [e.prefix.vlan for e in entities if e.HasField("prefix") and e.prefix.HasField("vlan")]
+    assert prefix_vlans, "the SVI's prefix carries its VLAN"
+    vlans.extend(prefix_vlans)
     groups = [v.group for v in vlans if v.HasField("group")]
-    assert len(groups) >= 6, "the VLANs, the stub and the interfaces' refs all carry the group"
+    assert len(groups) >= 7, "the VLANs, the stub, the interfaces' refs and the prefix all carry the group"
     return groups
 
 
