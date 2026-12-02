@@ -136,7 +136,7 @@ Shared Diode connection settings used by all discovery backends.
 
 \* Not required when `dry_run: true`.
 
-A `target` can carry a login, as `grpc://user:password@host:8080/diode`: percent-encode its user and password, and the agent masks them, as for a [`common.otlp`](#commonotlp) URL.
+Diode authenticates the agent with `client_id` and `client_secret` only, so leave any login out of `target`. No backend can use one: the Go discovery backends drop it, and the worker and `device_discovery`, written in Python, send it as HTTP basic auth with their token request, then put it into the address they dial, which no resolver reads, so they cannot ingest (`Misformatted domain name`). The agent masks a login in `target` where it logs it, as for a [`common.otlp`](#commonotlp) URL, except when the login holds an unencoded `/`, `?` or `#`: a URL parser can then read part of the user or the password as the host or the port, which a backend may dial before it fails, and its error can show that part unmasked, as in `invalid port ":<start of the password>" after host` from the Go discovery backends or `HTTPConnectionPool(host='********', port=<the password's leading digits>)` from the Python ones. The same holds for the `common.otlp` `grpc` URL, which the backends take as their Diode target when `target` is not set.
 
 ### `common.otlp`
 
