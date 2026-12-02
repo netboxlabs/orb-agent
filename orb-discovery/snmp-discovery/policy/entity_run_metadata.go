@@ -80,8 +80,10 @@ func stampSourceMatch(d *diode.Device, netboxID int, seen map[unsafe.Pointer]str
 	dropPlaceholders(d)
 }
 
-// dropPlaceholders clears the placeholder site and role on d. Its location is
-// copied rather than changed, since stack members share it and keep theirs.
+// dropPlaceholders clears the placeholder site and role on d, and the
+// placeholder site on its location and rack, which take the device's. The
+// location and rack are copied rather than changed, since stack members share
+// the location and keep theirs.
 func dropPlaceholders(d *diode.Device) {
 	if d.Site != nil && isPlaceholder(d.Site.Name) {
 		d.Site = nil
@@ -89,11 +91,26 @@ func dropPlaceholders(d *diode.Device) {
 	if d.Role != nil && isPlaceholder(d.Role.Name) {
 		d.Role = nil
 	}
-	if d.Location != nil && d.Location.Site != nil && isPlaceholder(d.Location.Site.Name) {
-		location := *d.Location
-		location.Site = nil
-		d.Location = &location
+	d.Location = withoutPlaceholderSite(d.Location)
+	if d.Rack != nil {
+		rack := *d.Rack
+		if rack.Site != nil && isPlaceholder(rack.Site.Name) {
+			rack.Site = nil
+		}
+		rack.Location = withoutPlaceholderSite(rack.Location)
+		d.Rack = &rack
 	}
+}
+
+// withoutPlaceholderSite returns loc, or a copy of it without its site when
+// that is the placeholder.
+func withoutPlaceholderSite(loc *diode.Location) *diode.Location {
+	if loc == nil || loc.Site == nil || !isPlaceholder(loc.Site.Name) {
+		return loc
+	}
+	copied := *loc
+	copied.Site = nil
+	return &copied
 }
 
 func isPlaceholder(name *string) bool {

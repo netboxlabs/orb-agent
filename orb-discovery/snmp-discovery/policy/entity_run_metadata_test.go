@@ -358,3 +358,31 @@ func TestAnnotateDeviceWithSourceMatch_KeepsAConfiguredSiteAndRole(t *testing.T)
 	assert.Equal(t, "Core Switch", *dev.Role.Name)
 	assert.Equal(t, "DC1", *dev.Location.Site.Name)
 }
+
+// A rack sent with a netbox_id device takes the device's site and location,
+// so it goes without the placeholder site too, as in device-discovery: the
+// plugin then refuses the device for want of a site instead of creating the
+// rack in the placeholder site. The location the member shares keeps it.
+func TestAnnotateDeviceWithSourceMatch_DropsPlaceholdersOnTheRack(t *testing.T) {
+	site := &diode.Site{Name: stringPtr("undefined")}
+	location := &diode.Location{Name: stringPtr("Row 1"), Site: &diode.Site{Name: stringPtr("undefined")}}
+	rack := &diode.Rack{Name: stringPtr("R12"), Site: site, Location: location}
+	dev := &diode.Device{Name: stringPtr("r1"), Site: site, Location: location, Rack: rack}
+	pos := int64(1)
+	member := &diode.Device{Name: stringPtr("r1-1"), Site: site, Location: location, VcPosition: &pos}
+
+	annotateDeviceWithSourceMatch([]diode.Entity{dev, member}, 42)
+
+	require.NotNil(t, dev.Rack)
+	assert.Equal(t, "R12", *dev.Rack.Name)
+	assert.Nil(t, dev.Rack.Site)
+	require.NotNil(t, dev.Rack.Location)
+	assert.Nil(t, dev.Rack.Location.Site)
+	assert.Equal(t, "undefined", *rack.Site.Name, "the rack is copied, not changed")
+	assert.Equal(t, "undefined", *member.Location.Site.Name)
+
+	configured := &diode.Rack{Name: stringPtr("R12"), Site: &diode.Site{Name: stringPtr("DC1")}}
+	dev = &diode.Device{Name: stringPtr("r2"), Rack: configured}
+	annotateDeviceWithSourceMatch([]diode.Entity{dev}, 43)
+	assert.Equal(t, "DC1", *dev.Rack.Site.Name)
+}
