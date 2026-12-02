@@ -15,8 +15,8 @@ import (
 // policy never set, so sending them would move the device to them; without
 // them it keeps its own. The VLANs carry the device's site, and NetBox refuses
 // a VLAN of another site on its interfaces, so they go without it too. Their
-// group goes without the placeholder scope: within it the plugin would match
-// them to VLANs sent in the placeholder site by targets without netbox_id.
+// group goes without a scope resting on the placeholder site: within it the
+// plugin would match them to VLANs sent there by targets without netbox_id.
 // Call it before the device is copied into its primary IP and its nested
 // references, so they go without them as well.
 func dropPlaceholders(entities []diode.Entity, d *diode.Device) {
@@ -28,10 +28,8 @@ func dropPlaceholders(entities []diode.Entity, d *diode.Device) {
 		if v.Site != nil && isPlaceholder(v.Site.Name) {
 			v.Site = nil
 		}
-		if v.Group != nil {
-			if site, ok := v.Group.Scope.(*diode.Site); ok && site != nil && isPlaceholder(site.Name) {
-				v.Group.Scope = nil
-			}
+		if v.Group != nil && scopeIsPlaceholder(v.Group.Scope) {
+			v.Group.Scope = nil
 		}
 	}
 	if d.Site != nil && isPlaceholder(d.Site.Name) {
@@ -48,6 +46,20 @@ func dropPlaceholders(entities []diode.Entity, d *diode.Device) {
 	if d.Rack != nil && d.Rack.Site != nil && isPlaceholder(d.Rack.Site.Name) {
 		d.Rack.Site = nil
 	}
+}
+
+// scopeIsPlaceholder reports whether a VLAN group scope is the placeholder
+// site or a location in it. A location is unique only within its site, so one
+// sent without its site cannot be found or created: the group goes without a
+// scope either way.
+func scopeIsPlaceholder(scope any) bool {
+	switch s := scope.(type) {
+	case *diode.Site:
+		return s != nil && isPlaceholder(s.Name)
+	case *diode.Location:
+		return s != nil && s.Site != nil && isPlaceholder(s.Site.Name)
+	}
+	return false
 }
 
 func isPlaceholder(name *string) bool {

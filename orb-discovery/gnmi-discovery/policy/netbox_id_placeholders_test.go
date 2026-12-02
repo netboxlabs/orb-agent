@@ -227,6 +227,39 @@ func TestNetboxIDVLANGroupGoesWithoutThePlaceholderScope(t *testing.T) {
 	}
 }
 
+// A location is unique only within its site, so a group scoped to a location
+// takes the device's site, the placeholder when the policy sets none. Sent
+// without that site, the location cannot be found or created; sent with it, the
+// group holds the VLANs targets without netbox_id send there. The group goes
+// without a scope, as with no scope_* at all.
+func TestNetboxIDVLANGroupGoesWithoutAPlaceholderLocationScope(t *testing.T) {
+	id := 7
+	group := config.VlanDefaults{Group: config.VlanGroupParameters{Name: "G1", ScopeLocation: "Row 1"}}
+	ents := placeholderRunner(t, config.Defaults{Vlan: group}, &id)
+	groups := reachable[diode.VLANGroup](ents)
+	require.NotEmpty(t, groups)
+	for _, g := range groups {
+		assert.Nil(t, g.Scope, "no location in the placeholder site")
+	}
+
+	scopedTo := func(ents []diode.Entity) []string {
+		var sites []string
+		for _, g := range reachable[diode.VLANGroup](ents) {
+			loc, ok := g.Scope.(*diode.Location)
+			require.True(t, ok, "the group stays scoped to its location")
+			require.NotNil(t, loc.Site)
+			sites = append(sites, *loc.Site.Name)
+		}
+		return sites
+	}
+	for _, site := range scopedTo(placeholderRunner(t, config.Defaults{Vlan: group}, nil)) {
+		assert.Equal(t, config.UndefinedPlaceholder, site, "without netbox_id the location stays in the device's site")
+	}
+	for _, site := range scopedTo(placeholderRunner(t, config.Defaults{Site: "DC1", Vlan: group}, &id)) {
+		assert.Equal(t, "DC1", site, "a configured site still places the location")
+	}
+}
+
 // A target with netbox_id sends no site the policy did not set, so the device
 // keeps its own. The rack it is placed in is looked up in the site sent with
 // it, so a position and face need a site, as in device-discovery.
