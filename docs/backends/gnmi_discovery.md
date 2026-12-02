@@ -67,7 +67,7 @@ gNMI discovery policies are broken into two subsections: `config` and `scope`.
 | site | str | NetBox site (default `undefined`) |
 | role | str | NetBox device role (default `undefined`) |
 | location | str | NetBox location (optional) |
-| rack | str | NetBox rack name (optional). Sent with the device's site and location. See [Rack placement](#rack-placement) |
+| rack | str | NetBox rack name (optional). Sent with the device's site and location; a `netbox_id` target sends it without the placeholder site (see `netbox_id`). See [Rack placement](#rack-placement) |
 | tags | list | NetBox tags applied to all entities |
 | device | map | Device overrides: `manufacturer`, `model`, `platform`, `comments`, `tags` |
 | interface | map | Interface defaults: `if_type` (fallback type, default `other`), `description`, `tags` |
@@ -97,9 +97,9 @@ defaults:
 
 ##### VLAN group
 
-> **Set a site and a group.** A VLAN with no group never matches VLANs already scoped to a group in NetBox, so ingestion duplicates them. This backend always sends a site with the VLAN, so Diode matches it on VID and site rather than on VID alone, and whether the same VID also collides across sites depends on whether anything separates them: a real site does, a real group scope does, and the placeholder site `undefined` does not, being one record estate-wide. `vlan.group` alone is not enough — with no `defaults.site` the group is scoped to the placeholder site `undefined`, which cannot match your group of the same name under a real site, so you get a second group and the same duplicates. Set both. The agent logs a warning the first time it sends VLANs it cannot match. Note a site on the VLAN itself is not a substitute for the group: it leaves the duplication untouched, and NetBox has deprecated assigning a VLAN directly to a site.
+> **Set a site and a group.** A VLAN with no group never matches VLANs already scoped to a group in NetBox, so ingestion duplicates them. This backend sends a site with the VLAN, other than the placeholder for a `netbox_id` target, so Diode matches it on VID and site rather than on VID alone, and whether the same VID also collides across sites depends on whether anything separates them: a real site does, a real group scope does, and the placeholder site `undefined` does not, being one record estate-wide. `vlan.group` alone is not enough — with no `defaults.site` the group is scoped to the placeholder site `undefined`, which cannot match your group of the same name under a real site, so you get a second group and the same duplicates. Set both. The agent logs a warning the first time it sends VLANs it cannot match. Note a site on the VLAN itself is not a substitute for the group: it leaves the duplication untouched, and NetBox has deprecated assigning a VLAN directly to a site.
 
-`vlan.group` attaches every emitted VLAN to an `ipam.vlangroup`. Diode matches a VLAN group on its name and scope, so the group must be scoped the way it is in NetBox. A bare name scopes the group to the device's site. When VLANs are shared across several sites, scope the group to the site group, region or location that holds them instead:
+`vlan.group` attaches every emitted VLAN to an `ipam.vlangroup`. Diode matches a VLAN group on its name and scope, so the group must be scoped the way it is in NetBox. A bare name scopes the group to the device's site; a `netbox_id` target with no site sends it without a scope. When VLANs are shared across several sites, scope the group to the site group, region or location that holds them instead:
 
 ```yaml
 defaults:
@@ -116,7 +116,7 @@ defaults:
 | scope_site | str | Scope the group to this site instead of the device's site |
 | scope_site_group | str | Scope the group to a site group |
 | scope_region | str | Scope the group to a region |
-| scope_location | str | Scope the group to a location. Locations are unique per site in NetBox, so the device's site is sent with it |
+| scope_location | str | Scope the group to a location. Locations are unique per site in NetBox, so the device's site is sent with it; a `netbox_id` target with no site sends the group without a scope |
 
 Only one `scope_*` may be set; a map with none behaves like the bare name. An unknown key in the map, two scopes, or a missing name rejects the policy rather than falling back to a site-scoped group. In a per-target `override_defaults`, the group replaces the policy value as a whole. Rack and cluster scopes are not supported.
 
@@ -153,7 +153,7 @@ in a range whose contents are not known in advance.
 | mode | str | no | Per-target delivery mode override (`auto`/`on_change`/`sample`/`get`). |
 | profile | str | no | Pin a gNMI profile. When omitted it is matched from the device's `Capabilities` answer (see [Connection setup and delivery mode](#connection-setup-and-delivery-mode)). |
 | origin | str | no | gNMI path origin (default `openconfig`); set `""` for origin-less paths. |
-| netbox_id | int | no | Pin discovery to an existing NetBox device ID. A device whose hostname is empty or only whitespace is then sent without a name, so the pinned device keeps its own; without `netbox_id` such a device is not sent at all. The device is not sent a site or role the policy does not set either, so it keeps its own; its `location`, `rack` and VLANs then go without a site, so the location is looked up by its name, the plugin refuses a rack without a site, and, without a `vlan.group`, the VLANs are matched among the ones that have no site and no group. A `vlan.group` with no `scope_*`, or with `scope_location`, goes without a scope too, rather than in the placeholder site, so its VLANs stay apart from the ones targets without `netbox_id` send there; a location cannot be looked up without its site. Without `netbox_id` the device may be new, so it is sent the placeholder `undefined` for site and role. A configured site or role is sent either way. Silently ignored when `host` is a CIDR or range: one NetBox device ID cannot describe a range. |
+| netbox_id | int | no | Pin discovery to an existing NetBox device ID. A device whose hostname is empty or only whitespace is then sent without a name, so the pinned device keeps its own; without `netbox_id` such a device is not sent at all. The device is not sent a site or role the policy does not set either, so it keeps its own; its `location`, `rack` and VLANs then go without a site, so the location is looked up by its name in any site, the plugin refuses the device if it finds no location of that name or is given a rack, and, without a `vlan.group`, the VLANs are matched among the ones that have no site and no group. A `vlan.group` with no `scope_*`, or with `scope_location`, goes without a scope too, rather than in the placeholder site, so its VLANs stay apart from the ones targets without `netbox_id` send there; a location cannot be looked up without its site. Without `netbox_id` the device may be new, so it is sent the placeholder `undefined` for site and role. A configured site or role is sent either way. Silently ignored when `host` is a CIDR or range: one NetBox device ID cannot describe a range. |
 | override_defaults | map | no | Per-target overrides of the policy `defaults`. Also takes `position` and `face`, which are valid only here (see [Rack placement](#rack-placement)). |
 
 #### Ranges and subnets
