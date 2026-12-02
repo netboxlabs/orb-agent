@@ -560,6 +560,7 @@ func (r *Runner) runOnce(t config.Target, model *mapping.DeviceModel, deb *Debou
 				dev.Metadata = diode.Metadata{}
 			}
 			dev.Metadata["source_match"] = diode.Metadata{"netbox_id": *t.NetboxID}
+			dropPlaceholders(entities, dev)
 		}
 		primaryIP := mapping.AssignPrimaryIP(entities, targetHostIP(t.Host))
 		// Attach the captured CONFIG datastore (already redacted) to the Device,
