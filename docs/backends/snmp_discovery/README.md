@@ -239,7 +239,7 @@ Each target in the `targets` list can include:
 | port | integer | no | SNMP port (defaults to 161) |
 | authentication | map | no | Target-specific authentication (overrides policy-level authentication) |
 | override_defaults | map | no | Allows overriding of any defaults for a specific target in the scope. `position` and `face` are set here only (see [Rack placement](#rack-placement)) |
-| netbox_id | integer | no | NetBox device primary key. When set, the diode plugin matches the device by PK instead of by name. Ignored when host is a subnet or IP range, a `/32` or a one-address range included. |
+| netbox_id | integer | no | NetBox device primary key. When set, the diode plugin matches the device by PK instead of by name. The device is then sent no site or role the policy does not set, so it keeps its own, and a `location` goes without a site, so it is looked up by its name. Without `netbox_id` the device may be new, so it is sent the placeholder `undefined` for site and role. A configured site or role is sent either way. On a stack only the master is matched by `netbox_id`, so the other members still get the placeholders. Ignored when host is a subnet or IP range, a `/32` or a one-address range included. |
 
 #### Subnet and range scanning
 
@@ -328,6 +328,9 @@ unless:
 - The target's `host` is a single address or hostname. A range or subnet would
   place every device it finds at the same U. `rack` alone is fine on a range
   or subnet.
+- A target with `netbox_id` that sets `position` and `face` also sets a
+  `site`, its own or the policy's. Such a target sends no site the policy does
+  not set, and the rack is looked up in the site sent with it.
 - No two targets are placed at the same U and face of one rack (the same site,
   location and rack name). Two half-depth devices can share a U on opposite
   faces. A device sent without a location (none on the target or in the
@@ -351,7 +354,8 @@ unless:
   only when they share the strongest identifier of both. A target without a
   rack that shares a device with a racked one must send that target's site and
   location, or no location: NetBox refuses a device whose rack is in another
-  site or location. A `netbox_id` is ignored on any subnet or range syntax, a
+  site or location. A target with `netbox_id` and no site sends none, so only
+  its location is compared. A `netbox_id` is ignored on any subnet or range syntax, a
   `/32` or a one-address range included, so it does not tie such a target to
   the device with that id.
 

@@ -4,6 +4,8 @@ import (
 	"unsafe"
 
 	"github.com/netboxlabs/diode-sdk-go/diode"
+
+	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/config"
 )
 
 // annotateDeviceWithSourceMatch sets source_match metadata on the *diode.Device
@@ -58,7 +60,13 @@ func setDeviceSourceMatch(d *diode.Device, netboxID int, seen map[unsafe.Pointer
 	stampSourceMatch(d, netboxID, seen)
 }
 
-// stampSourceMatch sets source_match on d once per batch.
+// stampSourceMatch sets source_match on d once per batch, and drops the
+// placeholder site and role from it.
+//
+// A device sent with netbox_id is updated, never created, and the plugin
+// applies every field the payload carries. The placeholders stand in for a
+// site and role the policy never set, so sending them would move the device
+// to them; without them it keeps its own.
 func stampSourceMatch(d *diode.Device, netboxID int, seen map[unsafe.Pointer]struct{}) {
 	p := unsafe.Pointer(d)
 	if _, ok := seen[p]; ok {
@@ -69,6 +77,27 @@ func stampSourceMatch(d *diode.Device, netboxID int, seen map[unsafe.Pointer]str
 		d.Metadata = make(diode.Metadata)
 	}
 	d.Metadata["source_match"] = diode.Metadata{"netbox_id": netboxID}
+	dropPlaceholders(d)
+}
+
+// dropPlaceholders clears the placeholder site and role on d. Its location is
+// copied rather than changed, since stack members share it and keep theirs.
+func dropPlaceholders(d *diode.Device) {
+	if d.Site != nil && isPlaceholder(d.Site.Name) {
+		d.Site = nil
+	}
+	if d.Role != nil && isPlaceholder(d.Role.Name) {
+		d.Role = nil
+	}
+	if d.Location != nil && d.Location.Site != nil && isPlaceholder(d.Location.Site.Name) {
+		location := *d.Location
+		location.Site = nil
+		d.Location = &location
+	}
+}
+
+func isPlaceholder(name *string) bool {
+	return name != nil && *name == config.UndefinedPlaceholder
 }
 
 // annotateEntitiesWithRunID sets per-entity Diode metadata key "run_id" on each entity
