@@ -131,8 +131,9 @@ func withoutPlaceholderSite(loc *diode.Location) *diode.Location {
 }
 
 // scopeIsPlaceholder reports whether a scope is the placeholder site or a
-// location in it. A location is unique only within its site, so one sent
-// without its site cannot be found or created: the scope is dropped whole.
+// location in it. A location is unique only within its site: sent without
+// it, the plugin looks it up by its name in any site and cannot create it, so
+// the scope is dropped whole.
 func scopeIsPlaceholder(scope any) bool {
 	switch s := scope.(type) {
 	case *diode.Site:
