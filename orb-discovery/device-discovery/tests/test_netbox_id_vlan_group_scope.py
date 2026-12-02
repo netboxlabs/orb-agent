@@ -171,3 +171,21 @@ def test_netbox_id_stack_vlan_group_goes_without_the_placeholder_site_scope():
         assert group.WhichOneof("scope") is None, "no placeholder scope on the group"
     for group in stack_groups(_translate_stack(_defaults("G1"), None)):
         assert group.scope_site.name == UNDEFINED_PLACEHOLDER
+
+
+def test_netbox_id_vlan_group_goes_without_a_siteless_location_scope():
+    """
+    A site set to nothing is no site, as the netbox_id placement checks hold.
+
+    The location then goes without a site, so the group goes without a scope,
+    as it does with the placeholder.
+    """
+    group = VlanGroupParameters(name="G1", scope_location="Row 1")
+    for site in (None, "", " "):
+        defaults = Defaults(site=site, vlan=VlanParameters(group=group))
+        for g in _groups(_translate(defaults, 42)):
+            assert g.WhichOneof("scope") is None, f"no site-less location scope with site={site!r}"
+
+    defaults = Defaults(site=None, vlan=VlanParameters(group=group))
+    for g in _groups(_translate(defaults, None)):
+        assert g.scope_location.name == "Row 1", "without netbox_id the location scope is sent as before"
