@@ -260,6 +260,47 @@ func TestNetboxIDVLANGroupGoesWithoutAPlaceholderLocationScope(t *testing.T) {
 	}
 }
 
+// prefixScopes returns the site each prefix the payload carries is scoped to,
+// "" for a prefix with no scope.
+func prefixScopes(t *testing.T, entities []diode.Entity) []string {
+	t.Helper()
+	prefixes := reachable[diode.Prefix](entities)
+	require.NotEmpty(t, prefixes, "a prefix is derived from the interface address")
+	scopes := make([]string, 0, len(prefixes))
+	for _, p := range prefixes {
+		scope := ""
+		if p.Scope != nil {
+			site, ok := p.Scope.(*diode.Site)
+			require.True(t, ok, "a derived prefix is scoped to the device's site")
+			scope = *site.Name
+		}
+		scopes = append(scopes, scope)
+	}
+	return scopes
+}
+
+// The plugin matches a prefix on its network and VRF alone, so the scope it is
+// sent with moves a prefix NetBox already has. Prefixes take the device's site,
+// the placeholder when the policy sets none; with netbox_id the device keeps
+// its own site, so its prefixes go without the placeholder and keep theirs.
+func TestNetboxIDPrefixGoesWithoutThePlaceholderScope(t *testing.T) {
+	id := 7
+	ents := placeholderRunner(t, config.Defaults{}, &id)
+	for _, scope := range prefixScopes(t, ents) {
+		assert.Empty(t, scope, "no placeholder scope on the prefix")
+	}
+	for _, site := range reachable[diode.Site](ents) {
+		assert.NotEqual(t, config.UndefinedPlaceholder, *site.Name, "nothing in the payload rests on the placeholder site")
+	}
+
+	for _, scope := range prefixScopes(t, placeholderRunner(t, config.Defaults{}, nil)) {
+		assert.Equal(t, config.UndefinedPlaceholder, scope, "without netbox_id the prefix stays in the device's site")
+	}
+	for _, scope := range prefixScopes(t, placeholderRunner(t, config.Defaults{Site: "DC1"}, &id)) {
+		assert.Equal(t, "DC1", scope, "a configured site still scopes the prefix")
+	}
+}
+
 // A target with netbox_id sends no site the policy did not set, so the device
 // keeps its own. The rack it is placed in is looked up in the site sent with
 // it, so a position and face need a site, as in device-discovery.
