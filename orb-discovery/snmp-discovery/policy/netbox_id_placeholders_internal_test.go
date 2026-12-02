@@ -290,3 +290,77 @@ func TestNetboxIDVLANGroupKeepsARealScope(t *testing.T) {
 		assert.Equal(t, "Europe", *region.Name)
 	}
 }
+
+// prefixPolicy is a policy whose prefixes take defaults.site and
+// defaults.location as their scope.
+func prefixPolicy(defaults, target string) string {
+	return `
+policies:
+  p1:
+    config:
+      timeout: 10
+      options:
+        propagate_defaults_to_prefix_scope: true
+      defaults:
+        tags: [lab]
+` + defaults + `
+    scope:
+      authentication:
+        protocol_version: SNMPv2c
+        community: public
+      targets:
+        - host: 192.0.2.7
+` + target + "\n"
+}
+
+// prefixes returns every prefix the payload carries.
+func prefixes(t *testing.T, batch []diode.Entity) []*diode.Prefix {
+	t.Helper()
+	out := reachable[diode.Prefix](batch)
+	require.NotEmpty(t, out, "a prefix is derived from the interface address")
+	return out
+}
+
+// The plugin matches a prefix on its network and VRF alone, so the scope it is
+// sent with moves a prefix NetBox already has. With the cascade on, a policy
+// that sets no site scopes its prefixes to the placeholder site, or to a
+// location in it. With netbox_id the device keeps its own site, so its
+// prefixes go without that scope and keep theirs.
+func TestNetboxIDPrefixGoesWithoutAPlaceholderScope(t *testing.T) {
+	const netboxID = "          netbox_id: 42"
+	for name, defaults := range map[string]string{
+		"site":     "",
+		"location": "        location: Row 1",
+	} {
+		t.Run(name, func(t *testing.T) {
+			batch := runSingleTarget(t, prefixPolicy(defaults, netboxID))
+			for _, p := range prefixes(t, batch) {
+				assert.Nil(t, p.Scope, "no scope in the placeholder site")
+			}
+			for _, site := range reachable[diode.Site](batch) {
+				assert.NotEqual(t, config.UndefinedPlaceholder, *site.Name, "nothing in the payload rests on the placeholder site")
+			}
+
+			for _, p := range prefixes(t, runSingleTarget(t, prefixPolicy(defaults, ""))) {
+				require.NotNil(t, p.Scope, "without netbox_id the prefix stays in the device's site")
+				assert.Contains(t, []string{"*diode.Site", "*diode.Location"}, reflect.TypeOf(p.Scope).String())
+			}
+
+			for _, p := range prefixes(t, runSingleTarget(t, prefixPolicy(defaults+"\n        site: DC1", netboxID))) {
+				require.NotNil(t, p.Scope, "a configured site still scopes the prefix")
+			}
+		})
+	}
+}
+
+// A scope that never rests on the placeholder is sent as configured: a
+// location named without a site is looked up by its name.
+func TestNetboxIDPrefixKeepsARealScope(t *testing.T) {
+	defaults := "        prefix:\n          scope_location: Row 1"
+	for _, p := range prefixes(t, runSingleTarget(t, prefixPolicy(defaults, "          netbox_id: 42"))) {
+		loc, ok := p.Scope.(*diode.Location)
+		require.True(t, ok)
+		assert.Equal(t, "Row 1", *loc.Name)
+		assert.Nil(t, loc.Site)
+	}
+}

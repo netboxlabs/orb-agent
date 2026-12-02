@@ -14,12 +14,14 @@ import (
 // MapObjectIDsToEntity; deeper links (Interface.Parent/Bridge/Lag,
 // IPAddress.NatInside) are not traversed.
 //
-// It also drops a VLAN group scope that rests on the placeholder site. The
-// VLANs are sent without a site, so the plugin matches them by VID within
-// their group; scoped to the placeholder, that group holds the VLANs targets
-// without netbox_id send there, and NetBox refuses those on an interface of a
-// device in another site. Interfaces carry the same VLANs as the batch, so
-// the top-level ones are enough.
+// It also drops a VLAN group or prefix scope that rests on the placeholder
+// site. The VLANs are sent without a site, so the plugin matches them by VID
+// within their group; scoped to the placeholder, that group holds the VLANs
+// targets without netbox_id send there, and NetBox refuses those on an
+// interface of a device in another site. Interfaces carry the same VLANs as
+// the batch, so the top-level ones are enough. The plugin matches a prefix on
+// its network and VRF alone, so a placeholder scope would move a prefix NetBox
+// already has.
 func annotateDeviceWithSourceMatch(entities []diode.Entity, netboxID int) {
 	seen := make(map[unsafe.Pointer]struct{})
 	for _, e := range entities {
@@ -52,6 +54,10 @@ func annotateDeviceWithSourceMatch(entities []diode.Entity, netboxID int) {
 		case *diode.VLAN:
 			if v != nil && v.Group != nil && scopeIsPlaceholder(v.Group.Scope) {
 				v.Group.Scope = nil
+			}
+		case *diode.Prefix:
+			if v != nil && scopeIsPlaceholder(v.Scope) {
+				v.Scope = nil
 			}
 		}
 	}
@@ -124,10 +130,9 @@ func withoutPlaceholderSite(loc *diode.Location) *diode.Location {
 	return &copied
 }
 
-// scopeIsPlaceholder reports whether a VLAN group scope is the placeholder
-// site or a location in it. A location is unique only within its site, so one
-// sent without its site cannot be found or created: the group goes without a
-// scope either way.
+// scopeIsPlaceholder reports whether a scope is the placeholder site or a
+// location in it. A location is unique only within its site, so one sent
+// without its site cannot be found or created: the scope is dropped whole.
 func scopeIsPlaceholder(scope any) bool {
 	switch s := scope.(type) {
 	case *diode.Site:
