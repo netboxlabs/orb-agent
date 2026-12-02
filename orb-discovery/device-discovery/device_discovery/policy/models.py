@@ -187,7 +187,10 @@ class VlanGroupParameters(BaseModel):
     scope_region: str | None = Field(default=None, description="Scope the group to a region")
     scope_location: str | None = Field(
         default=None,
-        description="Scope the group to a location; ``defaults.site`` is sent with it",
+        description=(
+            "Scope the group to a location; ``defaults.site`` is sent with it, and a "
+            "netbox_id target with no site sends the group without a scope"
+        ),
     )
 
     @model_validator(mode="after")
