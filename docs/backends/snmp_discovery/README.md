@@ -218,7 +218,7 @@ defaults:
 | scope_site | string | Scope the group to this site instead of `defaults.site` |
 | scope_site_group | string | Scope the group to a site group |
 | scope_region | string | Scope the group to a region |
-| scope_location | string | Scope the group to a location. Locations are unique per site in NetBox, so `defaults.site` is sent with it |
+| scope_location | string | Scope the group to a location. Locations are unique per site in NetBox, so `defaults.site` is sent with it; a `netbox_id` target with no site sends the group without a scope |
 
 Only one `scope_*` may be set; a map with none behaves like the bare name. Rack and cluster scopes are not supported.
 
@@ -239,7 +239,7 @@ Each target in the `targets` list can include:
 | port | integer | no | SNMP port (defaults to 161) |
 | authentication | map | no | Target-specific authentication (overrides policy-level authentication) |
 | override_defaults | map | no | Allows overriding of any defaults for a specific target in the scope. `position` and `face` are set here only (see [Rack placement](#rack-placement)) |
-| netbox_id | integer | no | NetBox device primary key. When set, the diode plugin matches the device by PK instead of by name. The device is then sent no site or role the policy does not set, so it keeps its own, and its `location` and `rack` go without a site, so the location is looked up by its name and the plugin refuses a rack without a site. A `vlan.group` with no `scope_*`, or with `scope_location`, goes without a scope too, rather than in the placeholder site, so its VLANs stay apart from the ones targets without `netbox_id` send there; a location cannot be looked up without its site. Without `netbox_id` the device may be new, so it is sent the placeholder `undefined` for site and role. A configured site or role is sent either way. On a stack only the master is matched by `netbox_id`, so the other members still get the placeholders. Ignored when host is a subnet or IP range, a `/32` or a one-address range included. |
+| netbox_id | integer | no | NetBox device primary key. When set, the diode plugin matches the device by PK instead of by name. The device is then sent no site or role the policy does not set, so it keeps its own, and its `location` and `rack` go without a site, so the location is looked up by its name in any site, and the plugin refuses the device if it finds no location of that name or is given a rack. A `vlan.group` with no `scope_*`, or with `scope_location`, goes without a scope too, rather than in the placeholder site, so its VLANs stay apart from the ones targets without `netbox_id` send there; a location cannot be looked up without its site. Without `netbox_id` the device may be new, so it is sent the placeholder `undefined` for site and role. A configured site or role is sent either way. On a stack only the master is matched by `netbox_id`, so the other members still get the placeholders. Ignored when host is a subnet or IP range, a `/32` or a one-address range included. |
 
 #### Subnet and range scanning
 
