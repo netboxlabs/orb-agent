@@ -13,6 +13,13 @@ import (
 // or via IPAddress→Interface.Device. This covers the shapes produced by
 // MapObjectIDsToEntity; deeper links (Interface.Parent/Bridge/Lag,
 // IPAddress.NatInside) are not traversed.
+//
+// It also drops a VLAN group scope that rests on the placeholder site. The
+// VLANs are sent without a site, so the plugin matches them by VID within
+// their group; scoped to the placeholder, that group holds the VLANs targets
+// without netbox_id send there, and NetBox refuses those on an interface of a
+// device in another site. Interfaces carry the same VLANs as the batch, so
+// the top-level ones are enough.
 func annotateDeviceWithSourceMatch(entities []diode.Entity, netboxID int) {
 	seen := make(map[unsafe.Pointer]struct{})
 	for _, e := range entities {
@@ -41,6 +48,10 @@ func annotateDeviceWithSourceMatch(entities []diode.Entity, netboxID int) {
 			// master's VcPosition, so it is stamped without the member check.
 			if v != nil && v.Master != nil {
 				stampSourceMatch(v.Master, netboxID, seen)
+			}
+		case *diode.VLAN:
+			if v != nil && v.Group != nil && scopeIsPlaceholder(v.Group.Scope) {
+				v.Group.Scope = nil
 			}
 		}
 	}
@@ -111,6 +122,20 @@ func withoutPlaceholderSite(loc *diode.Location) *diode.Location {
 	copied := *loc
 	copied.Site = nil
 	return &copied
+}
+
+// scopeIsPlaceholder reports whether a VLAN group scope is the placeholder
+// site or a location in it. A location is unique only within its site, so one
+// sent without its site cannot be found or created: the group goes without a
+// scope either way.
+func scopeIsPlaceholder(scope any) bool {
+	switch s := scope.(type) {
+	case *diode.Site:
+		return s != nil && isPlaceholder(s.Name)
+	case *diode.Location:
+		return s != nil && s.Site != nil && isPlaceholder(s.Site.Name)
+	}
+	return false
 }
 
 func isPlaceholder(name *string) bool {

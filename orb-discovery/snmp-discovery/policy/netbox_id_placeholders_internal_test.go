@@ -94,10 +94,35 @@ func reachable[T any](entities []diode.Entity) []*T {
 	return out
 }
 
+// vlanAgent answers like addressedAgent, and reports eth1 as an access port in
+// VLAN 10, so the VLAN is sent as an entity and on the interface.
+func vlanAgent(host string, port uint16, retries int, timeout time.Duration, auth *config.Authentication, logger *slog.Logger) (snmp.Walker, error) {
+	w, err := addressedAgent(host, port, retries, timeout, auth, logger)
+	if err != nil {
+		return nil, err
+	}
+	rows := w.(*rowWalker).rows
+	rows[".1.3.6.1.2.1.17.7.1.4.3.1.1.10"] = snmp.PDU{Type: gosnmp.OctetString, Value: "users"}
+	rows[".1.3.6.1.2.1.2.2.1.2.2"] = snmp.PDU{Type: gosnmp.OctetString, Value: "eth1"}
+	rows[".1.3.6.1.2.1.2.2.1.3.2"] = snmp.PDU{Type: gosnmp.Integer, Value: 6}
+	rows[".1.3.6.1.2.1.17.1.4.1.2.1"] = snmp.PDU{Type: gosnmp.Integer, Value: 2}
+	rows[".1.3.6.1.2.1.17.7.1.4.5.1.1.1"] = snmp.PDU{Type: gosnmp.Integer, Value: 10}
+	rows[".1.3.6.1.2.1.17.7.1.4.3.1.5.10"] = snmp.PDU{Type: gosnmp.Integer, Value: 1}
+	rows[".1.3.6.1.2.1.17.7.1.4.3.1.2.10"] = snmp.PDU{Type: gosnmp.OctetString, Value: "\x80"}
+	rows[".1.3.6.1.2.1.17.7.1.4.3.1.4.10"] = snmp.PDU{Type: gosnmp.OctetString, Value: "\x80"}
+	rows[".1.3.6.1.2.1.2.2.1.7.2"] = snmp.PDU{Type: gosnmp.Integer, Value: 1}
+	return w, nil
+}
+
 func runSingleTarget(t *testing.T, policyYAML string) []diode.Entity {
 	t.Helper()
+	return runSingleTargetOn(t, policyYAML, addressedAgent)
+}
+
+func runSingleTargetOn(t *testing.T, policyYAML string, agent func(string, uint16, int, time.Duration, *config.Authentication, *slog.Logger) (snmp.Walker, error)) []diode.Entity {
+	t.Helper()
 	client := &recordingClient{}
-	r, _ := newPolicyRunner(t, policyYAML, addressedAgent, client, discardLogger())
+	r, _ := newPolicyRunner(t, policyYAML, agent, client, discardLogger())
 	r.Start()
 	batch := batchFor(t, client, "192.0.2.7")
 	require.NoError(t, r.Stop())
@@ -191,5 +216,77 @@ policies:
 		site, role := siteAndRole(d)
 		assert.Equal(t, "undefined", site)
 		assert.Equal(t, "undefined", role)
+	}
+}
+
+func vlanGroupPolicy(defaults, target string) string {
+	return `
+policies:
+  p1:
+    config:
+      timeout: 10
+      defaults:
+` + defaults + `
+    scope:
+      authentication:
+        protocol_version: SNMPv2c
+        community: public
+      targets:
+        - host: 192.0.2.7
+` + target + "\n"
+}
+
+// vlanGroups returns every VLAN group the payload carries, checking that the
+// VLAN reaches the interface.
+func vlanGroups(t *testing.T, batch []diode.Entity) []*diode.VLANGroup {
+	t.Helper()
+	onInterface := false
+	for _, iface := range reachable[diode.Interface](batch) {
+		if iface.UntaggedVlan != nil {
+			onInterface = true
+		}
+	}
+	require.True(t, onInterface, "the PVID puts the VLAN on the interface")
+	groups := reachable[diode.VLANGroup](batch)
+	require.NotEmpty(t, groups, "the VLAN is sent in the policy's group")
+	return groups
+}
+
+// A VLAN group the policy names without a site is scoped to the placeholder
+// site, and a group scoped to a location places it in that site. With
+// netbox_id the device keeps its own site, so the group goes without that
+// scope: within it the plugin would match the VLANs to the ones targets
+// without netbox_id send there. A location sent without its site can be
+// neither found nor created.
+func TestNetboxIDVLANGroupGoesWithoutAPlaceholderScope(t *testing.T) {
+	const netboxID = "          netbox_id: 42"
+	for name, group := range map[string]string{
+		"no scope":       "        vlan:\n          group: G1",
+		"scope_location": "        vlan:\n          group:\n            name: G1\n            scope_location: Row 1",
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, g := range vlanGroups(t, runSingleTargetOn(t, vlanGroupPolicy(group, netboxID), vlanAgent)) {
+				assert.Nil(t, g.Scope, "no scope in the placeholder site")
+			}
+
+			for _, g := range vlanGroups(t, runSingleTargetOn(t, vlanGroupPolicy(group, ""), vlanAgent)) {
+				require.NotNil(t, g.Scope, "without netbox_id the group stays in the device's site")
+				assert.Contains(t, []string{"*diode.Site", "*diode.Location"}, reflect.TypeOf(g.Scope).String())
+			}
+
+			for _, g := range vlanGroups(t, runSingleTargetOn(t, vlanGroupPolicy(group+"\n        site: DC1", netboxID), vlanAgent)) {
+				require.NotNil(t, g.Scope, "a configured site still scopes the group")
+			}
+		})
+	}
+}
+
+// A scope that never rests on the placeholder is sent as configured.
+func TestNetboxIDVLANGroupKeepsARealScope(t *testing.T) {
+	group := "        vlan:\n          group:\n            name: G1\n            scope_region: Europe"
+	for _, g := range vlanGroups(t, runSingleTargetOn(t, vlanGroupPolicy(group, "          netbox_id: 42"), vlanAgent)) {
+		region, ok := g.Scope.(*diode.Region)
+		require.True(t, ok)
+		assert.Equal(t, "Europe", *region.Name)
 	}
 }
