@@ -229,8 +229,9 @@ func TestNetboxIDVLANGroupGoesWithoutThePlaceholderScope(t *testing.T) {
 
 // A location is unique only within its site, so a group scoped to a location
 // takes the device's site, the placeholder when the policy sets none. Sent
-// without that site, the location cannot be found or created; sent with it, the
-// group holds the VLANs targets without netbox_id send there. The group goes
+// without that site, the location is looked up by its name in any site and
+// cannot be created; sent with it, the group holds the VLANs targets without
+// netbox_id send there. The group goes
 // without a scope, as with no scope_* at all.
 func TestNetboxIDVLANGroupGoesWithoutAPlaceholderLocationScope(t *testing.T) {
 	id := 7
