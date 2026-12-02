@@ -937,7 +937,7 @@ def translate_data(data: dict) -> Iterable[Entity]:
         _apply_lag_membership(data, stack_interfaces, options)
         entities.extend(Entity(vrf=vrf) for vrf in discovered_vrfs)
         _emit_vlans_and_stubs(entities, data.get("vlan"), defaults, new_stubs)
-        return _for_netbox_id(entities, netbox_id)
+        return _for_netbox_id(entities, netbox_id, defaults)
 
     if device_info:
         device = translate_device(
@@ -1002,12 +1002,17 @@ def translate_data(data: dict) -> Iterable[Entity]:
     # interfaces carry no IPs (or no interfaces at all) still land in NetBox.
     entities.extend(Entity(vrf=vrf) for vrf in discovered_vrfs)
     _emit_vlans_and_stubs(entities, data.get("vlan"), defaults, new_stubs)
-    return _for_netbox_id(entities, netbox_id)
+    return _for_netbox_id(entities, netbox_id, defaults)
 
 
-def _for_netbox_id(entities: list[Entity], netbox_id: int | None) -> list[Entity]:
-    """Drop the VLAN group scopes a netbox_id target must not send (see _drop_placeholder_vlan_group_scopes)."""
-    if netbox_id is not None:
+def _for_netbox_id(entities: list[Entity], netbox_id: int | None, defaults: Defaults) -> list[Entity]:
+    """
+    Drop the VLAN group scopes a netbox_id target must not send.
+
+    See _drop_placeholder_vlan_group_scopes. Every group comes from
+    ``defaults.vlan.group``, so without one there is nothing to walk.
+    """
+    if netbox_id is not None and defaults.vlan and defaults.vlan.group:
         for entity in entities:
             _drop_placeholder_vlan_group_scopes(entity)
     return entities
