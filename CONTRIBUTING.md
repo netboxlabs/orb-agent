@@ -122,8 +122,10 @@ lint job fails, is cancelled or times out. A test workflow also runs its tests
 when its own workflow file, or the reusable workflow it calls
 (`_backend-test-go.yaml` or `_backend-test-python.yaml`), changes. A push or
 manual run of these workflows names its result check after its event, for
-example `lint (push)`, so only the pull request's own run reports under the
-names below.
+example `lint (push)`, and a pull request into another branch names it after
+that branch, for example `lint (into release)`. So only a pull request into
+`develop` reports under the names below, and a run against another base
+cannot stand in for one against `develop`.
 
 | Check | Workflow | What it checks |
 |-------|----------|----------------|

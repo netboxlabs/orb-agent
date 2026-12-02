@@ -130,10 +130,13 @@ jobs:
   # names: a skipped matrix job reports no go-lint (<dir>) names, and the set of
   # names changes whenever a directory is added. It runs even when the run is
   # cancelled: a skipped check counts as passing, so a cancelled lint has to
-  # fail it instead. Only a pull request run posts it under that name; a push
-  # run on the same commit appends its event, so it cannot stand in.
+  # fail it instead. Only a pull request into develop posts it under that name.
+  # A push run on the same commit appends its event, and a pull request into
+  # another branch appends that branch, so neither can stand in: the changes
+  # job compares a pull request with its own base, and retargeting a pull
+  # request to develop does not run this workflow again.
   lint:
-    name: ${{ github.event_name == 'pull_request' && 'lint' || format('lint ({0})', github.event_name) }}
+    name: ${{ github.event_name != 'pull_request' && format('lint ({0})', github.event_name) || github.base_ref != 'develop' && format('lint (into {0})', github.base_ref) || 'lint' }}
     needs: [changes, go-lint, py-lint]
     if: always()
     runs-on: ubuntu-latest
