@@ -119,12 +119,12 @@ def _scope_rests_on_placeholder(group: pb.VLANGroup) -> bool:
     """
     Report whether a VLAN group is scoped to the placeholder site or a location in it.
 
-    A location takes ``defaults.site``, so one with no site rests on no site at
-    all, which the netbox_id checks treat as the placeholder too.
+    A blank site, or a location with none, rests on no site at all, which the
+    netbox_id checks treat as the placeholder too.
     """
     scope = group.WhichOneof("scope")
     if scope == "scope_site":
-        return group.scope_site.name == UNDEFINED_PLACEHOLDER
+        return group.scope_site.name.strip() in ("", UNDEFINED_PLACEHOLDER)
     if scope == "scope_location":
         return group.scope_location.site.name.strip() in ("", UNDEFINED_PLACEHOLDER)
     return False

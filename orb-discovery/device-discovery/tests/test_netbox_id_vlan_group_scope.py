@@ -189,3 +189,11 @@ def test_netbox_id_vlan_group_goes_without_a_siteless_location_scope():
     defaults = Defaults(site=None, vlan=VlanParameters(group=group))
     for g in _groups(_translate(defaults, None)):
         assert g.scope_location.name == "Row 1", "without netbox_id the location scope is sent as before"
+
+
+def test_netbox_id_vlan_group_goes_without_a_blank_site_scope():
+    """A bare group name in a blank site rests on no site, so the group goes without a scope."""
+    for site in ("", " "):
+        defaults = Defaults(site=site, vlan=VlanParameters(group="G1"))
+        for g in _groups(_translate(defaults, 42)):
+            assert g.WhichOneof("scope") is None, f"no blank site scope with site={site!r}"
