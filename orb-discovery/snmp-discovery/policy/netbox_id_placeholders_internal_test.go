@@ -256,8 +256,8 @@ func vlanGroups(t *testing.T, batch []diode.Entity) []*diode.VLANGroup {
 // site, and a group scoped to a location places it in that site. With
 // netbox_id the device keeps its own site, so the group goes without that
 // scope: within it the plugin would match the VLANs to the ones targets
-// without netbox_id send there. A location sent without its site can be
-// neither found nor created.
+// without netbox_id send there. A location sent without its site is looked up
+// by its name in any site and cannot be created.
 func TestNetboxIDVLANGroupGoesWithoutAPlaceholderScope(t *testing.T) {
 	const netboxID = "          netbox_id: 42"
 	for name, group := range map[string]string{
@@ -341,13 +341,25 @@ func TestNetboxIDPrefixGoesWithoutAPlaceholderScope(t *testing.T) {
 				assert.NotEqual(t, config.UndefinedPlaceholder, *site.Name, "nothing in the payload rests on the placeholder site")
 			}
 
-			for _, p := range prefixes(t, runSingleTarget(t, prefixPolicy(defaults, ""))) {
-				require.NotNil(t, p.Scope, "without netbox_id the prefix stays in the device's site")
-				assert.Contains(t, []string{"*diode.Site", "*diode.Location"}, reflect.TypeOf(p.Scope).String())
+			// scopeSite returns the site the prefix is scoped to, directly or
+			// through the location the cascade gives it.
+			scopeSite := func(p *diode.Prefix) string {
+				if defaults == "" {
+					site, ok := p.Scope.(*diode.Site)
+					require.True(t, ok, "the cascade scopes the prefix to the site")
+					return *site.Name
+				}
+				loc, ok := p.Scope.(*diode.Location)
+				require.True(t, ok, "the cascade scopes the prefix to the location")
+				assert.Equal(t, "Row 1", *loc.Name)
+				require.NotNil(t, loc.Site, "the location carries its site")
+				return *loc.Site.Name
 			}
-
+			for _, p := range prefixes(t, runSingleTarget(t, prefixPolicy(defaults, ""))) {
+				assert.Equal(t, config.UndefinedPlaceholder, scopeSite(p), "without netbox_id the prefix stays in the device's site")
+			}
 			for _, p := range prefixes(t, runSingleTarget(t, prefixPolicy(defaults+"\n        site: DC1", netboxID))) {
-				require.NotNil(t, p.Scope, "a configured site still scopes the prefix")
+				assert.Equal(t, "DC1", scopeSite(p), "a configured site still scopes the prefix")
 			}
 		})
 	}
