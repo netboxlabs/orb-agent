@@ -178,6 +178,55 @@ func TestTargetWithoutNetboxIDSendsThePlaceholders(t *testing.T) {
 	}
 }
 
+// groupScopes returns the site each VLAN group the payload carries is scoped to,
+// "" for a group with no scope.
+func groupScopes(t *testing.T, entities []diode.Entity) []string {
+	t.Helper()
+	groups := reachable[diode.VLANGroup](entities)
+	require.NotEmpty(t, groups, "the access VLAN is sent in the policy's group")
+	scopes := make([]string, 0, len(groups))
+	for _, g := range groups {
+		scope := ""
+		if site, ok := g.Scope.(*diode.Site); ok && site.Name != nil {
+			scope = *site.Name
+		}
+		scopes = append(scopes, scope)
+	}
+	return scopes
+}
+
+// A VLAN group the policy names without a site would be scoped to the
+// placeholder site. Its VLANs go without a site under netbox_id, so the
+// plugin matches them by VID within the group; scoped to the placeholder, that
+// group holds VLANs sent in the placeholder site by targets without netbox_id,
+// and NetBox refuses those on an interface of a device in another site. The
+// group goes without the placeholder scope, so it is a group of its own.
+func TestNetboxIDVLANGroupGoesWithoutThePlaceholderScope(t *testing.T) {
+	id := 7
+	group := config.VlanDefaults{Group: config.VlanGroupParameters{Name: "G1"}}
+	ents := placeholderRunner(t, config.Defaults{Vlan: group}, &id)
+	for _, scope := range groupScopes(t, ents) {
+		assert.Empty(t, scope, "no placeholder scope on the VLAN group")
+	}
+	var vlans []diode.Entity
+	for _, v := range reachable[diode.VLAN](ents) {
+		vlans = append(vlans, v)
+	}
+	for _, site := range reachable[diode.Site](vlans) {
+		assert.NotEqual(t, config.UndefinedPlaceholder, *site.Name, "nothing a VLAN carries rests on the placeholder site")
+	}
+
+	ents = placeholderRunner(t, config.Defaults{Vlan: group}, nil)
+	for _, scope := range groupScopes(t, ents) {
+		assert.Equal(t, config.UndefinedPlaceholder, scope, "without netbox_id the group stays in the device's site")
+	}
+
+	ents = placeholderRunner(t, config.Defaults{Site: "DC1", Vlan: group}, &id)
+	for _, scope := range groupScopes(t, ents) {
+		assert.Equal(t, "DC1", scope, "a configured site still scopes the group")
+	}
+}
+
 // A target with netbox_id sends no site the policy did not set, so the device
 // keeps its own. The rack it is placed in is looked up in the site sent with
 // it, so a position and face need a site, as in device-discovery.

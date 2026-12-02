@@ -7,20 +7,31 @@ import (
 )
 
 // dropPlaceholders clears the placeholder site and role on a device sent with
-// netbox_id, and the placeholder site on its location, its rack and the VLANs
-// in entities.
+// netbox_id, and the placeholder site on its location, its rack, the VLANs in
+// entities and the scope of their group.
 //
 // Such a device is updated, never created, and the plugin applies every field
 // the payload carries. The placeholders stand in for a site and role the
 // policy never set, so sending them would move the device to them; without
 // them it keeps its own. The VLANs carry the device's site, and NetBox refuses
-// a VLAN of another site on its interfaces, so they go without it too. Call it
-// before the device is copied into its primary IP and its nested references,
-// so they go without them as well.
+// a VLAN of another site on its interfaces, so they go without it too. Their
+// group goes without the placeholder scope: within it the plugin would match
+// them to VLANs sent in the placeholder site by targets without netbox_id.
+// Call it before the device is copied into its primary IP and its nested
+// references, so they go without them as well.
 func dropPlaceholders(entities []diode.Entity, d *diode.Device) {
 	for _, e := range entities {
-		if v, ok := e.(*diode.VLAN); ok && v.Site != nil && isPlaceholder(v.Site.Name) {
+		v, ok := e.(*diode.VLAN)
+		if !ok {
+			continue
+		}
+		if v.Site != nil && isPlaceholder(v.Site.Name) {
 			v.Site = nil
+		}
+		if v.Group != nil {
+			if site, ok := v.Group.Scope.(*diode.Site); ok && site != nil && isPlaceholder(site.Name) {
+				v.Group.Scope = nil
+			}
 		}
 	}
 	if d.Site != nil && isPlaceholder(d.Site.Name) {
