@@ -587,6 +587,16 @@ func TestEmbeddedLookupExtensions_NDXModels(t *testing.T) {
 		".1.3.6.1.4.1.6141.1.85":               "3930",                   // was cn3930, now under Ciena
 		".1.3.6.1.4.1.23867.1.2.52":            "Aruba EC-US",            // was spsECUS, now under HPE
 		".1.3.6.1.4.1.789.2.3":                 "netappClusteredFiler",   // was netappFAS2554A
+		".1.3.6.1.4.1.9.1.564":                 "catalyst356048PS",       // NDX binds both WS-C3560-48PS-S and -E
+		// The model NDX publishes for the OID.
+		".1.3.6.1.4.1.11.2.3.7.11.104":   "ProCurve 1810-24G",                  // was ProCurve-1810G-24, now retired
+		".1.3.6.1.4.1.9.1.1639":          "ASR-9001",                           // was ASR 9001
+		".1.3.6.1.4.1.9.1.2741":          "N540-24Z8Q2C-M",                     // was NCS 540-24Z8Q2C-M
+		".1.3.6.1.4.1.12356.101.1.642":   "FortiGate 60E-POE",                  // was FortiGate 60E POE
+		".1.3.6.1.4.1.207.1.14.137":      "SwitchBlade x908 Gen2",              // was SwitchBlade x908 GEN2
+		".1.3.6.1.4.1.47196.4.1.1.1.150": "Aruba 6405",                         // was Aruba CX 6405
+		".1.3.6.1.4.1.4526.100.1.10":     "ProSafe M5300-52G-POE+ (GSM7252PS)", // was ProSafe GSM7252PS
+		".1.3.6.1.4.1.4526.100.10.18":    "S3300-52X",                          // was GS752TX, its part number
 	} {
 		model, err := deviceLookup.GetDeviceModel(oid, map[string]string{})
 		assert.NoError(t, err, "OID %s should resolve", oid)
