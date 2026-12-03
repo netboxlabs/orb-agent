@@ -180,6 +180,9 @@ RUN mkdir -p /opt/orb /opt/orb/files /opt/orb/pip-cache /usr/local/share/orb-age
 ENV PATH=/opt/orb/files:$PATH
 ENV PIP_CACHE_DIR=/opt/orb/pip-cache
 ENV DEFAULT_CONFIG_PATH=/usr/local/share/orb-agent/default_config.yaml
+# orb-worker loads delivered bundles from here. It must match the agent's default
+# files root (defaultRoot in agent/filesmgr/filesmgr.go): change both together.
+ENV BUNDLES_ROOT_PATH=/opt/orb/files
 
 # The runtime pip: used by the entrypoint's INSTALL_DRIVERS_PATH and
 # INSTALL_WORKERS_PATH features and what image scans see. Pinned to a recent release with fewer vulnerabilities;
