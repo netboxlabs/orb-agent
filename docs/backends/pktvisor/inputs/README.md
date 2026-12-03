@@ -219,6 +219,8 @@ iface: eth0
 > iface: auto
 > ```
 
+Live capture needs orb-agent 2.18.0. With 2.17.0, every live capture fails to start, whatever `iface` names: an interface, `auto` or an address. The error reads `Not a valid IPv4 address: eth0` for an interface named `eth0`. A [`pcap_file`](#pcap_file) capture does start with 2.17.0, but counts nothing before 2.18.0; see [Exporting pktvisor metrics](../README.md#exporting-pktvisor-metrics).
+
 ### host_spec
 
 Type: *str*
