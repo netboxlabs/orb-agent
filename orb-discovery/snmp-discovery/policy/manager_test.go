@@ -2464,3 +2464,62 @@ func TestManager_ParsePolicies_VrfTenantTemplateCompletedPerTarget(t *testing.T)
 		named("192.0.2.1"), map[string]any{"host": "192.0.2.2"}))
 	assert.ErrorContains(t, err, "defaults.ip_address.vrf sets a tenant but no VRF name")
 }
+
+// A target with netbox_id sends no site the policy did not set, so the
+// device keeps its own. The rack it is placed in is looked up in the site sent
+// with it, so a position and face need a site, as in device-discovery.
+func TestManager_ParsePolicies_RackPlacementNetboxIDNeedsASite(t *testing.T) {
+	manager, err := policy.NewManager(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil)
+	require.NoError(t, err)
+	needsSite := "target 192.0.2.10: position and face need a site when netbox_id is set; the rack is looked up in it"
+	withID := func(target map[string]any) map[string]any {
+		target["netbox_id"] = 42
+		return target
+	}
+	for name, tc := range map[string]struct {
+		defaults map[string]any
+		target   map[string]any
+		wantErr  string
+	}{
+		"a position":             {map[string]any{"site": "", "rack": "R12"}, withID(placed("192.0.2.10", 40, "front", nil)), needsSite},
+		"a policy site":          {map[string]any{"rack": "R12"}, withID(placed("192.0.2.10", 40, "front", nil)), ""},
+		"a target site":          {map[string]any{"site": "", "rack": "R12"}, withID(placed("192.0.2.10", 40, "front", map[string]any{"site": "DC2"})), ""},
+		"no netbox_id":           {map[string]any{"site": "", "rack": "R12"}, placed("192.0.2.10", 40, "front", nil), ""},
+		"a rack without a U":     {map[string]any{"site": "", "rack": "R12"}, withID(map[string]any{"host": "192.0.2.10"}), ""},
+		"a location without a U": {map[string]any{"site": "", "location": "Row 1"}, withID(map[string]any{"host": "192.0.2.10"}), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := manager.ParsePolicies(rackPolicyTargets(t, tc.defaults, tc.target))
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
+}
+
+// A target with netbox_id and no site sends none, so it cannot move a racked
+// device to another site; only its location is compared.
+func TestManager_ParsePolicies_RackPlacementUnrackedNetboxIDWithoutSite(t *testing.T) {
+	manager, err := policy.NewManager(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil)
+	require.NoError(t, err)
+	racked := map[string]any{"host": "192.0.2.10", "netbox_id": 42, "override_defaults": map[string]any{"site": "DC1", "rack": "R12", "location": "Row 1"}}
+	unracked := func(override map[string]any) map[string]any {
+		return map[string]any{"host": "192.0.2.11", "netbox_id": 42, "override_defaults": override}
+	}
+	_, err = manager.ParsePolicies(rackPolicyTargets(t, map[string]any{"site": ""}, racked, unracked(map[string]any{})))
+	require.NoError(t, err, "no site is sent, so the device stays in the rack's")
+
+	_, err = manager.ParsePolicies(rackPolicyTargets(t, map[string]any{"site": ""}, racked, unracked(map[string]any{"location": "Row 2"})))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "send netbox_id 42 to different sites or locations")
+
+	// A /32 drops its netbox_id, so it sends the placeholder site to the
+	// device on that host, moving it away from its rack.
+	slash32 := map[string]any{"host": "192.0.2.10/32", "netbox_id": 42}
+	_, err = manager.ParsePolicies(rackPolicyTargets(t, map[string]any{"site": ""}, racked, slash32))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "send host 192.0.2.10 to different sites or locations")
+}

@@ -398,9 +398,12 @@ func validateRackPlacement(policy config.Policy) error {
 			}
 		}
 		merged := config.MergeDefaults(defaults, override)
-		p := placementOf(merged, placed)
+		p := placementOf(target, merged, placed)
 		if p.unit.rack == "" {
 			continue
+		}
+		if placed && p.unit.site == "" {
+			return fmt.Errorf("target %s: position and face need a site when netbox_id is set; the rack is looked up in it", target.Host)
 		}
 		seen, err := pinDevice(pinnedAt, target, p, deviceIDs(target, merged))
 		if err != nil {
@@ -418,7 +421,7 @@ func validateRackPlacement(policy config.Policy) error {
 	// Once every racked device is known, in whatever order targets come.
 	for _, target := range policy.Scope.Targets {
 		merged := config.MergeDefaults(defaults, target.OverrideDefaults)
-		p := placementOf(merged, false)
+		p := placementOf(target, merged, false)
 		if p.unit.rack != "" {
 			continue
 		}
@@ -457,11 +460,15 @@ func checkTargetPlacement(target config.Target, defaults *config.Defaults) error
 }
 
 // placementOf returns what a target sends its device, from its merged
-// defaults.
-func placementOf(merged *config.Defaults, placed bool) devicePlacement {
+// defaults. An empty site means none is sent: a target with netbox_id leaves
+// out a site the policy did not set, as the runner does.
+func placementOf(target config.Target, merged *config.Defaults, placed bool) devicePlacement {
 	site := merged.Site
 	if site == "" {
 		site = defaultSite // as applyDefaults fills it in
+	}
+	if site == defaultSite && target.NetboxID != nil && keepsNetboxID(target.Host) {
+		site = ""
 	}
 	p := devicePlacement{
 		unit:        rackUnit{site: site, rack: merged.RackName()},
@@ -559,8 +566,9 @@ func pinDevice(pinnedAt map[deviceID]*sharers, target config.Target, p devicePla
 }
 
 // checkUnracked refuses a target without a rack moving a racked device away
-// from its rack: it still sends a site and any location, and NetBox refuses a
-// device whose rack is in another. A location it leaves out, the device keeps.
+// from its rack: it still sends any site and location, and NetBox refuses a
+// device whose rack is in another. A site or location it leaves out, the
+// device keeps.
 func checkUnracked(pinnedAt map[deviceID]*sharers, target config.Target, p devicePlacement, ids []deviceID) error {
 	for i, id := range ids {
 		s := pinnedAt[id]
@@ -572,7 +580,8 @@ func checkUnracked(pinnedAt map[deviceID]*sharers, target config.Target, p devic
 				return fmt.Errorf("targets %s and %s place %s %s in a location read from an OID; set a literal location",
 					racked.host, target.Host, id.kind, id.value)
 			}
-			if p.unit.site != racked.placement.unit.site || (p.location != "" && p.location != racked.placement.location) {
+			if (p.unit.site != "" && p.unit.site != racked.placement.unit.site) ||
+				(p.location != "" && p.location != racked.placement.location) {
 				return fmt.Errorf("targets %s and %s send %s %s to different sites or locations, and %s places it in rack %s",
 					racked.host, target.Host, id.kind, id.value, racked.host, racked.placement.unit.rack)
 			}

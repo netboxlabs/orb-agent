@@ -92,7 +92,7 @@ SNMP discovery policies are broken down into two subsections: `config` and `scop
 | emit_lag_membership | bool | no | **Defaults to `true`.** Read link-aggregation membership from `IEEE8023-LAG-MIB::dot3adAggPortTable` and set `lag` on each member port to its aggregate interface. Set `false` to leave `lag` unset and skip the table walk. See [LAG membership](#lag-membership). |
 | emit_device_name | bool | no | **Defaults to `true`.** Set `false` to stop emitting `Device.name` (from `sysName`) on the matched device, so continual discovery under Assurance does not propose a hostname rename when `sysName` differs from the NetBox name. `sysName` is still walked; only the emitted field is suppressed. Intended for use with a target `netbox_id` / `metadata.source_match`. Takes effect only when the device is matchable by a field that also travels on its nested references — `source_match` (netbox_id) or `asset_tag`; if neither is present the name is kept and a warning is logged, to avoid emitting an unmatchable device. Matching by `serial` (not unique in NetBox) or `primary_ip` alone does **not** enable omission. Does not affect virtual-chassis member names. |
 | interface_name_source | string | no | Source for the NetBox interface **name**. One of `auto` (default — ifDescr preferred, ifName used when ifDescr is empty or looks like a hardware description; zero behaviour change), `ifname` (force SNMP `ifName`), or `ifdescr` (force `ifDescr`). Each forced mode falls back to the other field when its primary is empty for an interface. An unrecognized value is warned once and treated as `auto`. ⚠️ Changing this on an existing deployment renames interfaces — see [Interface Name Selection](./interface.md#interface-name-selection). |
-| propagate_defaults_to_prefix_scope | bool | no | When `true` AND no explicit `defaults.prefix.scope_*` is set, `defaults.site` cascades to the Prefix scope site and `defaults.location` to the scope location (location wins, carrying the site). Defaults to `false`. Any explicit `defaults.prefix.scope_*` skips the cascade wholesale. |
+| propagate_defaults_to_prefix_scope | bool | no | When `true` AND no explicit `defaults.prefix.scope_*` is set, `defaults.site` cascades to the Prefix scope site and `defaults.location` to the scope location (location wins, carrying the site). A `netbox_id` target with no site sends no scope that rests on the placeholder site (see `netbox_id`). Defaults to `false`. Any explicit `defaults.prefix.scope_*` skips the cascade wholesale. |
 
 #### Defaults Parameters
 | Parameter | Type | Required | Description |
@@ -218,7 +218,7 @@ defaults:
 | scope_site | string | Scope the group to this site instead of `defaults.site` |
 | scope_site_group | string | Scope the group to a site group |
 | scope_region | string | Scope the group to a region |
-| scope_location | string | Scope the group to a location. Locations are unique per site in NetBox, so `defaults.site` is sent with it |
+| scope_location | string | Scope the group to a location. Locations are unique per site in NetBox, so `defaults.site` is sent with it; a `netbox_id` target with no site sends the group without a scope |
 
 Only one `scope_*` may be set; a map with none behaves like the bare name. Rack and cluster scopes are not supported.
 
@@ -239,7 +239,7 @@ Each target in the `targets` list can include:
 | port | integer | no | SNMP port (defaults to 161) |
 | authentication | map | no | Target-specific authentication (overrides policy-level authentication) |
 | override_defaults | map | no | Allows overriding of any defaults for a specific target in the scope. `position` and `face` are set here only (see [Rack placement](#rack-placement)) |
-| netbox_id | integer | no | NetBox device primary key. When set, the diode plugin matches the device by PK instead of by name. Ignored when host is a subnet or IP range, a `/32` or a one-address range included. |
+| netbox_id | integer | no | NetBox device primary key. When set, the diode plugin matches the device by PK instead of by name. The device is then sent no site or role the policy does not set, so it keeps its own, and its `location` and `rack` go without a site, so the location is looked up by its name in any site, and the plugin refuses the device if it finds no location of that name or is given a rack. A `vlan.group` with no `scope_*`, or with `scope_location`, goes without a scope too, rather than in the placeholder site, so its VLANs stay apart from the ones targets without `netbox_id` send there. A prefix that `propagate_defaults_to_prefix_scope` would scope to the placeholder site or a location in it goes without a scope as well: Diode matches a prefix on its network and VRF alone, so one already in NetBox keeps its scope, and a new one is created without one. Neither keeps the location alone: without its site, it would be looked up by its name in any site, and cannot be created. Without `netbox_id` the device may be new, so it is sent the placeholder `undefined` for site and role. A configured site or role is sent either way. On a stack only the master is matched by `netbox_id`, so the other members still get the placeholders. Ignored when host is a subnet or IP range, a `/32` or a one-address range included. |
 
 #### Subnet and range scanning
 
@@ -328,6 +328,9 @@ unless:
 - The target's `host` is a single address or hostname. A range or subnet would
   place every device it finds at the same U. `rack` alone is fine on a range
   or subnet.
+- A target with `netbox_id` that sets `position` and `face` also sets a
+  `site`, its own or the policy's. Such a target sends no site the policy does
+  not set, and the rack is looked up in the site sent with it.
 - No two targets are placed at the same U and face of one rack (the same site,
   location and rack name). Two half-depth devices can share a U on opposite
   faces. A device sent without a location (none on the target or in the
@@ -351,7 +354,8 @@ unless:
   only when they share the strongest identifier of both. A target without a
   rack that shares a device with a racked one must send that target's site and
   location, or no location: NetBox refuses a device whose rack is in another
-  site or location. A `netbox_id` is ignored on any subnet or range syntax, a
+  site or location. A target with `netbox_id` and no site sends none, so only
+  its location is compared. A `netbox_id` is ignored on any subnet or range syntax, a
   `/32` or a one-address range included, so it does not tie such a target to
   the device with that id.
 
@@ -618,7 +622,7 @@ A tier that exposes VRF names but no membership (split-arc agents) merges member
 Prefix entities are derived from the discovered IP addresses — the network of each address/prefix-length — exactly as device-discovery does. One `Prefix` is emitted per unique (network, VRF) pair per target. **This is on by default** (`emit_prefixes: true`); set `emit_prefixes: false` in the policy options to opt out. Set `emit_ip_addresses: false` as well to send neither IP addresses nor prefixes, for example when they are planned in NetBox; VRFs are still sent when `discover_vrfs` is `true`.
 
 - **VRF**: a prefix whose addresses were attached to a discovered VRF (see [VRFs](#vrfs)) carries that VRF; everything else resolves from `defaults.prefix.vrf` / `vrf_ipv4` / `vrf_ipv6` (independent of the `ip_address` knobs).
-- **Scope**: explicit `defaults.prefix.scope_site` / `scope_location` always win; with `propagate_defaults_to_prefix_scope: true` and no explicit scope, `defaults.site` / `defaults.location` cascade in.
+- **Scope**: explicit `defaults.prefix.scope_site` / `scope_location` always win; with `propagate_defaults_to_prefix_scope: true` and no explicit scope, `defaults.site` / `defaults.location` cascade in. A `netbox_id` target with no site sends no scope that rests on the placeholder site (see `netbox_id`).
 - **Safety guards**: zero-length networks (agent-quirk `0.0.0.0` masks) and IPv4-mapped IPv6 addresses never derive prefixes.
 - **Host prefixes and IPv6 link-locals are not derived by default**: an IPv4 `/32` or IPv6 `/128` "prefix" only restates the address, which is already emitted as an `IPAddress` entity, and an `fe80::` prefix is per-link rather than globally meaningful. Both are skipped. For a host prefix the `IPAddress` entity is untouched, so the address stays documented — only the derived `Prefix` is dropped. An IPv6 link-local address is not sent by default either (see below). IPv4 link-local (`169.254.0.0/16`) and the loopback net (`127.0.0.0/8`) are ordinary networks by mask and are still derived.
 - **Opting back in to host prefixes**: set `emit_host_prefixes: true` to derive `/32` and `/128` prefixes again, for example when loopback `/32`s are deliberately tracked as prefixes in NetBox. Note its default (`false`) is the opposite of `emit_prefixes` (`true`). The opt-in covers host prefixes only: IPv6 link-local prefixes stay suppressed even with it enabled, including an `fe80::…/128` address, which is a link-local that happens to carry host length rather than a loopback worth tracking.
