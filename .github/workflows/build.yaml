@@ -77,9 +77,16 @@ jobs:
             GNMI_TELEMETRY_VERSION=${{ steps.backend-versions.outputs.gnmi-telemetry }}
           tags: orb-agent:scan
 
+      # The scan fails only when it cannot run; findings are judged in "Fail on
+      # blocking vulnerabilities". The usual cause is the vulnerability DB
+      # download hitting HTTP 429 on Trivy's default registry. A 429 with no
+      # registry error body is not a temporary error to Trivy, so it never tries
+      # its next registry. A failed scan runs again against other registries.
       - name: Scan image for vulnerabilities
+        id: scan
+        continue-on-error: true
         uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
-        with:
+        with: &scan-inputs
           image-ref: orb-agent:scan
           format: json
           output: trivy-output.json
@@ -90,6 +97,13 @@ jobs:
           trivyignores: .trivyignore.yaml
           exit-code: "0"
           list-all-pkgs: "true"
+
+      - name: Scan image for vulnerabilities with another DB registry
+        if: steps.scan.outcome == 'failure'
+        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        env:
+          TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2,public.ecr.aws/aquasecurity/trivy-db:2
+        with: *scan-inputs
 
       - name: Build scan summary
         id: scan-summary
