@@ -9,6 +9,7 @@ import (
 	"github.com/netboxlabs/diode-sdk-go/diode"
 
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/config"
+	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/data"
 )
 
 // DerivePrefixes derives Prefix entities from the discovered IP addresses
@@ -308,16 +309,20 @@ func applyPrefixDefaults(prefix *diode.Prefix, defaults *config.Defaults, option
 // applyPrefixScope sets the Prefix scope. Explicit
 // defaults.prefix.scope_* wins (location over site, being more specific);
 // otherwise, when the propagate_defaults_to_prefix_scope option is on,
-// defaults.site / defaults.location cascade in. NetBox Locations are
-// unique within their parent site, so a Location scope carries the site
-// when one is known.
+// defaults.site / defaults.location cascade in. A location read from an OID
+// does not: it is each device's own, while a prefix, such as a management
+// subnet, can be shared by devices in different locations, so the prefix
+// takes the site. NetBox Locations are unique within their parent site, so a
+// Location scope carries the site when one is known.
 func applyPrefixScope(prefix *diode.Prefix, defaults *config.Defaults, options *config.Options) {
 	scopeSite := defaults.Prefix.ScopeSite
 	scopeLocation := defaults.Prefix.ScopeLocation
 	anyExplicit := scopeSite != "" || scopeLocation != ""
 	if !anyExplicit && options.PrefixScopeCascadeEnabled() {
 		scopeSite = defaults.Site
-		scopeLocation = defaults.Location
+		if !data.IsOIDReference(defaults.Location) {
+			scopeLocation = defaults.Location
+		}
 	}
 	if scopeLocation != "" {
 		loc := &diode.Location{Name: &scopeLocation}

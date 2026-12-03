@@ -134,6 +134,21 @@ func TestDerivePrefixes_ScopeCascadeAndExplicitMode(t *testing.T) {
 	assert.Nil(t, prefixes[0].(*diode.Prefix).Scope)
 }
 
+// A location read from an OID is each device's own, while a prefix, such as a
+// management subnet, can be shared by devices in different locations. It does
+// not cascade: the prefix takes the site, never a location named after the OID.
+func TestDerivePrefixes_ScopeCascadeLeavesOutALocationReadFromAnOID(t *testing.T) {
+	on := true
+	options := &config.Options{PropagateDefaultsToPrefixScope: &on}
+	defaults := &config.Defaults{Site: "DC-1", Location: ".1.3.6.1.2.1.1.6.0"}
+
+	prefixes := DerivePrefixes([]diode.Entity{ipEntity("10.0.0.1/24")}, nil, nil, nil, defaults, options, slog.Default())
+	require.Len(t, prefixes, 1)
+	site, ok := prefixes[0].(*diode.Prefix).Scope.(*diode.Site)
+	require.True(t, ok, "the site scopes the prefix")
+	assert.Equal(t, "DC-1", *site.Name)
+}
+
 func TestDerivePrefixes_SkipsZeroMaskAndV4Mapped(t *testing.T) {
 	entities := []diode.Entity{
 		// Agent quirk: ipAdEntNetMask 0.0.0.0 → /0. Must never become a
