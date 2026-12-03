@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -224,6 +226,8 @@ func (m *mockPolicyManager) RemovePolicy(_ string, _ string, _ string) error {
 
 func (m *mockPolicyManager) SetStarter(_ policymgr.BackendStarter) {}
 
+func (m *mockPolicyManager) BackendProcessReplaced(string) {}
+
 // restartableBackend records, into the shared slice, the calls a restart
 // makes. It reports Running unconditionally and no-ops Start and Stop: the
 // supervisor starts it through ConfigureAll and stops it through StopAll
@@ -305,9 +309,85 @@ func TestRestartDoesNotRetryAPolicyItFailed(t *testing.T) {
 	assert.Equal(t, 1, be.calls, "the replay must not retry a policy it already failed to apply")
 }
 
+// configureOnceBackend configures at agent start and refuses every configure
+// after, as a backend whose new configuration is bad does on a restart, and
+// answers each removal with removeErr.
+type configureOnceBackend struct {
+	restartableBackend
+	configured bool
+	removeErr  error
+}
+
+func (b *configureOnceBackend) Configure(*slog.Logger, policies.PolicyRepo, map[string]any, config.BackendCommons, filesmgr.Manager) error {
+	*b.events = append(*b.events, "configure")
+	if b.configured {
+		return errors.New("bad configuration")
+	}
+	b.configured = true
+	return nil
+}
+
+func (b *configureOnceBackend) RemovePolicy(pd policies.PolicyData) error {
+	*b.events = append(*b.events, "remove-policy:"+pd.ID)
+	return b.removeErr
+}
+
+// End to end with the real policy manager: a restart whose configure fails
+// keeps the backend's process and hands back at once the policies it
+// removed. A removal the backend confirmed left nothing of the policy, so it
+// is applied without a second removal; one that failed may have left it, so
+// it is applied as an update.
+func TestRestartWhoseConfigureFailsReappliesWhatItRemoved(t *testing.T) {
+	for name, removeErr := range map[string]error{"removed": nil, "removal failed": errors.New("connection refused")} {
+		t.Run(name, func(t *testing.T) {
+			events := []string{}
+			be := &configureOnceBackend{restartableBackend: restartableBackend{events: &events}, removeErr: removeErr}
+			beName := "e2e_configure_fails_" + map[string]string{"removed": "a", "removal failed": "b"}[name]
+			a, sup := newTestAgent(t, testAgentOptions{name: beName, be: be})
+			require.NoError(t, a.policyManager.GetRepo().Update(policies.PolicyData{ID: "kept", Name: "Kept", Backend: beName, Version: 1, Data: map[string]any{"k": "v"}, State: policies.Running}))
+			events = events[:0]
+
+			require.Error(t, sup.Restart(context.Background(), beName, "test"))
+
+			assert.Equal(t, []string{"remove-policy:kept", "configure", fmt.Sprintf("apply-policy:kept:update=%t", removeErr != nil)}, events)
+			stored, err := a.policyManager.GetRepo().Get("kept")
+			require.NoError(t, err)
+			assert.Equal(t, policies.Running, stored.State)
+		})
+	}
+}
+
+// failingRemovalBackend answers every removal with an error, as a backend
+// whose process crashed does.
+type failingRemovalBackend struct {
+	restartableBackend
+}
+
+func (b *failingRemovalBackend) RemovePolicy(pd policies.PolicyData) error {
+	*b.events = append(*b.events, "remove-policy:"+pd.ID)
+	return errors.New("backend is offline")
+}
+
+// End to end with the real policy manager: a restart whose removal failed
+// may have left the policy on the backend's old process, but the reset
+// started a new one, which holds none of the backend's policies, so the
+// replay still applies the policy without removing it first.
+func TestRestartReappliesAPolicyItFailedToRemoveToTheNewProcessFresh(t *testing.T) {
+	events := []string{}
+	be := &failingRemovalBackend{restartableBackend: restartableBackend{events: &events}}
+	a, sup := newTestAgent(t, testAgentOptions{name: "e2e_removal_failed_reset", be: be})
+	require.NoError(t, a.policyManager.GetRepo().Update(policies.PolicyData{ID: "kept", Name: "Kept", Backend: "e2e_removal_failed_reset", Version: 1, Data: map[string]any{"k": "v"}, State: policies.Running}))
+	events = events[:0]
+
+	require.NoError(t, sup.Restart(context.Background(), "e2e_removal_failed_reset", "test"))
+
+	assert.Equal(t, []string{"remove-policy:kept", "configure", "reset", "apply-policy:kept:update=false"}, events)
+}
+
 // End to end with the real policy manager: a policy the backend ran before
 // the restart is still in the repo afterwards, running, and was handed to
-// the backend once more in the remove-then-apply form.
+// the backend once more. The restart removed it from the backend before the
+// reset, so the replay applies it without removing it again.
 func TestRestartReappliesPoliciesEndToEnd(t *testing.T) {
 	events := []string{}
 	be := &restartableBackend{events: &events}
@@ -321,7 +401,7 @@ func TestRestartReappliesPoliciesEndToEnd(t *testing.T) {
 	require.NoError(t, err, "the policy survives the restart")
 	assert.Equal(t, policies.Running, stored.State)
 	assert.Equal(t, int32(3), stored.Version)
-	assert.Equal(t, []string{"remove-policy:kept", "configure", "reset", "apply-policy:kept:update=true"}, events,
+	assert.Equal(t, []string{"remove-policy:kept", "configure", "reset", "apply-policy:kept:update=false"}, events,
 		"the backend is asked to drop the policy before the reset and handed it again after")
 	require.Len(t, be.applied, 1)
 	assert.Equal(t, int32(3), be.applied[0].Version)
@@ -478,7 +558,9 @@ func TestManageDuringARestartIsAppliedExactlyOnce(t *testing.T) {
 	assert.Equal(t, policies.Running, stored.State, "the re-apply after the restart must apply the policy stored while it was in flight")
 	require.Len(t, be.applied, 1, "the backend must receive the policy exactly once")
 	assert.Equal(t, "during-restart", be.applied[0].ID)
-	assert.Contains(t, events, "apply-policy:during-restart:update=true")
+	// No apply reached the backend before the restart's re-apply, so it
+	// applies the policy fresh rather than removing it first.
+	assert.Contains(t, events, "apply-policy:during-restart:update=false")
 }
 
 // windowStampingBackend writes a policy record directly to the repo from
@@ -731,15 +813,19 @@ func (b *notRunningOnceBackend) GetRunningStatus() (backend.RunningStatus, strin
 // retry delay has elapsed, is stored as starting by the marker the removal
 // set (the failed gate left it set). The retry's next attempt, once the
 // backend answers, applies it exactly like every other record a restart
-// deferred: through the replay's own remove-then-apply form, not a manage
-// applying it directly.
+// deferred, not a manage applying it directly. No apply reached the backend
+// before, so the replay applies it fresh rather than removing it first.
+//
+// The retry delay is long enough for the manage to store its record before
+// the retry runs, so the test can see the record deferred when the manage
+// returns.
 func TestManageDuringTheReplayRetryDelayIsAppliedByTheRetry(t *testing.T) {
 	events := []string{}
 	be := &notRunningOnceBackend{restartableBackend: restartableBackend{events: &events}, notRunningSeen: make(chan struct{})}
 	a, sup := newTestAgent(t, testAgentOptions{
 		name:       "e2e_retry_delay",
 		be:         be,
-		supervisor: supervisor.Options{ReapplyRetryDelay: 50 * time.Millisecond},
+		supervisor: supervisor.Options{ReapplyRetryDelay: 500 * time.Millisecond},
 	})
 	events = events[:0]
 
@@ -769,15 +855,20 @@ func TestManageDuringTheReplayRetryDelayIsAppliedByTheRetry(t *testing.T) {
 	}()
 
 	select {
+	case <-manageDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the manage to finish")
+	}
+	deferred, err := a.policyManager.GetRepo().Get("during-retry-delay")
+	require.NoError(t, err)
+	assert.Equal(t, policies.FailedToApply, deferred.State, "the manage must be deferred, not applied directly")
+	assert.Equal(t, policymgr.ReasonBackendStarting, deferred.BackendErr)
+
+	select {
 	case restartErr := <-restartDone:
 		require.NoError(t, restartErr)
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for the restart to return")
-	}
-	select {
-	case <-manageDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for the manage to finish")
 	}
 
 	stored, err := a.policyManager.GetRepo().Get("during-retry-delay")
@@ -791,8 +882,8 @@ func TestManageDuringTheReplayRetryDelayIsAppliedByTheRetry(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 1, applies, "applied exactly once")
-	assert.Contains(t, events, "apply-policy:during-retry-delay:update=true",
-		"applied by the replay's remove-then-apply form, not a direct manage")
+	assert.Contains(t, events, "apply-policy:during-retry-delay:update=false",
+		"the policy's first apply does not remove it first")
 }
 
 // Outside a restart, a manage applies the way it always has: no restart has
@@ -860,7 +951,10 @@ type mockSecretsManager struct{}
 func (m *mockSecretsManager) Start(_ context.Context) error {
 	return nil
 }
-func (m *mockSecretsManager) RegisterUpdatePoliciesCallback(_ func(map[string]bool)) {}
+func (m *mockSecretsManager) RegisterUpdatePoliciesCallback(_ func(map[string]error)) {}
+func (m *mockSecretsManager) Unresolved(_ string) error                               { return nil }
+func (m *mockSecretsManager) ForgetPolicy(_ string)                                   {}
+func (m *mockSecretsManager) PolicyApplied(_ string, _ any)                           {}
 func (m *mockSecretsManager) SolvePolicySecrets(payload config.PolicyPayload) (config.PolicyPayload, error) {
 	return payload, nil
 }
@@ -910,6 +1004,196 @@ func TestStart_FleetConfig_OverridesExistingOTLPGrpcURL(t *testing.T) {
 	// Verify the OTLP URLs were overridden before backends started
 	assert.Equal(t, "grpc://localhost:4317", orbAgent.backendsCommon.Otlp.Grpc)
 	assert.Equal(t, "http://localhost:4318", orbAgent.backendsCommon.Otlp.HTTP)
+}
+
+// TestStart_FleetConfig_ReportsTheConfigAsWritten has the agent's config
+// carry a secret reference. The agent resolves it before its managers start,
+// and the config manager starts with the value, but what it reports of the
+// config is the config as written, with the reference: a value read from a
+// secrets manager never leaves the agent in its reported config.
+func TestStart_FleetConfig_ReportsTheConfigAsWritten(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	repo, err := policies.NewMemRepo()
+	require.NoError(t, err)
+	cfg := config.Config{OrbAgent: config.OrbAgent{
+		Backends: map[string]any{
+			"common": map[string]any{"diode": map[string]any{"target": "${vault://secret/diode/target}"}},
+		},
+		ConfigManager: config.ManagerConfig{Active: "fleet"},
+	}}
+	agent, err := New(logger, cfg, false)
+	require.NoError(t, err)
+	orbAgent := agent.(*orbAgent)
+	orbAgent.secretsManager = &resolvingSecretsManager{reference: "${vault://secret/diode/target}", value: "grpcs://resolved.example.com"}
+	orbAgent.policyManager = &mockPolicyManager{repo: repo}
+	reporter := &reportingConfigManager{}
+	orbAgent.configManager = reporter
+	orbAgent.filesManager = &mockFilesManager{}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	require.NoError(t, orbAgent.Start(ctx, cancel))
+	t.Cleanup(orbAgent.shutdownOTLP)
+
+	require.NotNil(t, reporter.reported, "the agent hands its config as written to the manager that reports it")
+	assert.Equal(t, "${vault://secret/diode/target}",
+		reporter.reported.OrbAgent.Backends["common"].(map[string]any)["diode"].(map[string]any)["target"])
+	require.NotNil(t, reporter.started, "the manager starts")
+	assert.Equal(t, "grpcs://resolved.example.com", orbAgent.backendsCommon.Diode.Target, "the agent runs with the value")
+}
+
+// TestStart_FleetConfig_ReportsTheConfigAsWrittenWithoutASecretsManager
+// starts the agent with a secrets manager that hands its config back as it
+// is, as the agent's does when none is active. The agent changes its config
+// as it starts, taking backends.common out of it: what it hands over to be
+// reported is a copy, which keeps it.
+func TestStart_FleetConfig_ReportsTheConfigAsWrittenWithoutASecretsManager(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	repo, err := policies.NewMemRepo()
+	require.NoError(t, err)
+	cfg := config.Config{OrbAgent: config.OrbAgent{
+		Backends: map[string]any{
+			"common": map[string]any{"diode": map[string]any{"target": "grpcs://diode.example.com"}},
+		},
+		ConfigManager: config.ManagerConfig{Active: "fleet"},
+	}}
+	agent, err := New(logger, cfg, false)
+	require.NoError(t, err)
+	orbAgent := agent.(*orbAgent)
+	orbAgent.secretsManager = &mockSecretsManager{}
+	orbAgent.policyManager = &mockPolicyManager{repo: repo}
+	reporter := &reportingConfigManager{}
+	orbAgent.configManager = reporter
+	orbAgent.filesManager = &mockFilesManager{}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	require.NoError(t, orbAgent.Start(ctx, cancel))
+	t.Cleanup(orbAgent.shutdownOTLP)
+
+	require.NotNil(t, reporter.reported)
+	assert.Equal(t, "grpcs://diode.example.com",
+		reporter.reported.OrbAgent.Backends["common"].(map[string]any)["diode"].(map[string]any)["target"])
+}
+
+// reportingConfigManager is a config manager that reports the config, and
+// records what it is handed to report and to start with.
+type reportingConfigManager struct {
+	mockConfigManager
+	reported, started *config.Config
+}
+
+func (m *reportingConfigManager) ReportConfig(cfg config.Config) { m.reported = &cfg }
+
+func (m *reportingConfigManager) Start(_ context.Context, cfg config.Config, _ map[string]backend.Backend) error {
+	m.started = &cfg
+	return nil
+}
+
+// resolvingSecretsManager resolves one reference in the agent's config.
+type resolvingSecretsManager struct {
+	mockSecretsManager
+	reference, value string
+}
+
+func (m *resolvingSecretsManager) SolveConfigSecrets(backends map[string]any, cm config.ManagerConfig) (map[string]any, config.ManagerConfig, error) {
+	var resolve func(v any) any
+	resolve = func(v any) any {
+		switch v := v.(type) {
+		case string:
+			if v == m.reference {
+				return m.value
+			}
+			return v
+		case map[string]any:
+			out := make(map[string]any, len(v))
+			for k, e := range v {
+				out[k] = resolve(e)
+			}
+			return out
+		default:
+			return v
+		}
+	}
+	return resolve(backends).(map[string]any), cm, nil
+}
+
+// lockedBuffer is a buffer the agent's goroutines can log into.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// startFleetAgent starts an agent in fleet mode, its managers mocked, whose
+// console logs at level into the returned buffer, with
+// send_agent_logs as given.
+func startFleetAgent(t *testing.T, forwardLogs bool, level slog.Level) (*orbAgent, *lockedBuffer) {
+	t.Helper()
+	console := &lockedBuffer{}
+	logger := slog.New(slog.NewTextHandler(console, &slog.HandlerOptions{Level: level}))
+	repo, err := policies.NewMemRepo()
+	require.NoError(t, err)
+	cfg := config.Config{OrbAgent: config.OrbAgent{
+		Backends: map[string]any{},
+		ConfigManager: config.ManagerConfig{
+			Active:  "fleet",
+			Sources: config.Sources{Fleet: config.FleetManager{SendAgentLogs: forwardLogs}},
+		},
+	}}
+	agent, err := New(logger, cfg, false)
+	require.NoError(t, err)
+	orbAgent := agent.(*orbAgent)
+	orbAgent.secretsManager = &mockSecretsManager{}
+	orbAgent.policyManager = &mockPolicyManager{repo: repo}
+	orbAgent.configManager = &mockConfigManager{}
+	orbAgent.filesManager = &mockFilesManager{}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	require.NoError(t, orbAgent.Start(ctx, cancel))
+	t.Cleanup(orbAgent.shutdownOTLP)
+	return orbAgent, console
+}
+
+// In fleet mode the agent does not export its own log by default: the bridge
+// would carry it to a platform that keeps none. At Info its console says
+// nothing about it, and DEBUG stays off, which the exporter used to turn on
+// at every level, running the discovery backends at debug too.
+func TestStart_FleetConfig_DoesNotExportItsOwnLogByDefault(t *testing.T) {
+	orbAgent, console := startFleetAgent(t, false, slog.LevelInfo)
+
+	assert.Nil(t, orbAgent.otlpShutdown, "no OTLP log exporter")
+	assert.False(t, orbAgent.logger.Enabled(context.Background(), slog.LevelDebug))
+	assert.NotContains(t, console.String(), "send_agent_logs", "not at every start")
+}
+
+// At DEBUG the agent says its log is not sent to Fleet, and how to send it;
+// not when it is sent.
+func TestStart_FleetConfig_SaysAtDebugWhenItsLogIsNotSent(t *testing.T) {
+	_, console := startFleetAgent(t, false, slog.LevelDebug)
+	assert.Contains(t, console.String(), "not sending the agent's logs to Fleet: set send_agent_logs to send them")
+
+	_, console = startFleetAgent(t, true, slog.LevelDebug)
+	assert.NotContains(t, console.String(), "not sending the agent's logs to Fleet")
+}
+
+// With send_agent_logs on, the agent exports its own log through the
+// bridge, at the console's level: DEBUG only with -d.
+func TestStart_FleetConfig_ExportsItsOwnLogAtTheConsolesLevelWhenForwarded(t *testing.T) {
+	orbAgent, _ := startFleetAgent(t, true, slog.LevelInfo)
+
+	assert.NotNil(t, orbAgent.otlpShutdown, "an OTLP log exporter")
+	assert.True(t, orbAgent.logger.Enabled(context.Background(), slog.LevelInfo))
+	assert.False(t, orbAgent.logger.Enabled(context.Background(), slog.LevelDebug))
 }
 
 func TestStart_FleetConfig_CreatesOTLPSectionWhenMissing(t *testing.T) {
@@ -1041,6 +1325,45 @@ func TestStart_FleetConfig_RewritesOTLPForDegenerateCommonBlocks(t *testing.T) {
 	}
 }
 
+func TestHandBackendsOTLPBridge_LogsAnOverriddenURLWithoutItsCredentials(t *testing.T) {
+	for name, tc := range map[string]struct {
+		grpc, http string
+		masked     []string
+	}{
+		"written from their scheme": {
+			grpc:   "grpc://grpcuser:Grpc-pa55word@collector.example:4317",
+			http:   "https://httpuser:Http-pa55word@collector.example:4318",
+			masked: []string{"grpc://********@collector.example:4317", "https://********@collector.example:4318"},
+		},
+		// A gRPC target is often written as host:port, with no scheme.
+		"written without their //": {
+			grpc:   "grpcuser:Grpc-pa55word@collector.example:4317",
+			http:   "httpuser@collector.example:4318",
+			masked: []string{"********@collector.example:4317", "********@collector.example:4318"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			a := &orbAgent{
+				logger: slog.New(slog.NewTextHandler(&buf, nil)),
+				config: config.Config{OrbAgent: config.OrbAgent{Backends: map[string]any{
+					"common": map[string]any{"otlp": map[string]any{"grpc": tc.grpc, "http": tc.http}},
+				}}},
+			}
+
+			a.handBackendsOTLPBridge(4317, 4318)
+
+			logged := buf.String()
+			for _, credential := range []string{"grpcuser", "Grpc-pa55word", "httpuser", "Http-pa55word"} {
+				assert.NotContains(t, logged, credential)
+			}
+			for _, m := range tc.masked {
+				assert.Contains(t, logged, m)
+			}
+		})
+	}
+}
+
 func TestStart_FleetConfig_RejectsUnusablePorts(t *testing.T) {
 	// Backends dial the configured port on localhost, so an ephemeral (0) or
 	// out-of-range port must fail start-up loudly instead of leaving pktvisor
@@ -1127,6 +1450,62 @@ func TestStart_NonFleetConfig_DoesNotModifyConfig(t *testing.T) {
 	// For non-fleet config, the original value should remain
 	assert.Equal(t, originalGrpcURL, orbAgent.backendsCommon.Otlp.Grpc, "grpc URL should remain unchanged for non-fleet config")
 	assert.Empty(t, orbAgent.backendsCommon.Otlp.HTTP, "http URL should not be injected for non-fleet config")
+}
+
+// bridgeConfigManager is a config manager running an OTLP bridge that
+// reports the ports it bound.
+type bridgeConfigManager struct {
+	mockConfigManager
+	grpcPort, httpPort int
+	started            bool
+}
+
+func (m *bridgeConfigManager) StartOTLPBridge(context.Context, config.Config) error {
+	m.started = true
+	return nil
+}
+
+func (m *bridgeConfigManager) StopOTLPBridge(context.Context) error { return nil }
+
+func (m *bridgeConfigManager) OTLPBridgePorts() (int, int) {
+	if !m.started {
+		return 0, 0
+	}
+	return m.grpcPort, m.httpPort
+}
+
+// The backends are handed the ports the bridge bound, which it picks free
+// when the configuration leaves them to the agent, so the bridge starts
+// before the URLs are written.
+func TestStart_FleetConfig_HandsBackendsTheBridgePorts(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	repo, err := policies.NewMemRepo()
+	require.NoError(t, err)
+
+	cfg := config.Config{
+		OrbAgent: config.OrbAgent{
+			Backends:       map[string]any{},
+			ConfigManager:  config.ManagerConfig{Active: "fleet"},
+			SecretsManager: config.ManagerSecrets{Active: ""},
+		},
+	}
+
+	agent, err := New(logger, cfg, false)
+	require.NoError(t, err)
+
+	orbAgent := agent.(*orbAgent)
+	orbAgent.secretsManager = &mockSecretsManager{}
+	orbAgent.policyManager = &mockPolicyManager{repo: repo}
+	orbAgent.configManager = &bridgeConfigManager{grpcPort: 41001, httpPort: 41002}
+	orbAgent.filesManager = &mockFilesManager{}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	require.NoError(t, orbAgent.Start(ctx, cancel))
+
+	assert.Equal(t, "grpc://localhost:41001", orbAgent.backendsCommon.Otlp.Grpc)
+	assert.Equal(t, "http://localhost:41002", orbAgent.backendsCommon.Otlp.HTTP)
 }
 
 func TestStart_FleetConfig_UsesConfiguredGRPCPort(t *testing.T) {

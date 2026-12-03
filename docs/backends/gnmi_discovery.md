@@ -26,7 +26,7 @@ orb:
         agent_name: agent01
     gnmi_discovery:
       host: 192.168.5.11 # default localhost
-      port: 8076 # default 8075
+      port: 8076 # default: a free port on a loopback host, 8075 otherwise
       log_level: ERROR # default INFO
       log_format: JSON # default TEXT
       profiles_dir: /opt/orb/gnmi-profiles # optional: directory of gNMI profile overrides
@@ -35,8 +35,9 @@ orb:
 
 | Parameter | Type | Required | Description |
 |:---------:|:----:|:--------:|:-----------:|
-| host | str | no | REST API host (default `localhost`) |
-| port | int | no | REST API port (default `8075`) |
+| host | str | no | REST API host (default `localhost`). A host that is not loopback also needs `expose_api` |
+| expose_api | bool | no | Allows a `host` that is not loopback; the API has no authentication (default `false`) |
+| port | int | no | REST API port (default: a free port at each start on a loopback `host`, `8075` otherwise; see [Backend keys](../configs/agent_yaml.md#backend-keys)) |
 | log_level | str | no | Log level: `DEBUG`/`INFO`/`WARN`/`ERROR` (default `INFO`) |
 | log_format | str | no | Log format: `TEXT` or `JSON` (default `TEXT`) |
 | profiles_dir | str | no | Directory of gNMI profile overrides (empty = embedded profiles only) |
@@ -53,11 +54,11 @@ gNMI discovery policies are broken into two subsections: `config` and `scope`.
 | mode | str | no | Delivery mode: `auto` (default), `on_change`, `sample`, or `get`. `auto` negotiates the best mode per target (`ON_CHANGE → SAMPLE → GET`). |
 | debounce_ms | int | no | Flush delay in ms after the last notification before a snapshot is ingested (default `2000`). |
 | sample_interval_ms | int | no | `SAMPLE` subscription interval in ms (default `300000` = 5m). |
-| get_interval_ms | int | no | `GET` poll interval in ms (default `900000` = 15m). |
+| get_interval_ms | int | no | `GET` poll interval in ms (default `900000` = 15m). A path a poll fails on with a code that can clear on its own (`Unauthenticated`, `Unavailable`, `ResourceExhausted`, `DeadlineExceeded` or `Aborted`) keeps its previous values for that poll; any other code drops it for that poll. |
 | probe_timeout_ms | int | no | How long a sweep waits for one address to answer (default `3000`). Too low and a whole subnet reports as absent with no failure signal. |
 | rescan_interval_ms | int | no | Re-probe addresses this policy is not subscribed to, picking up devices that were down when the policy was applied. Unset or `0` disables it; a non-zero value below `60000` is rejected. |
 | send_credentials_to_unverified_targets | bool | no | Permit a CIDR or range target to carry a password when TLS does not verify the server. Off by default. See [Credentials and ranges](#credentials-and-ranges). |
-| options | map | no | Per-policy toggles. `capture_config` (bool) captures the CONFIG datastore into `Device.config.running` (default off). `emit_lag_membership` (bool) links each LAG member port to its aggregate (default on; see [LAG membership](#lag-membership)). `emit_prefixes` (bool) derives a prefix from each discovered IP address (default on). `emit_ip_addresses` (bool) sends the discovered IP addresses (default on); set it and `emit_prefixes` to `false` to send neither, for example when they are planned in NetBox. With addresses off, the interfaces they sat on are still sent, prefixes are still derived unless `emit_prefixes` is `false`, and VRFs are still sent. The run sets no primary IP and leaves one already in NetBox as it is; Diode matches the device by its other identifiers, such as name and site. Where the NetBox name differs from the discovered one, set the target's `netbox_id`. |
+| options | map | no | Per-policy toggles. `capture_config` (bool) captures the CONFIG datastore into `Device.config.running` (default off). `emit_lag_membership` (bool) links each LAG member port to its aggregate (default on; see [LAG membership](#lag-membership)). `emit_prefixes` (bool) derives a prefix from each discovered IP address except an IPv6 link-local (default on). `emit_ipv6_link_local_addresses` (bool) sends IPv6 link-local addresses (default off; see [IPv6 link-local addresses](#ipv6-link-local-addresses)). `emit_ip_addresses` (bool) sends the discovered IP addresses (default on); set it and `emit_prefixes` to `false` to send neither, for example when they are planned in NetBox. With addresses off, the interfaces they sat on are still sent, prefixes are still derived unless `emit_prefixes` is `false`, and VRFs are still sent. The run sets no primary IP and leaves one already in NetBox as it is; Diode matches the device by its other identifiers, such as name and site. Where the NetBox name differs from the discovered one, set the target's `netbox_id`. |
 | defaults | map | no | NetBox defaults applied to discovered entities (see below). |
 
 #### Defaults
@@ -66,7 +67,7 @@ gNMI discovery policies are broken into two subsections: `config` and `scope`.
 | site | str | NetBox site (default `undefined`) |
 | role | str | NetBox device role (default `undefined`) |
 | location | str | NetBox location (optional) |
-| rack | str | NetBox rack name (optional). Sent with the device's site and location. See [Rack placement](#rack-placement) |
+| rack | str | NetBox rack name (optional). Sent with the device's site and location; a `netbox_id` target sends it without the placeholder site (see `netbox_id`). See [Rack placement](#rack-placement) |
 | tags | list | NetBox tags applied to all entities |
 | device | map | Device overrides: `manufacturer`, `model`, `platform`, `comments`, `tags` |
 | interface | map | Interface defaults: `if_type` (fallback type, default `other`), `description`, `tags` |
@@ -96,9 +97,9 @@ defaults:
 
 ##### VLAN group
 
-> **Set a site and a group.** A VLAN with no group never matches VLANs already scoped to a group in NetBox, so ingestion duplicates them. This backend always sends a site with the VLAN, so Diode matches it on VID and site rather than on VID alone, and whether the same VID also collides across sites depends on whether anything separates them: a real site does, a real group scope does, and the placeholder site `undefined` does not, being one record estate-wide. `vlan.group` alone is not enough — with no `defaults.site` the group is scoped to the placeholder site `undefined`, which cannot match your group of the same name under a real site, so you get a second group and the same duplicates. Set both. The agent logs a warning the first time it sends VLANs it cannot match. Note a site on the VLAN itself is not a substitute for the group: it leaves the duplication untouched, and NetBox has deprecated assigning a VLAN directly to a site.
+> **Set a site and a group.** A VLAN with no group never matches VLANs already scoped to a group in NetBox, so ingestion duplicates them. This backend sends a site with the VLAN, other than the placeholder for a `netbox_id` target, so Diode matches it on VID and site rather than on VID alone, and whether the same VID also collides across sites depends on whether anything separates them: a real site does, a real group scope does, and the placeholder site `undefined` does not, being one record estate-wide. `vlan.group` alone is not enough — with no `defaults.site` the group is scoped to the placeholder site `undefined`, which cannot match your group of the same name under a real site, so you get a second group and the same duplicates. Set both. The agent logs a warning the first time it sends VLANs it cannot match. Note a site on the VLAN itself is not a substitute for the group: it leaves the duplication untouched, and NetBox has deprecated assigning a VLAN directly to a site.
 
-`vlan.group` attaches every emitted VLAN to an `ipam.vlangroup`. Diode matches a VLAN group on its name and scope, so the group must be scoped the way it is in NetBox. A bare name scopes the group to the device's site. When VLANs are shared across several sites, scope the group to the site group, region or location that holds them instead:
+`vlan.group` attaches every emitted VLAN to an `ipam.vlangroup`. Diode matches a VLAN group on its name and scope, so the group must be scoped the way it is in NetBox. A bare name scopes the group to the device's site; a `netbox_id` target with no site sends it without a scope. When VLANs are shared across several sites, scope the group to the site group, region or location that holds them instead:
 
 ```yaml
 defaults:
@@ -115,9 +116,11 @@ defaults:
 | scope_site | str | Scope the group to this site instead of the device's site |
 | scope_site_group | str | Scope the group to a site group |
 | scope_region | str | Scope the group to a region |
-| scope_location | str | Scope the group to a location. Locations are unique per site in NetBox, so the device's site is sent with it |
+| scope_location | str | Scope the group to a location. Locations are unique per site in NetBox, so the device's site is sent with it; a `netbox_id` target with no site sends the group without a scope |
 
 Only one `scope_*` may be set; a map with none behaves like the bare name. An unknown key in the map, two scopes, or a missing name rejects the policy rather than falling back to a site-scoped group. In a per-target `override_defaults`, the group replaces the policy value as a whole. Rack and cluster scopes are not supported.
+
+**The group's VID ranges must cover every VLAN discovery sends into it.** NetBox refuses a VLAN whose VID is outside them, and Diode then rejects every interface change that references that VLAN. VLAN 1 is the usual case: most switches report it on many ports, so with ranges starting at 2 those interfaces are never created or updated. Widen the ranges in NetBox.
 
 ### Scope
 `scope` defines the list of gNMI targets to discover.
@@ -148,9 +151,9 @@ in a range whose contents are not known in advance.
 | password | str | no | gNMI password. `${ENV_VAR}` syntax is supported. Set it to `""` to block the scope's, as with `username`. |
 | tls | map | no | TLS settings: `skip_verify` (keep TLS, don't verify the cert), `insecure` (opt-in PLAINTEXT, off by default), `ca`/`cert`/`key` (optional mTLS). TLS with system root CAs is the default. |
 | mode | str | no | Per-target delivery mode override (`auto`/`on_change`/`sample`/`get`). |
-| profile | str | no | Pin a gNMI profile (auto-detected when omitted). |
+| profile | str | no | Pin a gNMI profile. When omitted it is matched from the device's `Capabilities` answer (see [Connection setup and delivery mode](#connection-setup-and-delivery-mode)). |
 | origin | str | no | gNMI path origin (default `openconfig`); set `""` for origin-less paths. |
-| netbox_id | int | no | Pin discovery to an existing NetBox device ID. Silently ignored when `host` is a CIDR or range: one NetBox device ID cannot describe a range. |
+| netbox_id | int | no | Pin discovery to an existing NetBox device ID. A device whose hostname is empty or only whitespace is then sent without a name, so the pinned device keeps its own; without `netbox_id` such a device is not sent at all. The device is not sent a site or role the policy does not set either, so it keeps its own; its `location`, `rack` and VLANs then go without a site, so the location is looked up by its name in any site, the plugin refuses the device if it finds no location of that name or is given a rack, and, without a `vlan.group`, the VLANs are matched among the ones that have no site and no group. A `vlan.group` with no `scope_*`, or with `scope_location`, goes without a scope too, rather than in the placeholder site, so its VLANs stay apart from the ones targets without `netbox_id` send there; a location without its site would be looked up by its name in any site, and cannot be created. The device's prefixes, which take its site, go without the placeholder as well: Diode matches a prefix on its network and VRF alone, so a prefix already in NetBox keeps its scope, and a new one is created without one. Without `netbox_id` the device may be new, so it is sent the placeholder `undefined` for site and role. A configured site or role is sent either way. Silently ignored when `host` is a CIDR or range: one NetBox device ID cannot describe a range. |
 | override_defaults | map | no | Per-target overrides of the policy `defaults`. Also takes `position` and `face`, which are valid only here (see [Rack placement](#rack-placement)). |
 
 #### Ranges and subnets
@@ -218,7 +221,12 @@ Each interface's NetBox type is resolved per interface, in precedence order:
 6. The policy's `interface.if_type` default, else `other`.
 
 #### LAG membership
-With `options.emit_lag_membership` on (the default), a port whose OpenConfig `ethernet/state/aggregate-id` names an aggregate gets `Interface.lag` set to it. Nothing is created: the link is made only when the aggregate was discovered in the same cycle and typed `lag`, so an aggregate that is absent or excluded by `interface_exclude_patterns` leaves the member without a LAG and logs a warning. An aggregate is typed `lag` by its OpenConfig `state/type`, by a built-in name rule (`Port-Channel`/`po`, `ae`, `Bundle-Ether`, `Eth-Trunk`, `PortChannel`, `lag`/`lag-`, `bond`) or by `interface_patterns`; add an `interface_patterns` rule for an aggregate name none of these cover. A member typed `virtual` is skipped too, since NetBox refuses a LAG parent on one, and so is a member typed `bridge` or `lag`. device-discovery applies the same membership rules, with a shorter list of built-in LAG names.
+With `options.emit_lag_membership` on (the default), a port whose OpenConfig `ethernet/state/aggregate-id` names an aggregate gets `Interface.lag` set to it. Nothing is created: the link is made only when the aggregate was discovered in the same cycle and typed `lag`, so an aggregate that is absent or excluded by `interface_exclude_patterns` leaves the member without a LAG and logs a warning. Each skipped member is logged once per connection, with the policy and host, rather than on every update. An aggregate is typed `lag` by its OpenConfig `state/type`, by a built-in name rule (`Port-Channel`/`po`, `ae`, `Bundle-Ether`, `Eth-Trunk`, `PortChannel`, `lag`/`lag-`, `bond`) or by `interface_patterns`; add an `interface_patterns` rule for an aggregate name none of these cover. A member typed `virtual` is skipped too, since NetBox refuses a LAG parent on one, and so is a member typed `bridge` or `lag`. device-discovery applies the same membership rules, with a shorter list of built-in LAG names.
+
+#### IPv6 link-local addresses
+An IPv6 link-local address (`fe80::/10`, judged on the address whatever its mask) is not sent by default, and no prefix is derived from one. A link-local address is only unique on its own link: the same address can sit on several interfaces of one device, or on many devices. Diode matches an IP address by its address and VRF, so every interface reporting it would point at one NetBox IP address. Set `options.emit_ipv6_link_local_addresses: true` to send them; no prefix is derived from them either way, and `emit_ip_addresses: false` still sends no address at all.
+
+A subinterface whose only address is a link-local is still sent. A device polled at a link-local address gets no primary IP from discovery unless the option is on, and one already in NetBox is left as it is. IPv4 link-local addresses (`169.254.0.0/16`) are still sent, and their prefixes derived. Link-local addresses and prefixes that an earlier version sent stay in NetBox, since discovery does not delete, so remove them once by hand, for example by filtering IP addresses on the parent prefix `fe80::/10` and the devices this policy discovers, and prefixes on `fe80::/10`.
 
 #### Rack placement
 `rack` places discovered devices in a NetBox rack. It is a literal rack name, set
@@ -249,7 +257,8 @@ The policy is rejected when:
 - `face` is not `front` or `rear`.
 - `position` is below `1` or not a multiple of `0.5`. There is no upper bound check, since only NetBox knows the rack's height.
 - the target's `host` is a CIDR or range covering more than one address. A range or subnet would place every device at the same U. `rack` alone is allowed on such a target.
-- two targets with the same `netbox_id`, or the same literal `asset_tag`, send that device different placements: both update one device. A rack without a position counts too. Only a target written as a single address keeps its `netbox_id`; a `/32` or a one-address range drops it, as discovery does. An `asset_tag` in the policy `defaults` reaches every target, and every device of a subnet, so it makes all of them one device; a tag read from a path is only known at discovery time and is not compared. A target is matched by its strongest identifier, in the order Diode matches on (`netbox_id`, then `asset_tag`), so a shared identifier ties two targets only when it is the strongest of at least one: two targets with different `netbox_id`s are two devices even when they send the same tag. Two targets count as one device at a U only when they share the strongest identifier of both. A target without a rack that shares a device with a racked one must send that target's site and location, or no location: NetBox refuses a device whose rack is in another site or location.
+- a target with `netbox_id` sets `position` and `face`, but neither the target nor the policy sets a `site`. Such a target sends no site the policy does not set, and the rack is looked up in the site sent with it.
+- two targets with the same `netbox_id`, or the same literal `asset_tag`, send that device different placements: both update one device. A rack without a position counts too. Only a target written as a single address keeps its `netbox_id`; a `/32` or a one-address range drops it, as discovery does. An `asset_tag` in the policy `defaults` reaches every target, and every device of a subnet, so it makes all of them one device; a tag read from a path is only known at discovery time and is not compared. A target is matched by its strongest identifier, in the order Diode matches on (`netbox_id`, then `asset_tag`), so a shared identifier ties two targets only when it is the strongest of at least one: two targets with different `netbox_id`s are two devices even when they send the same tag. Two targets count as one device at a U only when they share the strongest identifier of both. A target without a rack that shares a device with a racked one must send that target's site and location, or no location: NetBox refuses a device whose rack is in another site or location. A target with `netbox_id` and no site sends none, so only its location is compared.
 - two targets are placed at the same U: the same site, location, rack, position and face. A device sent without a location (none on the target or in the policy `defaults`) counts as any location, since its rack is matched by name across the site. Two half-depth devices may share a U on opposite faces. Overlaps between devices taller than one U are left to NetBox, which knows their heights. Targets naming one address count once, as discovery runs it once: a target written as that single address wins over a `/32`, range or subnet covering it.
 
 Quote a numeric rack name (`rack: "01"`). The agent passes the policy through YAML, so an unquoted `01` would arrive as the number 1 and `010` as 8; a rack that is not text is refused rather than guessed at.
@@ -302,7 +311,38 @@ orb:
               netbox_id: 42              # honoured: a bare address, not a range
 ```
 
-## Delivery mode in the log
+## Connection setup and delivery mode
+
+Each connection starts with the gNMI `Capabilities` call, which picks the profile
+and the encodings. It has 30 seconds to answer. If it fails with a code that can
+clear on its own (`Unauthenticated`, `Unavailable`, `ResourceExhausted`,
+`DeadlineExceeded` or `Aborted`), the target reconnects rather than settle for
+the `_base` profile. After three such failures in a row it goes on with `_base`,
+for devices that never answer `Capabilities` but still stream; once such a
+connection has worked (synced, or ingested something the device sent), later
+connections go on with `_base` at once. Any other failure, `Unimplemented`
+included, uses `_base` at once. A target with a pinned `profile` redials the
+same way but keeps that profile when it goes on; what it goes without are the
+negotiated encodings and the vendor `Capabilities` would have reported.
+
+Before subscribing, the agent probes the subscription paths with `Get`, because a
+strict device refuses a whole subscription over one path it does not support.
+The probe asks about the paths eight at a time, then asks again one at a time
+the paths left without an answer, unless none got a definite answer, and has 30
+seconds in all. A path
+the device refuses is left out. A path it answers `NotFound` for, modelled but
+empty so far, stays in, and so does one whose probe got no answer. When the
+device refuses the login itself (`Unauthenticated`), the paths are not asked
+about one by one and all stay in. The result holds for the rest of the
+connection, and the next connection probes again.
+
+If the device then refuses the subscription before sending anything, with a
+code other than those that can clear on their own, the paths it answered
+`NotFound` for are dropped and the subscription is retried once without them.
+Paths whose probe got no answer, and the profile's hostname path, are never
+dropped. If the retry is served, the dropped paths stay out for the rest of the
+connection; if it is refused too, they were not the cause, so they stay in and
+the original refusal is what the mode step-down below sees.
 
 In `auto` mode the agent tries `ON_CHANGE` first and steps down to `SAMPLE`, then
 `GET`, for devices that do not offer streaming. Many platforms serve `GET` and
@@ -317,3 +357,27 @@ INFO  discovery flushed                      policy=… host=… active_mode=sam
 
 The second line is the one that confirms the target is discovering. After it the
 target stays quiet, since the line is per connection rather than per flush.
+
+A target that loses its connection reconnects after a delay that doubles from
+1 second up to 30 seconds. The delay starts again from 1 second after a
+connection that stayed up past its first sync or ingest for at least 30 seconds,
+or for the current delay if that is longer, so a device that drops right after
+each sync is not redialled every second. A target whose `Capabilities` call refuses the credentials
+(`Unauthenticated` or `PermissionDenied`), and that has not answered
+`Capabilities`, synced or ingested since the policy started, waits up to 15 minutes
+instead, and logs the refusal at `WARN` once and at `DEBUG` after that; its
+mode step-down lines drop to `DEBUG` with it.
+
+`/api/v1/status` reports each target's `active_mode`, `fallback_reason`,
+`last_error` and `degraded_reason`. `degraded_reason` says why the current
+session runs on less than the device offers, and lists each reason that applies:
+
+- `Capabilities` failed with a code that can clear on its own and the connection
+  went on without it, with `_base` or the pinned profile;
+- the probe got no answer for some of the paths a stream subscribed to;
+- the last `GET` poll kept values from the poll before, for paths that failed
+  with a code that can clear on its own.
+
+The first two hold for the connection and are cleared when the next connection
+sets up cleanly. The last is recomputed on every poll, so a clean poll clears
+it. A successful ingest clears none of them.

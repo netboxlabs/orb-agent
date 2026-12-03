@@ -1,7 +1,9 @@
 package policy
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/netboxlabs/diode-sdk-go/diode"
@@ -57,17 +59,24 @@ func chunkEntities(entities []diode.Entity, maxBytes int) [][]diode.Entity {
 // returned together. A request that fails outright stops the rest; its error
 // says how many entities were already sent and keeps the errors that earlier
 // requests reported.
-func (r *Runner) ingest(host string, entities []diode.Entity, opts ...diode.IngestOption) (*diodepb.IngestResponse, error) {
+func (r *Runner) ingest(log *slog.Logger, entities []diode.Entity, opts ...diode.IngestOption) (*diodepb.IngestResponse, error) {
 	chunks := chunkEntities(entities, maxIngestChunkBytes)
 	if len(chunks) > 1 {
-		policyName, _ := r.ctx.Value(policyKey).(string)
-		r.logger.Info("sending the target in several requests to stay under Diode's message size limit",
-			"host", host, "policy", policyName, "entity_count", len(entities), "requests", len(chunks))
+		log.Info("sending the target in several requests to stay under Diode's message size limit",
+			"entity_count", len(entities), "requests", len(chunks))
 	}
 	var errs []string
 	sent := 0
 	for i, chunk := range chunks {
-		resp, err := r.client.Ingest(r.ctx, chunk, opts...)
+		// Nothing more is sent once a stop has ended the ingest, and the
+		// error says why: the policy's stop, or the process shutting down.
+		var resp *diodepb.IngestResponse
+		var err error
+		if r.ingestCtx.Err() != nil {
+			err = context.Cause(r.ingestCtx)
+		} else {
+			resp, err = r.client.Ingest(r.ingestCtx, chunk, opts...)
+		}
 		if err != nil {
 			if len(chunks) > 1 {
 				err = fmt.Errorf("request %d of %d failed, %d of %d entities already sent: %w",

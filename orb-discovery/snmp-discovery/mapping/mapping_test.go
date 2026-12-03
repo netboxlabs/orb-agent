@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -2192,6 +2193,7 @@ func TestMappingYAML_CiscoOverlayEntriesPresent(t *testing.T) {
 	wanted := map[string]bool{
 		".1.3.6.1.4.1.9.9.68.1.2.2.1": false, // vmMembershipTable
 		".1.3.6.1.4.1.9.9.68.1.5.1":   false, // vmVoiceVlanTable
+		".1.3.6.1.4.1.9.9.46.1.6.1.1": false, // vlanTrunkPortTable
 	}
 	for _, e := range doc.Entries {
 		if e.Vendor != "cisco" {
@@ -2208,11 +2210,35 @@ func TestMappingYAML_CiscoOverlayEntriesPresent(t *testing.T) {
 	}
 }
 
-// CISCO-VTP-MIB is the only place Cisco IOS/IOS-XE devices expose a VLAN
-// name, since they don't implement dot1qVlanStaticName. Walking it
-// unconditionally (no vendor gate) would cost every non-Cisco host in a
-// fleet a pointless GETNEXT round-trip per scan, so it must live under
-// the same cisco vendor gate as the other CISCO-SMI-arc VLAN overlays.
+// The trunk table's two columns decide whether a Cisco access port missing from
+// the bridge table is added; without them the overlay quietly adds none.
+func TestMappingYAML_CiscoWalksTheTrunkTableColumns(t *testing.T) {
+	body, err := os.ReadFile("../policy/mapping.yaml")
+	if err != nil {
+		t.Fatalf("read mapping.yaml: %v", err)
+	}
+	var doc config.Mapping
+	if err := yaml.Unmarshal(body, &doc); err != nil {
+		t.Fatalf("yaml: %v", err)
+	}
+	cfg, err := mapping.NewConfig(doc.Entries, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil, &config.Defaults{}, config.Options{})
+	if err != nil {
+		t.Fatalf("NewConfig: %v", err)
+	}
+	cisco := cfg.VendorObjectIDs("cisco")
+	for _, oid := range []string{
+		".1.3.6.1.4.1.9.9.46.1.6.1.1.13",
+		".1.3.6.1.4.1.9.9.46.1.6.1.1.14",
+		".1.3.6.1.4.1.9.9.46.1.6.1.1.16",
+	} {
+		if _, ok := cisco[oid]; !ok {
+			t.Errorf("cisco walk set missing %s", oid)
+		}
+	}
+}
+
+// Cisco VTP VLAN names must be walked exactly once, under the Cisco vendor
+// gate, and independently of emit_prefix_vlan.
 func TestMappingYAML_VtpEntryPresent(t *testing.T) {
 	body, err := os.ReadFile("../policy/mapping.yaml")
 	if err != nil {
@@ -2222,29 +2248,28 @@ func TestMappingYAML_VtpEntryPresent(t *testing.T) {
 	if err := yaml.Unmarshal(body, &doc); err != nil {
 		t.Fatalf("yaml: %v", err)
 	}
-	const vtpEntryOID = ".1.3.6.1.4.1.9.9.46.1.3.1.1"  // vtpVlanEntry
-	const vtpNameOID = ".1.3.6.1.4.1.9.9.46.1.3.1.1.4" // vtpVlanName column
-	found := false
+
+	const vtpNameOID = ".1.3.6.1.4.1.9.9.46.1.3.1.1.4"
+	count := 0
 	for _, e := range doc.Entries {
-		if e.OID != vtpEntryOID {
-			continue
-		}
-		found = true
-		if e.Vendor != "cisco" {
-			t.Errorf("%s: vendor = %q, want cisco (IOS/IOS-XE report sysObjectIDs under ciscoProducts)", e.OID, e.Vendor)
-		}
-		gotName := false
-		for _, c := range e.MappingEntries {
-			if c.OID == vtpNameOID {
-				gotName = true
+		if e.OID == vtpNameOID {
+			count++
+			if e.Vendor != "cisco" {
+				t.Errorf("VTP vendor = %q, want cisco", e.Vendor)
+			}
+			if e.Entity != "interface_vlan" {
+				t.Errorf("VTP entity = %q, want interface_vlan", e.Entity)
 			}
 		}
-		if !gotName {
-			t.Errorf("%s: missing child mapping entry for vtpVlanName column %s", e.OID, vtpNameOID)
+		for _, child := range e.MappingEntries {
+			if child.OID == vtpNameOID {
+				count++
+				t.Errorf("duplicate VTP name column under parent %s", e.OID)
+			}
 		}
 	}
-	if !found {
-		t.Errorf("mapping.yaml missing cisco-scoped OID %s", vtpEntryOID)
+	if count != 1 {
+		t.Errorf("VTP name column mapping count = %d, want 1", count)
 	}
 }
 
@@ -2360,12 +2385,11 @@ func TestMappingYAML_VendorSerialScalarsPresent(t *testing.T) {
 	}
 }
 
-// The VTP VLAN catalog exists to corroborate SVI-derived prefix VLANs, so
-// with emit_prefix_vlan off it must not be walked at all: a stock Cisco
-// switch has to emit exactly the VLAN entities it emitted before the
-// option existed, reserved VIDs 1002-1005 included. The sibling
-// Cisco-overlay tables are unrelated and must keep being walked either way.
-func TestVtpWalkGating(t *testing.T) {
+// The full VTP VLAN catalog is gated by prefix-VLAN discovery, but its
+// name column is always walked for Cisco interface VLAN references.
+// Lookup-only names must not expand the standalone VLAN inventory when
+// prefix discovery is off. Other Cisco overlays remain independently walked.
+func TestVtpNameWalkAlwaysAvailable(t *testing.T) {
 	body, err := os.ReadFile("../policy/mapping.yaml")
 	if err != nil {
 		t.Fatalf("read mapping.yaml: %v", err)
@@ -2386,10 +2410,10 @@ func TestVtpWalkGating(t *testing.T) {
 		t.Fatalf("NewConfig: %v", err)
 	}
 	vendorOff := off.VendorObjectIDs("cisco")
-	assert.NotContains(t, vendorOff, vtpNameOID,
-		"the VTP VLAN name column must not be walked with emit_prefix_vlan off")
-	assert.NotContains(t, off.ObjectIDs(), vtpNameOID,
-		"the VTP VLAN name column must be absent from the full walk plan too")
+	assert.Contains(t, vendorOff, vtpNameOID,
+		"VTP names must remain available for interface references with prefix VLANs off")
+	assert.Contains(t, off.ObjectIDs(), vtpNameOID,
+		"the full walk plan must include lookup-only VTP names")
 	assert.Contains(t, vendorOff, vmMembershipOID,
 		"the unrelated Cisco access-VLAN overlay must still be walked")
 
@@ -2402,18 +2426,16 @@ func TestVtpWalkGating(t *testing.T) {
 	assert.Contains(t, on.VendorObjectIDs("cisco"), vtpNameOID,
 		"the VTP VLAN name column must be walked with emit_prefix_vlan svi-name")
 
-	// With prefix emission off there is no prefix to associate, so the option
-	// is inert. emitVLANs reads these same rows for VLAN names, so walking them
-	// anyway would let an option that cannot function change the target's
-	// emitted VLAN inventory.
+	// Disabling prefix emission must not disable VTP name lookups.
+	// Inventory gating happens in emitVLANs, not by suppressing name collection.
 	noPrefixes := false
 	inert, err := mapping.NewConfig(doc.Entries, logger, nil, nil, nil,
 		config.Options{EmitPrefixVlan: &sviName, EmitPrefixes: &noPrefixes})
 	if err != nil {
 		t.Fatalf("NewConfig: %v", err)
 	}
-	assert.NotContains(t, inert.VendorObjectIDs("cisco"), vtpNameOID,
-		"the VTP VLAN name column must not be walked when no prefixes are emitted")
+	assert.Contains(t, inert.VendorObjectIDs("cisco"), vtpNameOID,
+		"VTP names must remain available when prefix emission is disabled")
 	assert.Contains(t, inert.VendorObjectIDs("cisco"), vmMembershipOID,
 		"the unrelated Cisco access-VLAN overlay must still be walked")
 }
@@ -2856,7 +2878,10 @@ func TestIPv6PrefixLength_UnboundRowAcceptsAnnotation(t *testing.T) {
 // table that only describes prefixes.
 func TestIPv6PrefixLength_AnnotationWithNoRowMintsNothing(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	cfg, err := mapping.NewConfig(primaryIPFixtureWithV6PrefixLength(), logger, &FakeManufacturers{}, &FakeDeviceLookup{}, nil, config.Options{})
+	// Link-locals opted in, so the link-local drop cannot hide an address the
+	// annotation minted.
+	cfg, err := mapping.NewConfig(primaryIPFixtureWithV6PrefixLength(), logger, &FakeManufacturers{}, &FakeDeviceLookup{}, nil,
+		config.Options{EmitIPv6LinkLocalAddresses: boolPtr(true)})
 	assert.NoError(t, err)
 	m := mapping.NewObjectIDMapper(cfg, logger, &config.Defaults{}, "")
 	// An interface PDU rides along so the assertion below is made against
@@ -2899,7 +2924,8 @@ func TestIPv6PrefixLength_OutOfRangeIsIgnored(t *testing.T) {
 func TestIPv6PrefixLength_AnnotationWithNoRowIsQuiet(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	cfg, err := mapping.NewConfig(primaryIPFixtureWithV6PrefixLength(), logger, &FakeManufacturers{}, &FakeDeviceLookup{}, nil, config.Options{})
+	cfg, err := mapping.NewConfig(primaryIPFixtureWithV6PrefixLength(), logger, &FakeManufacturers{}, &FakeDeviceLookup{}, nil,
+		config.Options{EmitIPv6LinkLocalAddresses: boolPtr(true)})
 	assert.NoError(t, err)
 
 	m := mapping.NewObjectIDMapper(cfg, logger, &config.Defaults{}, "")
@@ -2934,6 +2960,88 @@ func TestDedup_AllZeroNetmask_IsNotTreatedAsAPrefix(t *testing.T) {
 	assert.NotNil(t, ip)
 	assert.Equal(t, "10.0.0.1/32", *ip.Address,
 		"a mask with no network bits is not a prefix and must not displace the host route")
+}
+
+// TestThisNetworkAddressesAreDropped covers an agent that publishes an
+// ipAddrTable row whose address is its VLAN interface's ifIndex written as
+// IPv4 (100000 is 0.1.134.160). 0.0.0.0/8 is reserved as "this network", so
+// such a row is dropped while the device's real address and one just past
+// the range are kept.
+func TestThisNetworkAddressesAreDropped(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	t.Run("ipAddrTable", func(t *testing.T) {
+		cfg, err := mapping.NewConfig(primaryIPFixtureBothTablesWithNetmask(), logger, &FakeManufacturers{}, &FakeDeviceLookup{}, nil, config.Options{})
+		assert.NoError(t, err)
+		m := mapping.NewObjectIDMapper(cfg, logger, &config.Defaults{}, "")
+		entities := m.MapObjectIDsToEntity(mergeOIDs(
+			legacyIPv4WithNetmaskOIDs("0.1.134.160", "Vl1", "255.255.255.255"),
+			legacyIPv4WithNetmaskOIDs("1.0.0.1", "Vl1", "255.255.255.0"),
+			legacyIPv4WithNetmaskOIDs("192.0.2.5", "Vl1", "255.255.255.0"),
+		))
+
+		assert.Nil(t, survivingIPFor(entities, "0."), "an address in 0.0.0.0/8 must not be emitted")
+		assert.NotNil(t, survivingIPFor(entities, "1.0.0.1/"), "1.0.0.0/8 is outside the range")
+		assert.NotNil(t, survivingIPFor(entities, "192.0.2.5/"), "the device's real address must be kept")
+	})
+
+	t.Run("ipAddressTable", func(t *testing.T) {
+		cfg, err := mapping.NewConfig(primaryIPFixtureBothTables(), logger, &FakeManufacturers{}, &FakeDeviceLookup{}, nil, config.Options{})
+		assert.NoError(t, err)
+		m := mapping.NewObjectIDMapper(cfg, logger, &config.Defaults{}, "")
+		entities := m.MapObjectIDsToEntity(mergeOIDs(
+			primaryIPOneInterfaceOIDs("192.0.2.9", "Vl1"),
+			modernIPv4PDUs("0.255.255.255", 32),
+			modernIPv4PDUs("192.0.2.6", 24),
+		))
+
+		assert.Nil(t, survivingIPFor(entities, "0."), "an address in 0.0.0.0/8 must not be emitted")
+		assert.NotNil(t, survivingIPFor(entities, "192.0.2.6/"), "the device's real address must be kept")
+	})
+
+	t.Run("IPv4-mapped IPv6 in ipAddressTable", func(t *testing.T) {
+		cfg, err := mapping.NewConfig(primaryIPFixtureBothTables(), logger, &FakeManufacturers{}, &FakeDeviceLookup{}, nil, config.Options{})
+		assert.NoError(t, err)
+		m := mapping.NewObjectIDMapper(cfg, logger, &config.Defaults{}, "")
+		entities := m.MapObjectIDsToEntity(mergeOIDs(
+			primaryIPOneInterfaceOIDs("192.0.2.9", "Vl1"),
+			modernIPv4MappedPDUs("0.1.134.160"),
+		))
+
+		for _, e := range entities {
+			if ip, ok := e.(*diode.IPAddress); ok && ip.Address != nil {
+				assert.NotContains(t, *ip.Address, "0.1.134.160", "the mapped form of a 0.0.0.0/8 address must not be emitted")
+			}
+		}
+		assert.NotNil(t, survivingIPFor(entities, "192.0.2.9/"), "the device's real address must be kept")
+	})
+}
+
+// modernIPv4MappedPDUs is an ipAddressTable row for addr in its IPv4-mapped
+// IPv6 form (::ffff:a.b.c.d), with no resolved prefix.
+func modernIPv4MappedPDUs(addr string) mapping.ObjectIDValueMap {
+	bytes := make([]string, 16)
+	for i, b := range net.ParseIP(addr).To16() {
+		bytes[i] = fmt.Sprintf("%d", b)
+	}
+	rowSuffix := "2.16." + strings.Join(bytes, ".")
+	return mapping.ObjectIDValueMap{
+		".1.3.6.1.2.1.4.34.1.3." + rowSuffix: mapping.Value{
+			Value: "1", Type: mapping.Asn1BER(mapping.Integer), IdentifierSize: 0,
+		},
+		".1.3.6.1.2.1.4.34.1.4." + rowSuffix: mapping.Value{
+			Value: "1", Type: mapping.Asn1BER(mapping.Integer), IdentifierSize: 0,
+		},
+		".1.3.6.1.2.1.4.34.1.5." + rowSuffix: mapping.Value{
+			Value: "0.0", Type: mapping.Asn1BER(mapping.ObjectIdentifier), IdentifierSize: 0,
+		},
+		".1.3.6.1.2.1.4.34.1.7." + rowSuffix: mapping.Value{
+			Value: "1", Type: mapping.Asn1BER(mapping.Integer), IdentifierSize: 0,
+		},
+		".1.3.6.1.2.1.4.34.1.10." + rowSuffix: mapping.Value{
+			Value: "1", Type: mapping.Asn1BER(mapping.Integer), IdentifierSize: 0,
+		},
+	}
 }
 
 // TestIPv6PrefixLength_UnboundRowWithDisagreeingAnnotationsIsRefused is

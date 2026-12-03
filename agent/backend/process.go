@@ -6,7 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
+
+	"github.com/netboxlabs/orb-agent/agent/redact"
 )
 
 // readinessBackoffCount is the number of readiness attempts. The per-iteration
@@ -40,6 +44,27 @@ func sleepUnlessDone(ctx context.Context, d time.Duration) bool {
 	}
 }
 
+// outputMask is what SetOutputMask set, or nil.
+var outputMask atomic.Pointer[func(backendName, line string) string]
+
+// SetOutputMask sets what each line a backend's process prints passes
+// through before the agent relays it into its own log: mask is given the
+// backend's registered name and the line. A backend can print what it was
+// given in a policy, secrets included, and only the policy manager knows
+// what a backend's policies resolved; until it sets the mask, lines are
+// relayed as printed.
+func SetOutputMask(mask func(backendName, line string) string) {
+	outputMask.Store(&mask)
+}
+
+// maskOutput returns line as the mask SetOutputMask set leaves it.
+func maskOutput(backendName, line string) string {
+	if mask := outputMask.Load(); mask != nil {
+		return (*mask)(backendName, line)
+	}
+	return line
+}
+
 // readinessBudgetKey marks a start context that carries a readiness budget.
 type readinessBudgetKey struct{}
 
@@ -62,7 +87,7 @@ func ReadinessBudgetFrom(ctx context.Context) time.Duration {
 type StartSpec struct {
 	Logger         *slog.Logger
 	NameDisplay    string // hyphen/space form for error strings + lifecycle logs (e.g. "network-discovery")
-	NameUnderscore string // underscore form passed only to StopProcess (e.g. "network_discovery")
+	NameUnderscore string // underscore form, the backend's registered name, passed to StopProcess and to the output mask (e.g. "network_discovery")
 	Exec           string
 	Args           []string
 	// ListenAddr is the host:port the backend serves its API on, the address
@@ -311,6 +336,16 @@ func StartProcess(spec StartSpec) error {
 	// loop so ReadinessCheck (usually d.Version) observes a live, running proc.
 	spec.SetProc(proc, statusChan)
 
+	// A collector URL the process is given can carry a login, as
+	// user:password@host. The process's libraries write its address, login
+	// included, in lines of their own, as a gRPC client does, decoded, for an
+	// address it cannot dial: the login is masked in every line relayed, in
+	// each form, before the policies' values are.
+	logins := redact.Logins(spec.Args)
+	relay := func(line string) string {
+		return maskOutput(spec.NameUnderscore, redact.MaskLogins(validUTF8(line), logins))
+	}
+
 	// log STDOUT and STDERR lines streaming from Cmd
 	go func() {
 		stdout := proc.GetStdout()
@@ -322,13 +357,13 @@ func StartProcess(spec StartSpec) error {
 					stdout = nil
 					continue
 				}
-				spec.LogLine(line, false)
+				spec.LogLine(relay(line), false)
 			case line, open := <-stderr:
 				if !open {
 					stderr = nil
 					continue
 				}
-				spec.LogLine(line, true)
+				spec.LogLine(relay(line), true)
 			}
 		}
 	}()
@@ -415,4 +450,14 @@ func StartProcess(spec StartSpec) error {
 	}
 
 	return nil
+}
+
+// validUTF8 replaces each byte of a backend's output line that is not UTF-8
+// with U+FFFD, as the agent's console shows it, because one invalid string
+// fails the agent's whole OTLP log batch.
+func validUTF8(line string) string {
+	if utf8.ValidString(line) {
+		return line
+	}
+	return string([]rune(line))
 }

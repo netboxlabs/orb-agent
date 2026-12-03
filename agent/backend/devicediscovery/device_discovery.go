@@ -38,7 +38,7 @@ type deviceDiscoveryBackend struct {
 	exec       string
 
 	apiHost     string
-	apiPort     string
+	apiPort     backend.APIPort
 	apiProtocol string
 
 	diodeTarget          string
@@ -80,7 +80,7 @@ func (d *deviceDiscoveryBackend) Configure(logger *slog.Logger, repo policies.Po
 	d.diodeTargetFromOtel = false
 
 	d.apiHost = backend.ConfigValueOrDefault(config, "host", defaultAPIHost)
-	d.apiPort = backend.ConfigValueOrDefault(config, "port", defaultAPIPort)
+	d.apiPort.Configure(backend.ConfiguredPort(config), d.apiHost, defaultAPIPort)
 
 	d.diodeTarget = backend.ConfigValueOrDefault(config, "target", common.Diode.Target)
 	d.diodeClientID = backend.ConfigValueOrDefault(config, "client_id", common.Diode.ClientID)
@@ -93,22 +93,13 @@ func (d *deviceDiscoveryBackend) Configure(logger *slog.Logger, repo policies.Po
 	// itself running in debug mode. A non-string log_level (YAML
 	// `log_level: 3`) falls through the type assertion and cannot panic.
 	//
-	// The third branch deliberately reads common.Debug rather than
-	// logger.Enabled(ctx, slog.LevelDebug), which is what the other three
-	// discovery backends currently do. logger.Enabled is not a reliable proxy
-	// for debug mode here: when orb.backends.common.otlp.grpc is set,
-	// agent.go:165-166 replaces the agent logger with a telemetry.multiHandler
-	// wrapping both the console handler and the otelslog handler. multiHandler
-	// ORs Enabled across its handlers (telemetry/logs.go:52-59) and the
-	// otelslog handler applies no level filter, so Enabled(Debug) is true
-	// whenever OTLP log export is enabled -- with or without -d. That would
-	// silently start device-discovery at DEBUG and export the full traceback
-	// plus napalm/netmiko/paramiko/ncclient chatter to the collector.
-	//
-	// common.Debug is the explicit state: agent.go:160 sets it from a.debug,
-	// which cmd/main.go:95 derives as debugFlag || cfg.OrbAgent.Debug.Enable.
-	// The same fix is owed to networkdiscovery, snmpdiscovery and
-	// gnmidiscovery; tracked separately.
+	// The third branch reads common.Debug, the explicit state: agent.go sets
+	// it from a.debug, which cmd/main.go derives as debugFlag ||
+	// cfg.OrbAgent.Debug.Enable. The other three discovery backends read
+	// logger.Enabled(ctx, slog.LevelDebug), which agrees with it now that the
+	// agent's OTLP log export follows the console's level (telemetry/logs.go,
+	// levelGated); before that, an exported log turned Enabled(Debug) on with
+	// or without -d.
 	if logLevel, prs := config["log_level"].(string); prs {
 		d.diodeLogLevel = logLevel
 	} else if debug, prs := config["debug"].(bool); prs && debug {
@@ -119,8 +110,10 @@ func (d *deviceDiscoveryBackend) Configure(logger *slog.Logger, repo policies.Po
 
 	if common.Otlp.Grpc != "" {
 		d.diodeOtelEndpoint = common.Otlp.Grpc
+		// A collector URL can carry a login, as user:password@host, with or
+		// without a scheme: it is logged with its user info masked.
 		d.logger.Info("device-discovery using OTLP endpoint",
-			"endpoint", d.diodeOtelEndpoint)
+			"endpoint", redact.Endpoint(d.diodeOtelEndpoint))
 	}
 	if d.diodeTarget == "" && d.diodeOtelEndpoint != "" {
 		d.diodeTarget = d.diodeOtelEndpoint
@@ -132,7 +125,7 @@ func (d *deviceDiscoveryBackend) Configure(logger *slog.Logger, repo policies.Po
 
 func (d *deviceDiscoveryBackend) Version() (string, error) {
 	var info info
-	url := fmt.Sprintf("%s://%s:%s/api/v1/status", d.apiProtocol, d.apiHost, d.apiPort)
+	url := fmt.Sprintf("%s://%s/api/v1/status", d.apiProtocol, net.JoinHostPort(d.apiHost, d.apiPort.Get()))
 	err := backend.CommonRequest("device-discovery", d.proc, d.logger, url, &info, http.MethodGet,
 		http.NoBody, "application/json", versionTimeout, "detail")
 	if err != nil {
@@ -145,7 +138,7 @@ func (d *deviceDiscoveryBackend) buildArgs() []string {
 	dOptions := []string{
 		"--diode-app-name-prefix", d.diodeAppNamePrefix,
 		"--host", d.apiHost,
-		"--port", d.apiPort,
+		"--port", d.apiPort.Get(),
 	}
 	if d.diodeDryRun {
 		dOptions = append([]string{
@@ -183,6 +176,10 @@ func (d *deviceDiscoveryBackend) Start(ctx context.Context, cancelFunc context.C
 	d.cancelFunc = cancelFunc
 	d.ctx = ctx
 
+	if _, err := d.apiPort.ForStart(ctx, d.apiHost); err != nil {
+		return fmt.Errorf("device-discovery: %w", err)
+	}
+
 	args := d.buildArgs()
 
 	d.logger.Info("device-discovery startup", "arguments", redact.Args(args))
@@ -194,7 +191,7 @@ func (d *deviceDiscoveryBackend) Start(ctx context.Context, cancelFunc context.C
 		NameUnderscore: "device_discovery",
 		Exec:           d.exec,
 		Args:           args,
-		ListenAddr:     net.JoinHostPort(d.apiHost, d.apiPort),
+		ListenAddr:     net.JoinHostPort(d.apiHost, d.apiPort.Get()),
 		LogLine:        d.logLineAdapter,
 		SetProc: func(p backend.Commander, ch <-chan backend.CmdStatus) {
 			d.proc = p
@@ -266,7 +263,7 @@ func (d *deviceDiscoveryBackend) GetStartTime() time.Time {
 
 func (d *deviceDiscoveryBackend) GetCapabilities() (map[string]any, error) {
 	caps := make(map[string]any)
-	url := fmt.Sprintf("%s://%s:%s/api/v1/capabilities", d.apiProtocol, d.apiHost, d.apiPort)
+	url := fmt.Sprintf("%s://%s/api/v1/capabilities", d.apiProtocol, net.JoinHostPort(d.apiHost, d.apiPort.Get()))
 	err := backend.CommonRequest("device-discovery", d.proc, d.logger, url, &caps, http.MethodGet,
 		http.NoBody, "application/json", capabilitiesTimeout, "detail")
 	if err != nil {
@@ -303,7 +300,9 @@ func (d *deviceDiscoveryBackend) ApplyPolicy(data policies.PolicyData, updatePol
 		}
 	}
 
-	d.logger.Debug("device-discovery policy apply", "policy_id", data.ID, "data", data.Data)
+	// The body is not logged: it carries the policy's credentials, with any
+	// secret references already resolved.
+	d.logger.Debug("device-discovery policy apply", "policy_id", data.ID, "policy_name", data.Name)
 
 	fullPolicy := map[string]any{
 		"policies": map[string]any{
@@ -318,7 +317,7 @@ func (d *deviceDiscoveryBackend) ApplyPolicy(data policies.PolicyData, updatePol
 	}
 
 	var resp map[string]any
-	url := fmt.Sprintf("%s://%s:%s/api/v1/policies", d.apiProtocol, d.apiHost, d.apiPort)
+	url := fmt.Sprintf("%s://%s/api/v1/policies", d.apiProtocol, net.JoinHostPort(d.apiHost, d.apiPort.Get()))
 	err = backend.CommonRequest("device-discovery", d.proc, d.logger, url, &resp, http.MethodPost,
 		bytes.NewBuffer(policyYaml), "application/x-yaml", applyPolicyTimeout, "detail")
 	if err != nil {
@@ -343,7 +342,7 @@ func (d *deviceDiscoveryBackend) RemovePolicy(data policies.PolicyData) error {
 	if err != nil {
 		return err
 	}
-	url := fmt.Sprintf("%s://%s:%s/api/v1/policies/%s", d.apiProtocol, d.apiHost, d.apiPort, segment)
+	url := fmt.Sprintf("%s://%s/api/v1/policies/%s", d.apiProtocol, net.JoinHostPort(d.apiHost, d.apiPort.Get()), segment)
 	err = backend.CommonRequest("device-discovery", d.proc, d.logger, url, &resp, http.MethodDelete,
 		http.NoBody, "application/json", removePolicyTimeout, "detail")
 	if err != nil {
@@ -354,7 +353,7 @@ func (d *deviceDiscoveryBackend) RemovePolicy(data policies.PolicyData) error {
 
 func (d *deviceDiscoveryBackend) GetPolicyStatus() ([]backend.PolicyStatus, error) {
 	var resp backend.StatusResponse
-	url := fmt.Sprintf("%s://%s:%s/api/v1/status", d.apiProtocol, d.apiHost, d.apiPort)
+	url := fmt.Sprintf("%s://%s/api/v1/status", d.apiProtocol, net.JoinHostPort(d.apiHost, d.apiPort.Get()))
 	err := backend.CommonRequest("device-discovery", d.proc, d.logger, url, &resp, http.MethodGet,
 		http.NoBody, "application/json", statusTimeout, "detail")
 	if err != nil {

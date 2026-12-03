@@ -43,6 +43,13 @@ type FleetConfigManager struct {
 	backends         map[string]backend.Backend
 	labels           map[string]string
 	configYaml       string
+	// written is the agent's config as written, which the manager reports.
+	written *config.Config
+	// otlpBridgeGRPCPort and otlpBridgeHTTPPort are the ports the bridge
+	// bound on its first start; a later start binds them again, since the
+	// backends were handed them.
+	otlpBridgeGRPCPort int
+	otlpBridgeHTTPPort int
 	// connMu guards connectionDetails, which is written by refreshAndReconnect and read
 	// concurrently by the reset goroutine and the reconnect worker.
 	connMu            sync.RWMutex
@@ -57,6 +64,10 @@ type FleetConfigManager struct {
 	connCancel   context.CancelFunc
 	connected    atomic.Bool    // true only after connection.Connect() succeeds
 	goroutinesWg sync.WaitGroup // tracks goroutines started in Start(); Wait()ed in Stop() before Disconnect
+	// credentialsRefused is true while Fleet's token endpoint refuses the
+	// agent's credentials (401/403). The reconnect worker sets it, and retries
+	// at its own pace; the token expiry monitor stays quiet meanwhile.
+	credentialsRefused atomic.Bool
 }
 
 func newFleetConfigManager(logger *slog.Logger, pMgr policymgr.PolicyManager, backendState backend.StateRetriever, fm filesmgr.Manager) *FleetConfigManager {
@@ -88,12 +99,75 @@ func newFleetConfigManagerWithConnection(logger *slog.Logger, pMgr policymgr.Pol
 	}
 }
 
-func fleetOTLPGRPCPort(cfg config.Config) int {
-	grpcPort := 4317
-	if cfg.OrbAgent.ConfigManager.Sources.Fleet.OTLPBridgeGRPCPort != nil {
-		grpcPort = *cfg.OrbAgent.ConfigManager.Sources.Fleet.OTLPBridgeGRPCPort
+// The OTLP ports, which a bridge exposed beyond loopback keeps when the
+// configuration names none.
+const (
+	defaultOTLPBridgeGRPCPort = 4317
+	defaultOTLPBridgeHTTPPort = 4318
+)
+
+// fleetOTLPBridgePort returns the port one bridge listener binds: the
+// configured one; for listeners exposed beyond loopback, fallback, since
+// senders elsewhere have to know it; otherwise 0, for a port picked free when
+// the bridge first starts, since only this agent's backends dial it.
+func fleetOTLPBridgePort(configured *int, bindHost string, fallback int) int {
+	if configured != nil {
+		return *configured
 	}
-	return grpcPort
+	if backend.LoopbackHost(bindHost) {
+		return 0
+	}
+	return fallback
+}
+
+// pickOTLPBridgePort picks a port free on every address localhost resolves
+// to, the name backends dial the bridge by, other than taken, the port the
+// other listener binds.
+func pickOTLPBridgePort(ctx context.Context, taken int) (int, error) {
+	for range 3 {
+		picked, err := backend.PickListenPort(ctx, "localhost")
+		if err != nil {
+			return 0, err
+		}
+		port, err := strconv.Atoi(picked)
+		if err != nil {
+			return 0, err
+		}
+		if port != taken {
+			return port, nil
+		}
+	}
+	return 0, fmt.Errorf("no free port other than %d", taken)
+}
+
+// otlpBridgePorts returns the ports the bridge listeners bind: those bound
+// on its first start, which the backends were handed, or else the
+// configured ones, with a free port picked for each the configuration
+// leaves to the agent.
+func (fleetManager *FleetConfigManager) otlpBridgePorts(ctx context.Context, cfg config.Config, bindHost string) (grpcPort, httpPort int, err error) {
+	if fleetManager.otlpBridgeGRPCPort != 0 {
+		return fleetManager.otlpBridgeGRPCPort, fleetManager.otlpBridgeHTTPPort, nil
+	}
+	fleetCfg := cfg.OrbAgent.ConfigManager.Sources.Fleet
+	grpcPort = fleetOTLPBridgePort(fleetCfg.OTLPBridgeGRPCPort, bindHost, defaultOTLPBridgeGRPCPort)
+	httpPort = fleetOTLPBridgePort(fleetCfg.OTLPBridgeHTTPPort, bindHost, defaultOTLPBridgeHTTPPort)
+	if grpcPort == 0 {
+		if grpcPort, err = pickOTLPBridgePort(ctx, httpPort); err != nil {
+			return 0, 0, fmt.Errorf("pick a port for the OTLP bridge gRPC listener: %w", err)
+		}
+	}
+	if httpPort == 0 {
+		if httpPort, err = pickOTLPBridgePort(ctx, grpcPort); err != nil {
+			return 0, 0, fmt.Errorf("pick a port for the OTLP bridge HTTP listener: %w", err)
+		}
+	}
+	return grpcPort, httpPort, nil
+}
+
+// OTLPBridgePorts returns the ports the bridge listeners bound, zero before
+// the bridge first starts.
+func (fleetManager *FleetConfigManager) OTLPBridgePorts() (grpcPort, httpPort int) {
+	return fleetManager.otlpBridgeGRPCPort, fleetManager.otlpBridgeHTTPPort
 }
 
 // defaultOTLPBridgeBindHost keeps both unauthenticated bridge listeners off the
@@ -145,14 +219,6 @@ func fleetOTLPBindHost(cfg config.Config) (string, error) {
 	return "", fmt.Errorf("otlp_bridge_bind_host %q must be empty, an unspecified address (0.0.0.0, ::), 127.0.0.1 or ::1: backends always dial localhost", host)
 }
 
-func fleetOTLPHTTPPort(cfg config.Config) int {
-	httpPort := 4318
-	if cfg.OrbAgent.ConfigManager.Sources.Fleet.OTLPBridgeHTTPPort != nil {
-		httpPort = *cfg.OrbAgent.ConfigManager.Sources.Fleet.OTLPBridgeHTTPPort
-	}
-	return httpPort
-}
-
 // Bounds on the bridge's size settings. The cap has a floor under which a
 // device's one scope rarely fits and every export is cut to pieces, and a
 // ceiling at what the listeners receive, past which it could never apply.
@@ -197,7 +263,7 @@ func fleetOTLPBridgeLimits(cfg config.Config) (messageBytes int, pendingBytes in
 // and everything for the ingest topic stay JSON: the enricher tells a JSON log
 // from metrics by its first key, which protobuf hides, and orb-pro's OTLP
 // Bridge service decodes the ingest topic as JSON only.
-func fleetOTLPBridgeConfig(bindHost string, grpcPort, httpPort, messageBytes int, pendingBytes int64) otlpbridge.BridgeConfig {
+func fleetOTLPBridgeConfig(bindHost string, grpcPort, httpPort, messageBytes int, pendingBytes int64, forwardLogs bool) otlpbridge.BridgeConfig {
 	return otlpbridge.BridgeConfig{
 		ListenAddr:      net.JoinHostPort(bindHost, strconv.Itoa(grpcPort)),
 		HTTPListenAddr:  net.JoinHostPort(bindHost, strconv.Itoa(httpPort)),
@@ -205,6 +271,7 @@ func fleetOTLPBridgeConfig(bindHost string, grpcPort, httpPort, messageBytes int
 		MetricsEncoding: "protobuf",
 		MaxMessageBytes: messageBytes,
 		MaxPendingBytes: pendingBytes,
+		ForwardLogs:     forwardLogs,
 	}
 }
 
@@ -217,8 +284,6 @@ func (fleetManager *FleetConfigManager) StartOTLPBridge(ctx context.Context, cfg
 		return nil
 	}
 
-	grpcPort := fleetOTLPGRPCPort(cfg)
-	httpPort := fleetOTLPHTTPPort(cfg)
 	bindHost, err := fleetOTLPBindHost(cfg)
 	if err != nil {
 		return err
@@ -227,7 +292,12 @@ func (fleetManager *FleetConfigManager) StartOTLPBridge(ctx context.Context, cfg
 	if err != nil {
 		return err
 	}
-	bridgeConfig := fleetOTLPBridgeConfig(bindHost, grpcPort, httpPort, messageBytes, pendingBytes)
+	grpcPort, httpPort, err := fleetManager.otlpBridgePorts(ctx, cfg, bindHost)
+	if err != nil {
+		return err
+	}
+	bridgeConfig := fleetOTLPBridgeConfig(bindHost, grpcPort, httpPort, messageBytes, pendingBytes,
+		cfg.OrbAgent.ConfigManager.Sources.Fleet.SendAgentLogs)
 
 	fleetManager.otlpBridge, err = otlpbridge.NewBridgeServer(bridgeConfig, fleetManager.policyManager.GetRepo(), fleetManager.logger)
 	if err != nil {
@@ -238,6 +308,7 @@ func (fleetManager *FleetConfigManager) StartOTLPBridge(ctx context.Context, cfg
 		fleetManager.otlpBridge = nil
 		return fmt.Errorf("failed to start OTLP bridge (grpc port %d, http port %d): %w", grpcPort, httpPort, err)
 	}
+	fleetManager.otlpBridgeGRPCPort, fleetManager.otlpBridgeHTTPPort = grpcPort, httpPort
 	fleetManager.logger.Info("OTLP bridge bound for fleet config manager", slog.Int("grpc_port", grpcPort), slog.Int("http_port", httpPort), slog.String("bind_host", bindHost))
 	for name, addr := range map[string]string{"grpc": fleetManager.otlpBridge.ListenAddr(), "http": fleetManager.otlpBridge.HTTPListenAddr()} {
 		if err := checkBridgeReachable(ctx, addr); err != nil {
@@ -298,7 +369,7 @@ func (fleetManager *FleetConfigManager) Start(ctx context.Context, cfg config.Co
 	fleetManager.monitorCtx, fleetManager.monitorCancel = context.WithCancel(context.Background())
 
 	// connCtx is independent of monitorCtx: it controls the MQTT connection and
-	// is the parent for heartbeat goroutines. It is cancelled by Stop() only after
+	// is an ancestor of the heartbeat goroutines'. It is cancelled by Stop() only after
 	// Disconnect() returns, so the offline heartbeat is always sent on a live connection.
 	fleetManager.connCtx, fleetManager.connCancel = context.WithCancel(context.Background())
 
@@ -399,7 +470,7 @@ func (fleetManager *FleetConfigManager) Start(ctx context.Context, cfg config.Co
 	fleetManager.goroutinesWg.Add(1)
 	go func() {
 		defer fleetManager.goroutinesWg.Done()
-		fleetManager.runReconnectWorker(fleetManager.monitorCtx, timeout, 5, 5*time.Second, 2*time.Minute, 30*time.Second)
+		fleetManager.runReconnectWorker(fleetManager.monitorCtx, timeout, 5, 5*time.Second, 2*time.Minute, 30*time.Second, 5*time.Minute)
 	}()
 
 	// Start background goroutine to monitor token expiry and trigger proactive reconnection
@@ -524,6 +595,13 @@ func (fleetManager *FleetConfigManager) runResetHandler(timeout time.Duration) {
 				fleetManager.logger.Info("reset handler stopped; shutdown began during the reset's disconnect")
 				return
 			}
+			// Once it has lapsed, the stored details carry a token the broker
+			// refuses. The reconnect worker connects again once Fleet accepts
+			// the credentials.
+			if fleetManager.credentialsRefused.Load() && fleetManager.authTokenManager.IsTokenExpired() {
+				fleetManager.logger.Info("agent reset: not reconnecting while Fleet refuses the agent's credentials")
+				continue
+			}
 
 			// Reconnect: connCtx governs the new connection's lifetime; monitorCtx
 			// bounds the AwaitConnection wait so Stop() isn't blocked if the broker
@@ -541,20 +619,36 @@ func (fleetManager *FleetConfigManager) runResetHandler(timeout time.Duration) {
 // sees the agent as Offline rather than Stale, then schedules a fast re-signal (Fix 3) so recovery
 // does not have to wait for the next full monitor tick. Timing parameters are injected so tests can
 // use millisecond-scale values without slowing the test suite.
-func (fleetManager *FleetConfigManager) runReconnectWorker(ctx context.Context, timeout time.Duration, maxRetries int, baseBackoff, maxBackoff, retryDelay time.Duration) {
+//
+// Fleet refusing the credentials (an *fleet.AuthError, HTTP 401/403) ends the attempts at once,
+// since retrying cannot fix them: the worker logs one ERROR naming the refusal and retries without
+// waiting for a signal, so credentials restored in Fleet reconnect the agent. While the connection's
+// token is still valid the agent stays connected and retries when it lapses, so a refusal that
+// clears by then costs nothing; after that it disconnects, once per refusal, and retries every
+// refusedRetryDelay.
+func (fleetManager *FleetConfigManager) runReconnectWorker(ctx context.Context, timeout time.Duration, maxRetries int, baseBackoff, maxBackoff, retryDelay, refusedRetryDelay time.Duration) {
+	retryNow := false
+	refusalDisconnected := false
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-fleetManager.reconnectChan:
+		if !retryNow {
+			select {
+			case <-ctx.Done():
+				return
+			case <-fleetManager.reconnectChan:
+			}
 		}
+		retryNow = false
 		fleetManager.logger.Debug("JWT refresh and reconnection requested")
 
 		backoff := baseBackoff
 		var lastErr error
+		var authErr *fleet.AuthError
 
 		for attempt := 1; attempt <= maxRetries; attempt++ {
 			if lastErr = fleetManager.refreshAndReconnect(ctx, timeout); lastErr == nil {
+				break
+			}
+			if errors.As(lastErr, &authErr) {
 				break
 			}
 			fleetManager.logger.Error("refresh and reconnect attempt failed",
@@ -574,23 +668,46 @@ func (fleetManager *FleetConfigManager) runReconnectWorker(ctx context.Context, 
 			}
 		}
 
+		if authErr != nil {
+			fleetManager.credentialsRefused.Store(true)
+			wait := refusedRetryDelay
+			untilLapse := time.Until(fleetManager.authTokenManager.GetTokenExpiryTime())
+			lapsed := untilLapse <= 0
+			if !lapsed {
+				wait = min(wait, untilLapse)
+			}
+			fleetManager.logger.Error("Fleet refused the agent's credentials",
+				"status_code", authErr.StatusCode,
+				"hint", "if the agent was deleted, its organisation removed or its credentials rotated, set client_id and client_secret to valid ones and restart the agent",
+				"retry_in", wait)
+			if lapsed && !refusalDisconnected {
+				refusalDisconnected = true
+				if err := fleetManager.disconnectAfterFailedRefresh(timeout); err != nil {
+					fleetManager.logger.Error("failed to disconnect after Fleet refused the credentials", "error", err)
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+			// A signal sent during the wait asked for this same retry.
+			select {
+			case <-fleetManager.reconnectChan:
+			default:
+			}
+			retryNow = true
+			continue
+		}
+		fleetManager.credentialsRefused.Store(false)
+		refusalDisconnected = false
+
 		if lastErr != nil {
 			fleetManager.logger.Error("all refresh and reconnect attempts exhausted, disconnecting agent",
 				"error", lastErr)
-			// Use connCtx (not the worker's monitorCtx-derived ctx) as the timeout
-			// parent so the disconnect isn't dead-on-arrival if Stop() has already
-			// cancelled monitorCtx concurrently.
-			fleetManager.connMu.RLock()
-			heartbeatTopic := fleetManager.connectionDetails.Topics.Heartbeat
-			fleetManager.connMu.RUnlock()
-			if fleetManager.otlpBridge != nil {
-				fleetManager.otlpBridge.ClearPublisher()
-			}
-			disconnectCtx, disconnectCancel := context.WithTimeout(fleetManager.connCtx, timeout)
-			if err := fleetManager.connection.Disconnect(disconnectCtx, heartbeatTopic); err != nil {
+			if err := fleetManager.disconnectAfterFailedRefresh(timeout); err != nil {
 				fleetManager.logger.Error("failed to disconnect after exhausted retries", "error", err)
 			}
-			disconnectCancel()
 			time.AfterFunc(retryDelay, func() {
 				if ctx.Err() != nil {
 					return
@@ -603,6 +720,23 @@ func (fleetManager *FleetConfigManager) runReconnectWorker(ctx context.Context, 
 			})
 		}
 	}
+}
+
+// disconnectAfterFailedRefresh disconnects the agent once refreshing its token
+// has failed, so Fleet sees it Offline rather than Stale. connCtx (not the
+// worker's monitorCtx-derived ctx) is the timeout parent so the disconnect
+// isn't dead-on-arrival if Stop() has already cancelled monitorCtx
+// concurrently.
+func (fleetManager *FleetConfigManager) disconnectAfterFailedRefresh(timeout time.Duration) error {
+	fleetManager.connMu.RLock()
+	heartbeatTopic := fleetManager.connectionDetails.Topics.Heartbeat
+	fleetManager.connMu.RUnlock()
+	if fleetManager.otlpBridge != nil {
+		fleetManager.otlpBridge.ClearPublisher()
+	}
+	disconnectCtx, disconnectCancel := context.WithTimeout(fleetManager.connCtx, timeout)
+	defer disconnectCancel()
+	return fleetManager.connection.Disconnect(disconnectCtx, heartbeatTopic)
 }
 
 // BindSecretsManager binds a fleet secrets manager to the MQTT connection
@@ -759,7 +893,20 @@ func (fleetManager *FleetConfigManager) refreshAndReconnect(ctx context.Context,
 	return nil
 }
 
+var _ ConfigReporter = (*FleetConfigManager)(nil)
+
+// ReportConfig keeps the agent's config as written, which the manager reports
+// in place of the one it starts with.
+func (fleetManager *FleetConfigManager) ReportConfig(cfg config.Config) {
+	fleetManager.written = &cfg
+}
+
+// configToSafeString returns the config the manager reports, masked: the
+// agent's config as written, or cfg when the agent handed none.
 func (fleetManager *FleetConfigManager) configToSafeString(cfg config.Config) (string, error) {
+	if fleetManager.written != nil {
+		cfg = *fleetManager.written
+	}
 	redacted := redact.SensitiveData(cfg)
 	configYaml, err := yaml.Marshal(redacted)
 	if err != nil {
@@ -801,35 +948,46 @@ func (fleetManager *FleetConfigManager) monitorTokenExpiry() {
 			fleetManager.logger.Info("token expiry monitor stopped")
 			return
 		case <-ticker.C:
-			// Check if token is expired or expiring soon
-			if fleetManager.authTokenManager.IsTokenExpired() {
-				fleetManager.logger.Warn("JWT token has expired, triggering reconnection",
-					"expiry_time", fleetManager.authTokenManager.GetTokenExpiryTime())
-				select {
-				case fleetManager.reconnectChan <- struct{}{}:
-					fleetManager.logger.Debug("reconnection signal sent due to expired token")
-				default:
-					fleetManager.logger.Debug("reconnection already in progress, skipping duplicate trigger")
-				}
-			} else if fleetManager.authTokenManager.IsTokenExpiringSoon(reconnectBuffer) {
-				fleetManager.logger.Warn("JWT token expiring soon, triggering proactive reconnection",
-					"expiry_time", fleetManager.authTokenManager.GetTokenExpiryTime(),
-					"reconnect_buffer", reconnectBuffer)
-				select {
-				case fleetManager.reconnectChan <- struct{}{}:
-					fleetManager.logger.Debug("reconnection signal sent due to imminent token expiry")
-				default:
-					fleetManager.logger.Debug("reconnection already in progress, skipping duplicate trigger")
-				}
-			} else {
-				expiryTime := fleetManager.authTokenManager.GetTokenExpiryTime()
-				if !expiryTime.IsZero() {
-					timeUntilExpiry := time.Until(expiryTime)
-					fleetManager.logger.Debug("token expiry check passed",
-						"expiry_time", expiryTime,
-						"time_until_expiry", timeUntilExpiry)
-				}
-			}
+			fleetManager.checkTokenExpiry(reconnectBuffer)
+		}
+	}
+}
+
+// checkTokenExpiry is one tick of the token expiry monitor: it signals the
+// reconnect worker when the token has expired or expires within reconnectBuffer.
+// While Fleet refuses the credentials it does neither: the worker has reported
+// the refusal and retries at its own pace, and a WARN every tick would bury it.
+func (fleetManager *FleetConfigManager) checkTokenExpiry(reconnectBuffer time.Duration) {
+	if fleetManager.credentialsRefused.Load() {
+		fleetManager.logger.Debug("token expiry check skipped while Fleet refuses the agent's credentials")
+		return
+	}
+	if fleetManager.authTokenManager.IsTokenExpired() {
+		fleetManager.logger.Warn("JWT token has expired, triggering reconnection",
+			"expiry_time", fleetManager.authTokenManager.GetTokenExpiryTime())
+		select {
+		case fleetManager.reconnectChan <- struct{}{}:
+			fleetManager.logger.Debug("reconnection signal sent due to expired token")
+		default:
+			fleetManager.logger.Debug("reconnection already in progress, skipping duplicate trigger")
+		}
+	} else if fleetManager.authTokenManager.IsTokenExpiringSoon(reconnectBuffer) {
+		fleetManager.logger.Warn("JWT token expiring soon, triggering proactive reconnection",
+			"expiry_time", fleetManager.authTokenManager.GetTokenExpiryTime(),
+			"reconnect_buffer", reconnectBuffer)
+		select {
+		case fleetManager.reconnectChan <- struct{}{}:
+			fleetManager.logger.Debug("reconnection signal sent due to imminent token expiry")
+		default:
+			fleetManager.logger.Debug("reconnection already in progress, skipping duplicate trigger")
+		}
+	} else {
+		expiryTime := fleetManager.authTokenManager.GetTokenExpiryTime()
+		if !expiryTime.IsZero() {
+			timeUntilExpiry := time.Until(expiryTime)
+			fleetManager.logger.Debug("token expiry check passed",
+				"expiry_time", expiryTime,
+				"time_until_expiry", timeUntilExpiry)
 		}
 	}
 }

@@ -62,11 +62,12 @@ type FleetManager struct {
 	ClientSecret              string `yaml:"client_secret"`
 	TokenExpiryCheckInterval  *int   `yaml:"token_expiry_check_interval,omitempty"`   // Check interval in seconds (default: 30)
 	TokenReconnectBuffer      *int   `yaml:"token_reconnect_buffer,omitempty"`        // Reconnect buffer in seconds before expiry (default: 120)
-	OTLPBridgeGRPCPort        *int   `yaml:"otlp_bridge_grpc_port,omitempty"`         // GRPC port for the OTLP bridge (default: 4317)
-	OTLPBridgeHTTPPort        *int   `yaml:"otlp_bridge_http_port,omitempty"`         // HTTP port for the OTLP bridge (default: 4318)
+	OTLPBridgeGRPCPort        *int   `yaml:"otlp_bridge_grpc_port,omitempty"`         // GRPC port for the OTLP bridge (default: a free port on a loopback bind host, 4317 otherwise)
+	OTLPBridgeHTTPPort        *int   `yaml:"otlp_bridge_http_port,omitempty"`         // HTTP port for the OTLP bridge (default: a free port on a loopback bind host, 4318 otherwise)
 	OTLPBridgeBindHost        string `yaml:"otlp_bridge_bind_host,omitempty"`         // Host both bridge listeners bind to (default: localhost; set 0.0.0.0 or :: to expose them)
 	OTLPBridgeMaxMessageBytes *int   `yaml:"otlp_bridge_max_message_bytes,omitempty"` // Cap on one published MQTT payload; larger metrics exports are split (default: 4 MiB)
 	OTLPBridgeMaxPendingBytes *int   `yaml:"otlp_bridge_max_pending_bytes,omitempty"` // Bound on the payload bytes the bridge queues before MQTT is ready (default: 64 MiB)
+	SendAgentLogs             bool   `yaml:"send_agent_logs,omitempty"`               // Send the agent's logs to Fleet (default: false, as the platform keeps no logs today)
 }
 
 // Sources represents the configuration for manager sources, including cloud, local and git.
@@ -100,11 +101,13 @@ type FleetSecretsManager struct {
 
 // DelineaManager represents the configuration for the Delinea Secret Server manager
 type DelineaManager struct {
-	ServerURL string  `yaml:"server_url"`
-	Tenant    string  `yaml:"tenant"`
-	Username  string  `yaml:"username"`
-	Password  string  `yaml:"password"`
-	Schedule  *string `yaml:"schedule,omitempty"`
+	ServerURL         string   `yaml:"server_url"`
+	Tenant            string   `yaml:"tenant"`
+	Username          string   `yaml:"username"`
+	Password          string   `yaml:"password"`
+	AllowedVaultHosts []string `yaml:"allowed_vault_hosts,omitempty"`
+	Timeout           *int     `yaml:"timeout,omitempty"` // One read's time limit in seconds, sign-in included (default: 60)
+	Schedule          *string  `yaml:"schedule,omitempty"`
 }
 
 // DopplerManager represents the configuration for the Doppler secrets manager
@@ -140,6 +143,7 @@ type DSVManager struct {
 	ClientSecret string  `yaml:"client_secret"`
 	TLD          string  `yaml:"tld,omitempty"`
 	URLTemplate  string  `yaml:"url_template,omitempty"`
+	Timeout      *int    `yaml:"timeout,omitempty"` // One read's time limit in seconds, token request included (default: 60)
 	Schedule     *string `yaml:"schedule,omitempty"`
 }
 

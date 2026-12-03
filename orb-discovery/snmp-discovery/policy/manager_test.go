@@ -570,6 +570,72 @@ func TestManagerParsePolicies_ContextName(t *testing.T) {
 	})
 }
 
+func TestManagerParsePolicies_ProtocolVersionAliases(t *testing.T) {
+	manager, err := policy.NewManager(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil)
+	require.NoError(t, err)
+
+	credentials := map[string]string{
+		snmp.ProtocolVersion1:  "community: public",
+		snmp.ProtocolVersion2c: "community: public",
+		snmp.ProtocolVersion3:  "security_level: noAuthNoPriv",
+	}
+	tests := []struct {
+		version string // as written in the YAML
+		want    string
+	}{
+		{`1`, snmp.ProtocolVersion1},
+		{`"1"`, snmp.ProtocolVersion1},
+		{`v1`, snmp.ProtocolVersion1},
+		{`2`, snmp.ProtocolVersion2c},
+		{`v2`, snmp.ProtocolVersion2c},
+		{`2c`, snmp.ProtocolVersion2c},
+		{`v2c`, snmp.ProtocolVersion2c},
+		{`V2C`, snmp.ProtocolVersion2c},
+		{`3`, snmp.ProtocolVersion3},
+		{`"3"`, snmp.ProtocolVersion3},
+		{`v3`, snmp.ProtocolVersion3},
+		{`SNMPv2c`, snmp.ProtocolVersion2c},
+	}
+	for _, tt := range tests {
+		t.Run(tt.version, func(t *testing.T) {
+			yamlData := fmt.Sprintf(`
+policies:
+  policy1:
+    scope:
+      targets:
+        - host: 192.0.2.1
+        - host: 192.0.2.2
+          authentication:
+            protocol_version: %[1]s
+            %[2]s
+      authentication:
+        protocol_version: %[1]s
+        %[2]s
+`, tt.version, credentials[tt.want])
+
+			policies, err := manager.ParsePolicies([]byte(yamlData))
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, policies["policy1"].Scope.Authentication.ProtocolVersion)
+			assert.Equal(t, tt.want, policies["policy1"].Scope.Targets[1].Authentication.ProtocolVersion)
+		})
+	}
+
+	t.Run("unknown version is still rejected", func(t *testing.T) {
+		yamlData := []byte(`
+policies:
+  policy1:
+    scope:
+      targets:
+        - host: 192.0.2.1
+      authentication:
+        protocol_version: v4
+        community: public
+`)
+		_, err := manager.ParsePolicies(yamlData)
+		assert.ErrorContains(t, err, "unsupported protocol version")
+	})
+}
+
 func TestManagerPolicyLifecycle(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug, AddSource: false}))
 	manager, err := policy.NewManager(context.Background(), logger, nil, nil)
@@ -635,8 +701,7 @@ func TestManagerPolicyLifecycle(t *testing.T) {
 	assert.False(t, manager.HasPolicy("policy3"))
 
 	// Stop policy 1
-	err = manager.StopPolicy("policy1")
-	assert.NoError(t, err)
+	manager.StopPolicy("policy1")
 
 	// Check if the policy exists
 	assert.False(t, manager.HasPolicy("policy1"))
@@ -645,8 +710,7 @@ func TestManagerPolicyLifecycle(t *testing.T) {
 	assert.False(t, manager.HasPolicy("policy3"))
 
 	// Stop Manager
-	err = manager.Stop()
-	assert.NoError(t, err)
+	manager.Stop()
 
 	// Check if the policies exist
 	assert.False(t, manager.HasPolicy("policy1"))
@@ -1185,8 +1249,7 @@ devices:
 	assert.True(t, manager.HasPolicy("test-policy-with-devices"))
 
 	// Clean up
-	err = manager.StopPolicy("test-policy-with-devices")
-	assert.NoError(t, err)
+	manager.StopPolicy("test-policy-with-devices")
 }
 
 func TestManagerParsePoliciesWithOverrideDefaults(t *testing.T) {
@@ -2400,4 +2463,63 @@ func TestManager_ParsePolicies_VrfTenantTemplateCompletedPerTarget(t *testing.T)
 	_, err = manager.ParsePolicies(rackPolicyTargets(t, map[string]any{"ip_address": map[string]any{"vrf": map[string]any{"tenant": "acme"}}},
 		named("192.0.2.1"), map[string]any{"host": "192.0.2.2"}))
 	assert.ErrorContains(t, err, "defaults.ip_address.vrf sets a tenant but no VRF name")
+}
+
+// A target with netbox_id sends no site the policy did not set, so the
+// device keeps its own. The rack it is placed in is looked up in the site sent
+// with it, so a position and face need a site, as in device-discovery.
+func TestManager_ParsePolicies_RackPlacementNetboxIDNeedsASite(t *testing.T) {
+	manager, err := policy.NewManager(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil)
+	require.NoError(t, err)
+	needsSite := "target 192.0.2.10: position and face need a site when netbox_id is set; the rack is looked up in it"
+	withID := func(target map[string]any) map[string]any {
+		target["netbox_id"] = 42
+		return target
+	}
+	for name, tc := range map[string]struct {
+		defaults map[string]any
+		target   map[string]any
+		wantErr  string
+	}{
+		"a position":             {map[string]any{"site": "", "rack": "R12"}, withID(placed("192.0.2.10", 40, "front", nil)), needsSite},
+		"a policy site":          {map[string]any{"rack": "R12"}, withID(placed("192.0.2.10", 40, "front", nil)), ""},
+		"a target site":          {map[string]any{"site": "", "rack": "R12"}, withID(placed("192.0.2.10", 40, "front", map[string]any{"site": "DC2"})), ""},
+		"no netbox_id":           {map[string]any{"site": "", "rack": "R12"}, placed("192.0.2.10", 40, "front", nil), ""},
+		"a rack without a U":     {map[string]any{"site": "", "rack": "R12"}, withID(map[string]any{"host": "192.0.2.10"}), ""},
+		"a location without a U": {map[string]any{"site": "", "location": "Row 1"}, withID(map[string]any{"host": "192.0.2.10"}), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := manager.ParsePolicies(rackPolicyTargets(t, tc.defaults, tc.target))
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
+}
+
+// A target with netbox_id and no site sends none, so it cannot move a racked
+// device to another site; only its location is compared.
+func TestManager_ParsePolicies_RackPlacementUnrackedNetboxIDWithoutSite(t *testing.T) {
+	manager, err := policy.NewManager(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil)
+	require.NoError(t, err)
+	racked := map[string]any{"host": "192.0.2.10", "netbox_id": 42, "override_defaults": map[string]any{"site": "DC1", "rack": "R12", "location": "Row 1"}}
+	unracked := func(override map[string]any) map[string]any {
+		return map[string]any{"host": "192.0.2.11", "netbox_id": 42, "override_defaults": override}
+	}
+	_, err = manager.ParsePolicies(rackPolicyTargets(t, map[string]any{"site": ""}, racked, unracked(map[string]any{})))
+	require.NoError(t, err, "no site is sent, so the device stays in the rack's")
+
+	_, err = manager.ParsePolicies(rackPolicyTargets(t, map[string]any{"site": ""}, racked, unracked(map[string]any{"location": "Row 2"})))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "send netbox_id 42 to different sites or locations")
+
+	// A /32 drops its netbox_id, so it sends the placeholder site to the
+	// device on that host, moving it away from its rack.
+	slash32 := map[string]any{"host": "192.0.2.10/32", "netbox_id": 42}
+	_, err = manager.ParsePolicies(rackPolicyTargets(t, map[string]any{"site": ""}, racked, slash32))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "send host 192.0.2.10 to different sites or locations")
 }

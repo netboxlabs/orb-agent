@@ -14,7 +14,6 @@ manufacturers:
   1588: Brocade
   6321: Calix
   2620: Check Point
-  1271: Ciena
   5951: Citrix
   20992: Cradlepoint
   3808: CyberPower
@@ -23,7 +22,6 @@ manufacturers:
   332: Digi
   534: Eaton
   52587: Edgecore
-  193: Ericsson
   1916: Extreme Networks
   3375: F5
   12356: Fortinet
@@ -44,7 +42,6 @@ manufacturers:
   119: NEC
   789: NetApp
   4526: Netgear
-  6527: Nokia
   25049: Opengear
   23695: Peplink
   4346: Phoenix Contact
@@ -87,6 +84,8 @@ manufacturers:
   # Barracuda + phion (Barracuda AG)
   10704: Barracuda
   20632: Barracuda
+  1271: Ciena
+  6141: Ciena
   # Cisco — ciscoSystems + Meraki (NDX files Meraki device-types under Cisco)
   9: Cisco
   29671: Cisco
@@ -94,18 +93,23 @@ manufacturers:
   674: Dell
   6027: Dell
   19746: Dell
+  193: Ericsson
+  2352: Ericsson
   # HPE — HP/HPE + Compaq + Aruba + Nimble + Aruba CX (all HPE-family)
   11: HPE
   232: HPE
   14823: HPE
+  23867: HPE
   37447: HPE
   47196: HPE
   # Juniper + Unisphere/ERX (acquired by Juniper)
   2636: Juniper
   4874: Juniper
+  6527: Nokia
+  7483: Nokia
   # Palo Alto — PAN-OS + CloudGenix (Prisma SD-WAN)
-  25461: Palo Alto
-  50114: Palo Alto
+  25461: Palo Alto Networks
+  50114: Palo Alto Networks
   # Quantum Corporation (two enterprise numbers)
   2036: Quantum
   3697: Quantum

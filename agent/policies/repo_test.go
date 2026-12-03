@@ -1,6 +1,7 @@
 package policies_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -546,6 +547,91 @@ func TestUpdateRuns(t *testing.T) {
 	retrievedPDByName, err := repo.GetByName("test-policy")
 	require.NoError(t, err)
 	assert.Len(t, retrievedPDByName.Runs, 2)
+}
+
+// TestUpdateRunsWithPreparesThemForThePolicyTheNameMapsTo stores runs once
+// prepare has rewritten them for the ID of the policy their name maps to, and
+// leaves prepare uncalled when the name maps to none.
+func TestUpdateRunsWithPreparesThemForThePolicyTheNameMapsTo(t *testing.T) {
+	repo, err := policies.NewMemRepo()
+	require.NoError(t, err)
+	require.NoError(t, repo.Update(policies.PolicyData{ID: "test-id", Name: "test-policy"}))
+
+	var preparedFor []string
+	prepare := func(policyID string, runs []policies.RunData) []policies.RunData {
+		preparedFor = append(preparedFor, policyID)
+		for i := range runs {
+			runs[i].Reason = "prepared for " + policyID
+		}
+		return runs
+	}
+	err = repo.UpdateRunsWith("other-policy", []policies.RunData{{ID: "run-1", Status: "failed"}}, prepare)
+	require.ErrorIs(t, err, policies.ErrPolicyNotFound)
+	assert.Empty(t, preparedFor, "nothing is prepared for a name no policy has")
+
+	require.NoError(t, repo.UpdateRunsWith("test-policy", []policies.RunData{{ID: "run-1", Status: "failed"}}, prepare))
+	assert.Equal(t, []string{"test-id"}, preparedFor)
+	stored, err := repo.Get("test-id")
+	require.NoError(t, err)
+	require.Len(t, stored.Runs, 1)
+	assert.Equal(t, "prepared for test-id", stored.Runs[0].Reason)
+}
+
+// TestUpdateRunsWithStoresTheRunsPrepareReturns has prepare leave a run
+// out: only the runs it returns are stored, and a run stored before that it
+// leaves out is gone.
+func TestUpdateRunsWithStoresTheRunsPrepareReturns(t *testing.T) {
+	repo, err := policies.NewMemRepo()
+	require.NoError(t, err)
+	require.NoError(t, repo.Update(policies.PolicyData{ID: "test-id", Name: "test-policy"}))
+	require.NoError(t, repo.UpdateRuns("test-policy", []policies.RunData{{ID: "run-1", Status: "failed"}}))
+
+	withoutRun1 := func(_ string, runs []policies.RunData) []policies.RunData {
+		return slices.DeleteFunc(runs, func(r policies.RunData) bool { return r.ID == "run-1" })
+	}
+	require.NoError(t, repo.UpdateRunsWith("test-policy",
+		[]policies.RunData{{ID: "run-1", Status: "failed"}, {ID: "run-2", Status: "completed"}}, withoutRun1))
+	stored, err := repo.Get("test-id")
+	require.NoError(t, err)
+	require.Len(t, stored.Runs, 1)
+	assert.Equal(t, "run-2", stored.Runs[0].ID)
+}
+
+// TestUpdateRunsWithKeepsTheNamesPolicyWhilePreparing stores another policy
+// under the name while prepare runs: the store waits until the runs are
+// stored, so they are stored on the policy they were prepared for.
+func TestUpdateRunsWithKeepsTheNamesPolicyWhilePreparing(t *testing.T) {
+	repo, err := policies.NewMemRepo()
+	require.NoError(t, err)
+	require.NoError(t, repo.Update(policies.PolicyData{ID: "test-id", Name: "test-policy"}))
+
+	stored := make(chan struct{})
+	var storedWhilePreparing bool
+	prepare := func(policyID string, runs []policies.RunData) []policies.RunData {
+		go func() {
+			_ = repo.Update(policies.PolicyData{ID: "other-id", Name: "test-policy"})
+			close(stored)
+		}()
+		select {
+		case <-stored:
+			storedWhilePreparing = true
+		case <-time.After(100 * time.Millisecond):
+		}
+		for i := range runs {
+			runs[i].Reason = "prepared for " + policyID
+		}
+		return runs
+	}
+	require.NoError(t, repo.UpdateRunsWith("test-policy", []policies.RunData{{ID: "run-1", Status: "failed"}}, prepare))
+	<-stored
+	assert.False(t, storedWhilePreparing, "another policy was stored under the name while the runs were prepared")
+	pd, err := repo.Get("test-id")
+	require.NoError(t, err)
+	require.Len(t, pd.Runs, 1)
+	assert.Equal(t, "prepared for test-id", pd.Runs[0].Reason)
+	other, err := repo.Get("other-id")
+	require.NoError(t, err)
+	assert.Empty(t, other.Runs)
 }
 
 func TestUpdateRuns_InProgressRunAlwaysAdvancesUpdatedAt(t *testing.T) {
@@ -1148,4 +1234,68 @@ func TestFailNonTerminalRuns_MultiplePolicies(t *testing.T) {
 	p2, err := repo.Get("p2")
 	require.NoError(t, err)
 	assert.Equal(t, "failed", p2.Runs[0].Status)
+}
+
+// TestUpdateCollectionErrorSetsAndClearsIt stores the error a backend reports
+// for a policy's last collection under the policy its name maps to, leaves
+// the state alone, and clears it with "".
+func TestUpdateCollectionErrorSetsAndClearsIt(t *testing.T) {
+	repo, err := policies.NewMemRepo()
+	require.NoError(t, err)
+	require.NoError(t, repo.Update(policies.PolicyData{ID: "test-id", Name: "test-policy", State: policies.Running}))
+
+	require.ErrorIs(t, repo.UpdateCollectionError("other-policy", "timeout", time.Time{}), policies.ErrPolicyNotFound)
+
+	require.NoError(t, repo.UpdateCollectionError("test-policy", "metrics collection failed: 10.0.0.1:161: timeout", time.Time{}))
+	got, err := repo.Get("test-id")
+	require.NoError(t, err)
+	assert.Equal(t, "metrics collection failed: 10.0.0.1:161: timeout", got.CollectionErr)
+	assert.Equal(t, policies.Running, got.State, "a collection error does not stop the policy")
+	assert.Empty(t, got.BackendErr)
+
+	require.NoError(t, repo.UpdateCollectionError("test-policy", "", time.Time{}))
+	got, err = repo.Get("test-id")
+	require.NoError(t, err)
+	assert.Empty(t, got.CollectionErr, "cleared once collection works again")
+}
+
+func TestUpdateCollectionErrorWithPreparesItForThePolicyTheNameMapsTo(t *testing.T) {
+	repo, err := policies.NewMemRepo()
+	require.NoError(t, err)
+	require.NoError(t, repo.Update(policies.PolicyData{ID: "test-id", Name: "test-policy"}))
+
+	var preparedFor []string
+	prepare := func(policyID string, message string) string {
+		preparedFor = append(preparedFor, policyID)
+		return message + " (prepared for " + policyID + ")"
+	}
+	require.ErrorIs(t, repo.UpdateCollectionErrorWith("other-policy", "timeout", prepare), policies.ErrPolicyNotFound)
+	assert.Empty(t, preparedFor, "nothing is prepared for a name no policy has")
+
+	require.NoError(t, repo.UpdateCollectionErrorWith("test-policy", "timeout", prepare))
+	assert.Equal(t, []string{"test-id"}, preparedFor)
+	got, err := repo.Get("test-id")
+	require.NoError(t, err)
+	assert.Equal(t, "timeout (prepared for test-id)", got.CollectionErr)
+}
+
+// TestUpdateKeepingRunsKeepsTheCollectionError writes back an apply outcome
+// from a snapshot taken before the state monitor stored a collection error:
+// the error is kept, as the runs are.
+func TestUpdateKeepingRunsKeepsTheCollectionError(t *testing.T) {
+	repo, err := policies.NewMemRepo()
+	require.NoError(t, err)
+	pd := policies.PolicyData{ID: "test-id", Name: "test-policy", State: policies.Running}
+	require.NoError(t, repo.Update(pd))
+	require.NoError(t, repo.UpdateCollectionError("test-policy", "timeout", time.Time{}))
+
+	require.NoError(t, repo.UpdateKeepingRuns(pd))
+	got, err := repo.Get("test-id")
+	require.NoError(t, err)
+	assert.Equal(t, "timeout", got.CollectionErr)
+
+	require.NoError(t, repo.Update(pd))
+	got, err = repo.Get("test-id")
+	require.NoError(t, err)
+	assert.Empty(t, got.CollectionErr, "a record written whole, as a new version is, starts without one")
 }

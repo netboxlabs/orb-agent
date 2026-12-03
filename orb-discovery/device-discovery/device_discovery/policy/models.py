@@ -14,6 +14,7 @@ from typing import Any, Literal
 from croniter import CroniterBadCronError, croniter
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from device_discovery.platform_naming import platform_parent_problem, platform_template_problem
 from device_discovery.policy.portscan import (
     MAX_EXPANDED_HOSTS as _MAX_EXPANDED_HOSTS,
 )
@@ -91,7 +92,44 @@ class DeviceParameters(ObjectParameters):
     platform: str | None = Field(
         default=None, description="Device platform override, optional"
     )
+    platform_parent: str | None = Field(
+        default=None,
+        description=(
+            "Parent platform of the device platform (NetBox platform hierarchy), optional; "
+            "trimmed, must include ASCII letters or digits, at most 100 characters"
+        ),
+    )
+    platform_name_template: str | None = Field(
+        default=None,
+        description=(
+            "Template for the discovered platform name, optional. Placeholder: "
+            "{os_version}, required together with other text, e.g. "
+            "'Fabric Engine {os_version}'. Unset keeps '<DRIVER> <os_version>'."
+        ),
+    )
     asset_tag: str | None = Field(default=None, description="Asset tag, optional")
+
+    @field_validator("platform_parent")
+    @classmethod
+    def _validate_platform_parent(cls, v: str | None) -> str | None:
+        """Trim the parent platform name and refuse an unusable one when the policy is loaded."""
+        if v is None:
+            return v
+        parent = v.strip()
+        problem = platform_parent_problem(parent)
+        if problem is not None:
+            raise ValueError(f"platform_parent {v!r}: {problem}")
+        return parent
+
+    @field_validator("platform_name_template")
+    @classmethod
+    def _validate_platform_name_template(cls, v: str | None) -> str | None:
+        """Refuse an unusable template when the policy is loaded."""
+        if v is not None:
+            problem = platform_template_problem(v)
+            if problem is not None:
+                raise ValueError(f"platform_name_template {v!r}: {problem}")
+        return v
 
 
 class TenantParameters(ObjectParameters):
@@ -149,7 +187,10 @@ class VlanGroupParameters(BaseModel):
     scope_region: str | None = Field(default=None, description="Scope the group to a region")
     scope_location: str | None = Field(
         default=None,
-        description="Scope the group to a location; ``defaults.site`` is sent with it",
+        description=(
+            "Scope the group to a location; ``defaults.site`` is sent with it, and a "
+            "netbox_id target with no site sends the group without a scope"
+        ),
     )
 
     @model_validator(mode="after")
@@ -817,6 +858,17 @@ class Options(WarnUnknownKeys):
             "emit_prefixes is False."
         ),
     )
+    emit_ipv6_link_local_addresses: bool = Field(
+        default=False,
+        description=(
+            "Send IPv6 link-local addresses (fe80::/10) as IPAddress entities. "
+            "A link-local address is only unique on its own link, while Diode "
+            "matches an IP address by address and VRF, so this defaults to "
+            "False and they are not sent. Set True to send them. No prefix is "
+            "derived from them either way, and emit_ip_addresses False still "
+            "sends no address at all."
+        ),
+    )
 
 
 class Config(WarnUnknownKeys):
@@ -925,16 +977,20 @@ def _asset_tag(override: Defaults, defaults: Defaults | None) -> str | None:
     return None
 
 
-def _endpoint(entry: Napalm) -> str | None:
+def scope_endpoint(entry: Napalm) -> str | None:
     """The one device a target reaches, as its normalised address or name and any port; None for a range."""
     if count_hostnames(entry.hostname) != 1:
         return None
-    host = expand_hostnames(entry.hostname)[0][0]
+    return host_endpoint(expand_hostnames(entry.hostname)[0][0], entry.optional_args)
+
+
+def host_endpoint(host: str, optional_args: dict[str, Any] | None) -> str:
+    """One host as a target with these optional_args reaches it: normalised address or name, and any port."""
     try:
         host = str(ipaddress.ip_address(host))
     except ValueError:
         host = host.lower()
-    port = (entry.optional_args or {}).get("port")
+    port = (optional_args or {}).get("port")
     return host if port is None else f"{host} port {port}"
 
 
@@ -951,7 +1007,7 @@ def _device_ids(entry: Napalm, override: Defaults, defaults: Defaults | None) ->
     tag = _asset_tag(override, defaults)
     if tag is not None:
         ids.append(("asset_tag", tag))
-    endpoint = _endpoint(entry)
+    endpoint = scope_endpoint(entry)
     if endpoint is not None:
         ids.append(("host", endpoint))
     return ids

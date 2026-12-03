@@ -72,8 +72,8 @@ func decodeLegacy(t *testing.T, files ...string) Config {
 }
 
 // GOLDEN: file-only Load of the REAL shipped default_config.yaml must equal the
-// legacy yaml decode (exercises files_manager empty-struct, otlp_bridge port int,
-// multi-backend nil maps, and ${FLEET_*} literals).
+// legacy yaml decode (exercises files_manager empty-struct, multi-backend nil
+// maps, start_mode entries, and ${FLEET_*} literals).
 func TestLoad_FileOnly_MatchesLegacy_DefaultConfig(t *testing.T) {
 	t.Parallel()
 	const p = "../docker/default_config.yaml"
@@ -87,6 +87,70 @@ func TestLoad_FileOnly_MatchesLegacy_DefaultConfig(t *testing.T) {
 
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Load != legacy decode of default_config.yaml\n got: %#v\nwant: %#v", got, want)
+	}
+}
+
+// GOLDEN: the fleet bridge's integer port settings round-trip identically.
+func TestLoad_FileOnly_MatchesLegacy_FleetBridgePorts(t *testing.T) {
+	t.Parallel()
+	const body = `
+orb:
+  config_manager:
+    active: fleet
+    sources:
+      fleet:
+        otlp_bridge_grpc_port: 4337
+        otlp_bridge_http_port: 4338
+`
+	p := writeTempConfig(t, body)
+	got, err := loadWithEnv([]string{p}, nil, emptyEnviron)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := decodeLegacy(t, p)
+	want.OrbAgent.ConfigFile = p
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Load != legacy decode (fleet bridge ports)\n got: %#v\nwant: %#v", got, want)
+	}
+	if port := got.OrbAgent.ConfigManager.Sources.Fleet.OTLPBridgeGRPCPort; port == nil || *port != 4337 {
+		t.Errorf("otlp_bridge_grpc_port = %v; want 4337", port)
+	}
+}
+
+// send_agent_logs is off unless the file or its ORB_ override sets
+// it.
+func TestLoad_FleetBridgeForwardLogs(t *testing.T) {
+	t.Parallel()
+	const unset = `
+orb:
+  config_manager:
+    active: fleet
+`
+	const set = `
+orb:
+  config_manager:
+    active: fleet
+    sources:
+      fleet:
+        send_agent_logs: true
+`
+	for _, tc := range []struct {
+		name    string
+		body    string
+		environ func() []string
+		want    bool
+	}{
+		{"unset", unset, emptyEnviron, false},
+		{"set in the file", set, emptyEnviron, true},
+		{"set by its override", unset, envFromMap(map[string]string{"ORB_CONFIG_MANAGER__SOURCES__FLEET__SEND_AGENT_LOGS": "true"}), true},
+	} {
+		got, err := loadWithEnv([]string{writeTempConfig(t, tc.body)}, nil, tc.environ)
+		if err != nil {
+			t.Fatalf("%s: Load: %v", tc.name, err)
+		}
+		if forward := got.OrbAgent.ConfigManager.Sources.Fleet.SendAgentLogs; forward != tc.want {
+			t.Errorf("%s: send_agent_logs = %v; want %v", tc.name, forward, tc.want)
+		}
 	}
 }
 
@@ -396,6 +460,52 @@ orb:
 	if pk["foo"] != "bar" {
 		t.Errorf("expected overlay key foo=bar in replaced entry: %#v", pk)
 	}
+}
+
+// Pktvisor taps defined through the environment replace the image's whole
+// pktvisor entry, so the start_mode the image declares is lost unless the
+// variables set it too.
+func TestLoad_PktvisorTapsFromEnv(t *testing.T) {
+	t.Parallel()
+	const p = "../docker/default_config.yaml"
+	tapEnv := map[string]string{
+		"ORB_BACKENDS__PKTVISOR__TAPS__EDGE__INPUT_TYPE":    "pcap",
+		"ORB_BACKENDS__PKTVISOR__TAPS__EDGE__CONFIG__IFACE": "eth0",
+	}
+	wantTaps := map[string]any{
+		"edge": map[string]any{
+			"input_type": "pcap",
+			"config":     map[string]any{"iface": "eth0"},
+		},
+	}
+
+	t.Run("with start_mode keeps on_demand", func(t *testing.T) {
+		t.Parallel()
+		env := map[string]string{"ORB_BACKENDS__PKTVISOR__START_MODE": "on_demand"}
+		for k, v := range tapEnv {
+			env[k] = v
+		}
+		got, err := loadWithEnv([]string{p}, nil, envFromMap(env))
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		want := map[string]any{"start_mode": "on_demand", "taps": wantTaps}
+		if !reflect.DeepEqual(got.OrbAgent.Backends["pktvisor"], want) {
+			t.Errorf("pktvisor entry\n got: %#v\nwant: %#v", got.OrbAgent.Backends["pktvisor"], want)
+		}
+	})
+
+	t.Run("without start_mode the entry has none", func(t *testing.T) {
+		t.Parallel()
+		got, err := loadWithEnv([]string{p}, nil, envFromMap(tapEnv))
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		want := map[string]any{"taps": wantTaps}
+		if !reflect.DeepEqual(got.OrbAgent.Backends["pktvisor"], want) {
+			t.Errorf("pktvisor entry\n got: %#v\nwant: %#v", got.OrbAgent.Backends["pktvisor"], want)
+		}
+	})
 }
 
 // A malformed generic value on a known key fails the load (fail-fast, not

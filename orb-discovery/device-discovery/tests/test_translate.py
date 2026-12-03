@@ -746,6 +746,174 @@ def test_translate_data_handles_missing_os_version(sample_device_info, sample_de
     assert entities[0].device.platform.name == "IOS"
 
 
+def _platform_data(device_info, defaults, driver="ios"):
+    return {
+        "device": device_info.copy(),
+        "interface": {},
+        "interface_ip": {},
+        "driver": driver,
+        "defaults": defaults,
+    }
+
+
+def test_platform_name_template(sample_device_info, sample_defaults):
+    """platform_name_template names the platform; unset keeps "<DRIVER> <os_version>"."""
+    sample_defaults.device.platform_name_template = "Cisco IOS {os_version}"
+    entities = list(translate_data(_platform_data(sample_device_info, sample_defaults)))
+    assert entities[0].device.platform.name == "Cisco IOS v15.2"
+
+    sample_defaults.device.platform_name_template = None
+    entities = list(translate_data(_platform_data(sample_device_info, sample_defaults)))
+    assert entities[0].device.platform.name == "IOS v15.2"
+
+
+def test_platform_name_template_precedence(sample_device_info, sample_defaults):
+    """A fixed platform wins over the template; platform_omit_version still applies."""
+    sample_defaults.device.platform_name_template = "Cisco IOS {os_version}"
+    sample_defaults.device.platform = "custom"
+    entities = list(translate_data(_platform_data(sample_device_info, sample_defaults)))
+    assert entities[0].device.platform.name == "custom"
+
+    sample_defaults.device.platform = None
+    data = _platform_data(sample_device_info, sample_defaults)
+    data["options"] = Options(platform_omit_version=True)
+    entities = list(translate_data(data))
+    assert entities[0].device.platform.name == "ios"
+
+
+def test_platform_name_template_truncated(sample_device_info, sample_defaults):
+    """A rendered platform longer than 100 characters is truncated like the default."""
+    sample_defaults.device.platform_name_template = "OS {os_version}"
+    device_info = {**sample_device_info, "os_version": "v" * 150}
+    entities = list(translate_data(_platform_data(device_info, sample_defaults)))
+    assert entities[0].device.platform.name == ("OS " + "v" * 150)[:100]
+
+
+def test_platform_name_template_missing_os_version(sample_device_info, sample_defaults):
+    """Without an os_version fact the template's text alone is the name."""
+    sample_defaults.device.platform_name_template = "Fabric Engine {os_version}"
+    device_info = {**sample_device_info, "os_version": None}
+    entities = list(translate_data(_platform_data(device_info, sample_defaults)))
+    assert entities[0].device.platform.name == "Fabric Engine"
+
+
+@pytest.mark.parametrize(
+    "bad, reason",
+    [
+        ("", "empty"),
+        ("   ", "empty"),
+        # no {os_version}: a fixed name, which defaults.device.platform covers
+        ("Fabric Engine", "must include the {os_version}"),
+        # nothing but {os_version}: one platform for releases of different OS families
+        ("{os_version}", "text besides {os_version}"),
+        ("  {os_version} ", "text besides {os_version}"),
+        # other text that vanishes from the slug: the slug is only the version
+        ("--- {os_version}", "text besides {os_version}"),
+        ("网络 {os_version}", "text besides {os_version}"),
+        ("{driver} {os_version}", "unknown placeholder {driver}"),
+        ("{DRIVER} {os_version}", "unknown placeholder {DRIVER}"),
+        ("{version}", "unknown placeholder {version}"),
+        ("OS {0}", "unknown placeholder {0}"),
+        ("OS {} {os_version}", "unknown placeholder {}"),
+        ("OS {os_version", "must include the {os_version}"),
+        ("OS {os_version}}", "stray or unbalanced braces"),
+        # {os_version} more than once: no use, and it would split the room for the version
+        ("{os_version} OS {os_version}", "only once"),
+        ("x" * 99 + "{os_version}{os_version}", "only once"),
+        # attribute / item access, conversions and format specs (str.format injection)
+        ("OS {os_version.__class__}", "disallowed placeholder"),
+        ("OS {os_version[0]}", "disallowed placeholder"),
+        ("OS {os_version!r}", "disallowed placeholder"),
+        ("OS {os_version:>20}", "disallowed placeholder"),
+    ],
+)
+def test_platform_name_template_rejected_at_load(bad, reason):
+    """An unusable template is a policy error, not a failure during discovery."""
+    with pytest.raises(ValueError, match="platform_name_template") as exc:
+        DeviceParameters(platform_name_template=bad)
+    assert reason in str(exc.value)
+
+
+@pytest.mark.parametrize("template", ["Fabric Engine {os_version}", "{os_version} Fabric Engine"])
+def test_platform_name_template_long_os_version_keeps_text(sample_device_info, sample_defaults, template):
+    """A long os_version is shortened, not the template's text, so OS families stay apart."""
+    sample_defaults.device.platform_name_template = template
+    device_info = {**sample_device_info, "os_version": "9" * 150}
+    name = list(translate_data(_platform_data(device_info, sample_defaults)))[0].device.platform.name
+    assert len(name) == 100
+    assert "Fabric Engine" in name
+    assert name.replace("Fabric Engine", "").strip() == "9" * 86
+
+
+def test_platform_name_template_text_must_leave_room():
+    """Template text of 100 characters or more leaves no room for the version."""
+    assert DeviceParameters(platform_name_template="x" * 99 + "{os_version}")
+    with pytest.raises(ValueError, match="shorter than 100 characters"):
+        DeviceParameters(platform_name_template="x" * 100 + "{os_version}")
+
+
+@pytest.mark.parametrize("bad", ["", "   ", "---", "网络", "x" * 101])
+def test_platform_parent_rejected_at_load(bad):
+    """A blank, slug-less or over-long parent is a policy error, not a blank parent in NetBox."""
+    with pytest.raises(ValueError, match="platform_parent"):
+        DeviceParameters(platform_parent=bad)
+
+
+def test_platform_parent_trimmed(sample_device_info, sample_defaults):
+    """The parent name is trimmed when the policy is loaded."""
+    assert DeviceParameters(platform_parent="  Fabric Engine ").platform_parent == "Fabric Engine"
+    assert DeviceParameters(platform_parent="x" * 100).platform_parent == "x" * 100
+
+
+@pytest.mark.parametrize("template", ["Fabric Engine {os_version}", "网络 OS {os_version}", "_{os_version}x"])
+def test_platform_name_template_accepted(template):
+    """Other text with ASCII letters or digits in its slug is enough."""
+    assert DeviceParameters(platform_name_template=template).platform_name_template == template
+
+
+def test_render_platform_name_inserts_values_as_they_are():
+    """Braces inside the os_version are not interpreted."""
+    from device_discovery.platform_naming import render_platform_name
+
+    assert render_platform_name("OS {os_version}", "{driver}") == "OS {driver}"
+
+
+def test_platform_parent(sample_device_info, sample_defaults):
+    """platform_parent puts the platform under a parent with the device's manufacturer."""
+    sample_defaults.device.platform_name_template = "IOS {os_version}"
+    sample_defaults.device.platform_parent = "IOS"
+    entities = list(translate_data(_platform_data(sample_device_info, sample_defaults)))
+    platform = entities[0].device.platform
+    assert platform.name == "IOS v15.2"
+    assert platform.manufacturer.name == "Cisco"
+    assert platform.parent.name == "IOS"
+    assert platform.parent.manufacturer.name == "Cisco"
+    assert not platform.parent.HasField("parent")
+
+
+@pytest.mark.parametrize("parent", ["IOS", "ios", " IOS ", "Ios."])
+def test_platform_parent_same_slug_as_platform(sample_device_info, sample_defaults, parent):
+    """A parent with the platform's slug is the platform itself: no parent is sent."""
+    sample_defaults.device.platform_parent = parent
+    data = _platform_data(sample_device_info, sample_defaults)
+    data["options"] = Options(platform_omit_version=True)
+    entities = list(translate_data(data))
+    assert entities[0].device.platform.name == "ios"
+    assert not entities[0].device.platform.HasField("parent")
+
+
+def test_platform_parent_unset_or_same_name(sample_device_info, sample_defaults):
+    """No parent without platform_parent, nor when it equals the platform's name."""
+    entities = list(translate_data(_platform_data(sample_device_info, sample_defaults)))
+    assert not entities[0].device.platform.HasField("parent")
+
+    sample_defaults.device.platform = "IOS"
+    sample_defaults.device.platform_parent = "IOS"
+    entities = list(translate_data(_platform_data(sample_device_info, sample_defaults)))
+    assert entities[0].device.platform.name == "IOS"
+    assert not entities[0].device.platform.HasField("parent")
+
+
 def test_translate_data_creates_missing_interface(sample_device_info, sample_defaults):
     """Ensure translate_data creates interfaces referenced only by IP data."""
     interfaces = {
@@ -2237,13 +2405,15 @@ def test_no_prefix_derived_for_host_and_ipv6_link_local(
 
     A /32 or /128 "prefix" only restates the address, and an fe80:: prefix is
     per-link noise. Both produced thousands of spurious Assurance deviations.
-    The IPAddress entity is still emitted so the interface stays documented.
+    The IPAddress entity is still emitted so the interface stays documented;
+    a link-local address only when emit_ipv6_link_local_addresses opts in.
     """
     interfaces_ip = {
         "GigabitEthernet0/0/1": {family: {ip: {"prefix_length": prefix_length}}}
     }
     prefixes, addresses = _emit_ips_for(
-        sample_device_info, sample_interface_info, sample_defaults, interfaces_ip
+        sample_device_info, sample_interface_info, sample_defaults, interfaces_ip,
+        options=Options(emit_ipv6_link_local_addresses=True),
     )
 
     assert prefixes == [], f"no prefix may be derived from a {reason}, got {prefixes}"
@@ -2288,6 +2458,9 @@ def test_prefix_still_derived_when_no_prefix_length_reported(
         ("ipv6", "2001:db8::1", 64, "2001:db8::/64"),
         # A global-unicast /127 p2p link is not a host prefix.
         ("ipv6", "2001:db8::2", 127, "2001:db8::2/127"),
+        # IPv4-mapped, so not an IPv6 link-local, although newer Python
+        # versions call it link-local after the IPv4 address it carries.
+        ("ipv6", "::ffff:169.254.10.5", 120, "::ffff:169.254.10.0/120"),
     ],
 )
 def test_ordinary_prefixes_are_still_derived(
@@ -2328,7 +2501,7 @@ def test_suppressed_prefix_does_not_drop_sibling_prefixes(
     )
 
     assert sorted(prefixes) == ["172.24.0.0/24", "2001:db8::/64"]
-    assert len(addresses) == 3, "every address is still emitted, including the fe80::"
+    assert sorted(addresses) == ["172.24.0.101/24", "2001:db8::1/64"]
 
 
 @pytest.mark.parametrize(
@@ -2400,7 +2573,7 @@ def test_emit_host_prefixes_does_not_resurrect_ipv6_link_local(
         sample_interface_info,
         sample_defaults,
         interfaces_ip,
-        options=Options(emit_host_prefixes=True),
+        options=Options(emit_host_prefixes=True, emit_ipv6_link_local_addresses=True),
     )
 
     assert prefixes == [], (
@@ -2709,3 +2882,131 @@ def test_emit_prefixes_and_ip_addresses_off_skip_unreadable_addresses(
     )
     assert prefixes == []
     assert addresses == []
+
+
+@pytest.mark.parametrize(
+    ("ip", "prefix_length"),
+    [
+        ("fe80::42:acff:fe12:6", 64),
+        ("fe80::1", 128),
+        # Judged on the address, so a mask wider than /10 does not let it
+        # through, even one whose network leaves fe80::/10 (fe00::/8, 8000::/1).
+        ("fe80::1", 9),
+        ("fe80::1", 8),
+        ("fe80::1", 1),
+        # fe80::/10 runs up to febf:ffff:...
+        ("febf:ffff::1", 64),
+    ],
+)
+@pytest.mark.parametrize("options", [None, Options()], ids=["no options", "defaults"])
+def test_ipv6_link_local_addresses_not_emitted_by_default(
+    sample_device_info, sample_interface_info, sample_defaults, options, ip, prefix_length
+):
+    """
+    An IPv6 link-local address is not sent unless the policy opts in.
+
+    It is only unique on its own link, while Diode matches an IPAddress by
+    address and VRF, so the same fe80:: address on two interfaces would land
+    on one NetBox object.
+    """
+    interfaces_ip = {
+        "GigabitEthernet0/0/1": {"ipv6": {ip: {"prefix_length": prefix_length}}}
+    }
+    prefixes, addresses = _emit_ips_for(
+        sample_device_info, sample_interface_info, sample_defaults, interfaces_ip,
+        options=options,
+    )
+    assert addresses == []
+    assert prefixes == []
+
+
+@pytest.mark.parametrize(
+    ("family", "ip", "prefix_length"),
+    [
+        # Just outside fe80::/10 on either side.
+        ("ipv6", "fe7f:ffff::1", 64),
+        ("ipv6", "fec0::1", 64),
+        # IPv4 link-local is kept, as it is for prefixes.
+        ("ipv4", "169.254.10.5", 16),
+        # An IPv4-mapped address is not an IPv6 link-local, although newer
+        # Python versions call it link-local after the IPv4 address it carries.
+        ("ipv6", "::ffff:169.254.10.5", 128),
+    ],
+)
+def test_addresses_outside_ipv6_link_local_are_still_emitted(
+    sample_device_info, sample_interface_info, sample_defaults, family, ip, prefix_length
+):
+    """Only fe80::/10 is dropped."""
+    interfaces_ip = {
+        "GigabitEthernet0/0/1": {family: {ip: {"prefix_length": prefix_length}}}
+    }
+    _, addresses = _emit_ips_for(
+        sample_device_info, sample_interface_info, sample_defaults, interfaces_ip,
+        options=Options(),
+    )
+    assert addresses == [f"{ip}/{prefix_length}"]
+
+
+def test_emit_ipv6_link_local_addresses_defaults_to_off():
+    """Unset, link-local addresses are not sent."""
+    assert Options().emit_ipv6_link_local_addresses is False
+
+
+def test_emit_ipv6_link_local_addresses_sends_them_without_a_prefix(
+    sample_device_info, sample_interface_info, sample_defaults
+):
+    """The opt-in sends the address again, but still derives no prefix from it."""
+    interfaces_ip = {
+        "GigabitEthernet0/0/1": {
+            "ipv6": {
+                "2001:db8::1": {"prefix_length": 64},
+                "fe80::42:acff:fe12:6": {"prefix_length": 64},
+            },
+        }
+    }
+    prefixes, addresses = _emit_ips_for(
+        sample_device_info, sample_interface_info, sample_defaults, interfaces_ip,
+        options=Options(emit_ipv6_link_local_addresses=True),
+    )
+    assert sorted(addresses) == ["2001:db8::1/64", "fe80::42:acff:fe12:6/64"]
+    assert prefixes == ["2001:db8::/64"]
+
+
+def test_emit_ip_addresses_off_overrides_the_link_local_opt_in(
+    sample_device_info, sample_interface_info, sample_defaults
+):
+    """With emit_ip_addresses off, no address is sent, link-local or not."""
+    interfaces_ip = {
+        "GigabitEthernet0/0/1": {"ipv6": {"fe80::42:acff:fe12:6": {"prefix_length": 64}}}
+    }
+    _, addresses = _emit_ips_for(
+        sample_device_info, sample_interface_info, sample_defaults, interfaces_ip,
+        options=Options(emit_ip_addresses=False, emit_ipv6_link_local_addresses=True),
+    )
+    assert addresses == []
+
+
+def test_link_local_only_interface_is_still_emitted(
+    sample_device_info, sample_interface_info, sample_interfaces_ip
+):
+    """
+    Dropping the address keeps the interface.
+
+    That includes an interface only the IP data names, whose one address is a
+    link-local.
+    """
+    interfaces_ip = dict(sample_interfaces_ip)
+    interfaces_ip["ge-0/0/1.100"] = {"ipv6": {"fe80::1": {"prefix_length": 64}}}
+    data = {
+        "device": sample_device_info,
+        "interface": sample_interface_info,
+        "interface_ip": interfaces_ip,
+        "driver": "ios",
+        "target_hostname": "192.0.2.1",
+        "options": Options(),
+    }
+    entities = list(translate_data(data))
+    addresses = [e.ip_address.address for e in entities if e.HasField("ip_address")]
+    assert addresses == ["192.0.2.1/24"]
+    names = {e.interface.name for e in entities if e.HasField("interface")}
+    assert "ge-0/0/1.100" in names

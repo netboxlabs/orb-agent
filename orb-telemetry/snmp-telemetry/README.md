@@ -8,18 +8,19 @@ For each target, the backend walks the device over SNMP, matches its
 `sysObjectID` against the loaded profiles, and emits the matched profile's
 metrics as OTLP gauges. Every series of a policy is exported under an
 instrumentation scope named `snmp-telemetry` with the attribute
-`policy_name` set to the policy, one scope per policy. Each gauge carries
+`orb.policy.name` set to the policy, one scope per policy. Each gauge carries
 `device_ip` and `device_port` attributes, plus `netbox_id` when the target
 sets an `id` and `snmp_context` when its authentication sets a
 `context_name`. Together with the scope they are the device identity, so two
 policies polling one device, one host answering on two ports, or one policy
 naming an endpoint twice under different IDs or contexts, stay distinct
-series. Metrics are sent only when `--otel-endpoint` is set; without it,
-targets are still polled but nothing is exported. The OTLP provider caches a
-meter per distinct policy name, plus one instrument and aggregator per metric
-name exported under it, for the life of the process with no eviction: memory
-grows with how many distinct policy names the process has ever seen, not how
-many are active, and only a restart clears it.
+series. A policy can add attributes of its own to every series of a target;
+see [Attributes](#attributes). Metrics are sent only when `--otel-endpoint`
+is set; without it, targets are still polled but nothing is exported. The
+OTLP provider caches a meter per distinct policy name, plus one instrument and
+aggregator per metric name exported under it, for the life of the process
+with no eviction: memory grows with how many distinct policy names the
+process has ever seen, not how many are active, and only a restart clears it.
 
 Each poll's values are exported once, by the first export after the poll. The
 backend checks for newly polled values every `--otel-export-period` (10
@@ -32,19 +33,41 @@ device's latest poll, so keep the period at or below the shortest
 has only its latest poll before each check exported, and starting one logs a
 warning naming both periods. A declaration throttled by `poll_time_sec` leaves
 with each poll from the reading it kept, so every series of a device has one
-sample per poll. A run that fails or is cut short exports nothing, rather than
-its device's previous values again. A check that finds no policy's values to
+sample per poll. A run that fails or is cut short exports none of its device's
+values, rather than the previous ones again; it exports its target's
+`snmp.target_up`, which says the poll failed (see
+[Whether a target answers](#whether-a-target-answers)). A check that finds no
+policy's values to
 send, only the process's own counters (trap datagrams and drops, UTF-8
-repairs), sends an export at most once a minute; the counters are cumulative,
-so the next export carries their totals, and the export made at shutdown is
-sent whatever it carries, so they leave with their final totals. Trap counts
-are not polled and keep being exported at every check while a policy holds
-them. A poll whose export still fails after the OTLP exporter's own retries is
-not sent again by a later one.
+repairs, failed exports), sends an export at most once a minute; the counters
+are cumulative, so the next export carries their totals, and the export made
+at shutdown is sent whatever it carries, so they leave with their final
+totals. Trap counts are not polled and keep being exported at every check
+while a policy holds them. A poll whose export still fails after the OTLP
+exporter's own retries is not sent again by a later one; `snmp.exports_failed`
+counts such exports, and leaves with the next export that gets through. When
+the agent's OTLP bridge has no room for an export, it asks the exporter to
+send it again after 5 seconds, which the exporter does once within its 10
+second export timeout.
+
+Every target polls as soon as its policy starts (applied, edited, or after a
+restart), then every `metrics_interval`, so a policy's first values leave
+within one export period plus the poll time, and a large policy's last target
+up to 10 seconds after that. First polls are about 10ms apart, closer when needed to
+fit a policy of more than 1,000 targets into 10 seconds and every policy into
+one interval, and each target keeps its offset afterwards. An edit reaches the
+backend as a removal followed by an apply: the devices it keeps poll again
+within 10 seconds and miss no sample. Removing a policy cancels any poll still
+in flight rather than waiting out `snmp_timeout`.
 
 `--otel-endpoint` accepts either a bare `host:port` (e.g. `localhost:4317`)
 or a full URL with a scheme (e.g. `grpc://collector:4317`,
 `https://collector.example.com:4317`). Both forms dial the given address.
+A URL can carry a login, as `grpc://user:password@collector:4317`, which the
+exporter does not send: it dials the host and the port alone. The startup
+line writes the login masked, as `grpc://********@collector:4317`. A bare
+`user:password@collector:4317` is dialled as written, which fails every
+export.
 
 The scheme decides transport security. `https://` and `grpcs://` connect over
 TLS, verified against the host's root CAs; `http://` and `grpc://` connect in
@@ -148,6 +171,99 @@ On a segment you do not control, use SNMPv3 with `authPriv`, or name targets
 individually rather than by prefix, or both. A v2c policy over a wide prefix is
 the case that hands one shared secret to the largest number of hosts.
 
+### A policy's status
+
+`GET /api/v1/status` lists each policy the backend runs, as `running`, or as
+`running_with_errors` with `last_error` and `last_error_at` while any of its
+targets' last poll failed. `last_error` names each failing target and its
+error, for example
+`metrics collection failed: 10.0.0.1:161: getting sysObjectID from 10.0.0.1: request timeout`.
+A target that answers again leaves the list, and the policy is `running` once
+none fails. Each target's outcome is exported as well, as `snmp.target_up`;
+see [Whether a target answers](#whether-a-target-answers).
+
+A device that does not answer times out, and so does one sent a wrong
+SNMPv1/v2c community, which a device drops without an answer. A device that
+refuses an SNMPv3 credential answers with a report PDU instead, so its error
+says so, and which setting to check, without any value:
+`the device refused the SNMPv3 credential (check the auth_protocol and auth_passphrase): ...`
+for a wrong authentication passphrase or protocol, `(the device does not know
+the username)`, and `(the device does not accept the security_level for the
+username)` for a level the user does not have on the device, such as
+`authPriv` for a user without privacy.
+
+A wrong privacy passphrase is not reported. The device decrypts the request
+into something it cannot read and drops it, so the request times out. The
+device has answered the SNMPv3 engine discovery that starts the session by
+then, which a device that is not there does not, so an `authPriv` target's
+error says so:
+`the device answered SNMPv3 discovery but not the request (check the priv_protocol and priv_passphrase): ... request timeout`.
+A slow device or a lost reply reads the same, so take it as what to check
+first. A device reports a refusal with `(check the priv_protocol and
+priv_passphrase)` only for a request it cannot decrypt at all, as net-snmp
+does for a user with DES that is asked with AES.
+
+These texts say what to check, and prove nothing. A device sends such a
+report without authentication, so whoever can send packets from the device's
+address can forge one. A forged report changes only the text of a collection
+that has already failed. It cannot make a collection succeed, and nothing
+else in it is read.
+
+### Whether a target answers
+
+A poll that fails exports none of its device's values, which is also what a
+policy that collects nothing looks like. So every poll of every target also
+writes one point of the gauge `snmp.target_up`, under the policy's scope: 1
+when the poll collected from the target, 0 when it failed. A target that has
+failed since its first poll has a series too.
+
+| Series | Type | Attributes | Value |
+|:-------|:-----|:-----------|:------|
+| `snmp.target_up` | gauge | `device_ip`, `device_port`, `netbox_id` and `snmp_context` when the target has them, the target's [`attributes`](#attributes), and `reason` when the value is 0 | 1 when the target's last poll collected from it, 0 when it failed |
+
+It carries the attributes every series of the target carries, apart from the
+profile's tags: those are read from the device, and a device that does not
+answer gives none. `reason` says why a poll failed. It is one of four values
+and never the error's text, since every value of an attribute is a series:
+
+| `reason` | The poll failed because |
+|:---------|:------------------------|
+| `timeout` | The device did not answer in time, or the poll did not finish within `metrics_interval`. A wrong SNMPv1 or v2c community reads as this, since a device drops such a request without an answer, and so does a wrong SNMPv3 privacy passphrase, for the same reason. |
+| `auth_failed` | SNMPv3 only: the device reported that it refuses the credential, for its user, its authentication, its security level, or a request it cannot decrypt. |
+| `no_profile` | The device answered and no profile matches its `sysObjectID`, so nothing is collected from it. The policy's status does not count this as an error. |
+| `error` | Anything else, such as a host name that does not resolve or a port the host refuses. |
+
+The text of each failing target's error is in the policy's `last_error`; see
+[A policy's status](#a-policys-status).
+
+- The point leaves once per poll, by the first export after it, as the poll's
+  values do. A poll ended by its policy being removed or edited writes none.
+- `reason` is an attribute, so a target's 0 and its 1 are two series
+  downstream, and a failure with another reason is a third. Each stops
+  getting samples when the outcome changes, while Prometheus goes on
+  answering an instant query from a series' last sample for its lookback,
+  five minutes by default, so for that long both answer. A query over a range
+  a little wider than one `metrics_interval`, such as
+  `last_over_time(snmp_target_up[90s])` at `metrics_interval: 60`, limits how
+  long an old outcome remains visible, but selects each label set separately.
+  Both outcomes can still appear after a change; this does not select only the
+  target's latest poll.
+- A policy over a prefix polls every address of it, so every address with no
+  device behind it is one `snmp.target_up` series at 0, stored downstream
+  like any other. Name the devices, or the smallest prefix that holds them.
+- One export carries at most 9,999 `snmp.target_up` points of a policy, one
+  short of the ceiling on the attribute sets of one instrument (see
+  [Receiving traps](#receiving-traps)), past which the SDK would fold the
+  rest into one `otel.metric.overflow` point that names no target. A policy
+  with more targets than that sends the rest with the exports that follow,
+  and a target polled again before its point left sends the newer one.
+- A policy with no `metrics_interval` only receives traps: it polls nothing
+  and has no `snmp.target_up`.
+- The name is the backend's own. A profile symbol that would export as
+  `snmp.target_up` is skipped, with the warning the backend logs for a symbol
+  it cannot collect, and a policy attribute named `reason` is refused; see
+  [Attributes](#attributes).
+
 ### Receiving traps
 
 A policy receives SNMP traps and informs from the devices its targets expand
@@ -198,11 +314,13 @@ A trap is counted, not stored. Three metrics describe what arrived:
 
 - `snmp.traps_received{device_ip, trap_name, version}` counts traps from a
   device a policy on that socket names, once per policy naming it, under
-  that policy's scope (`policy_name`), with the same `device_ip` label every
-  polled series carries.
+  that policy's scope (`orb.policy.name`), with the same `device_ip` label every
+  polled series carries and the policy's `attributes` for that device (see
+  [Attributes](#attributes)).
   The counter is monotonic: a deleted policy's series stop being exported but
-  keep their totals, so a policy recreated under the same name continues
-  the count rather than restarting it, and nothing downstream sees a
+  keep their totals, so a policy recreated under the same name, with the same
+  attributes for the device, continues the count rather than restarting it,
+  and nothing downstream sees a
   decrease. A trap that was already in hand when its policy was deleted is
   kept the same way and stays unexported until the policy comes back. A
   retained series that has to make way for a live one leaves its total in a
@@ -248,7 +366,7 @@ A trap is counted, not stored. Three metrics describe what arrived:
 the trap definitions in the policy's own profile set, the bundled ones plus
 whatever its `profiles_dir` adds or overrides, about two hundred names. Two
 policies on one socket may therefore name one OID differently, each under
-its own policy's scope (`policy_name`); the RFC 1215 names win over any
+its own policy's scope (`orb.policy.name`); the RFC 1215 names win over any
 profile's spelling.
 Any other trap is labelled `other`. A raw OID never appears as a label, because a
 sender chooses its own trap OID and a metric label a sender controls is
@@ -432,8 +550,9 @@ authentication block; setting it under `protocol_version: v1` or
 
 A policy request body is capped at 1 MiB, and a larger one is rejected with
 HTTP 413 before it is parsed. That ceiling is far above any policy this backend
-expects: the sample above weighs about 600 bytes, and a target's `host` can be a
-CIDR prefix, so covering a whole /16 costs one line rather than 65536 of them.
+expects: the sample at the top of this section weighs about 600 bytes, and a
+target's `host` can be a CIDR prefix, so covering a whole /16 costs one line
+rather than 65536 of them.
 
 That cap bounds how many bytes a request may carry, not how long they may take,
 so the API also sets connection deadlines: 10 seconds to finish the request
@@ -473,6 +592,154 @@ the tidy arrangement, but it is not required.
 Policies naming one directory share a single loaded profile set. It is loaded on
 the first policy to use it and released with the last, so a directory no running
 policy names is not held.
+
+#### Attributes
+
+A policy can put key/value pairs of its own on every series a target produces,
+exported as OTLP datapoint attributes beside the device identity. `attributes`
+under `scope` applies to every target, and `attributes` on a target applies to
+that target: a key the target sets takes the target's value, and every other
+key keeps the scope's. The merge is key by key, so a target cannot remove a
+key the scope sets; leave it out of the scope instead.
+
+```yaml
+policies:
+  edge_metrics:
+    config:
+      metrics_interval: 60
+    scope:
+      authentication:
+        protocol_version: "v2c"
+        community: "public"
+      attributes:
+        netbox.site.name: "dc-west"
+        netbox.tenant.name: "tenant-a"
+      targets:
+        - host: "192.168.1.1"
+        - host: "192.168.1.2"
+          attributes:
+            netbox.site.name: "dc-east"
+            rack_units: 2
+```
+
+Every series of `192.168.1.1` carries `netbox.site.name="dc-west"` and
+`netbox.tenant.name="tenant-a"`; every series of `192.168.1.2` carries
+`netbox.site.name="dc-east"`, `netbox.tenant.name="tenant-a"` and
+`rack_units=2`.
+
+Keys and values:
+
+- A key is a valid UTF-8 string of at most 128 bytes that starts with an
+  ASCII letter (A-Z or a-z), and keys are case-sensitive. No other convention
+  is enforced. OTel-style names keep clear
+  of the names the profiles export: a `netbox.` namespace with the property
+  named, such as `netbox.site.name`, which Prometheus shows as
+  `netbox_site_name`.
+- A value is a YAML scalar, exported as the OpenTelemetry type of the same
+  kind: a string as a string, `true` or `false` as a boolean, an integer as a
+  64-bit integer and a float as a double.
+- A target carries at most 32 attributes, the scope's included, and a string
+  value is at most 256 bytes. Its keys and string values together are at most
+  1024 bytes. Every exported datapoint repeats them, and one export carries
+  every policy's telemetry, which the agent's OTLP bridge receives up to
+  64 MiB at a time. The per-key limits alone would let a datapoint carry
+  about 12 KiB of attributes, enough to fill that with some 5,300
+  datapoints and drop the whole export; the total holds it to 1 KiB.
+
+The policy is refused, with an error naming the policy, the target and the
+key, when:
+
+- a key is empty, not valid UTF-8, or too long, or the target's attributes
+  are too many or too large together;
+- a key does not start with an ASCII letter. Translation to Prometheus puts
+  `key_` before a name that starts with a digit and `key` before one that
+  starts with a single underscore, so `2 cents` would land on `key_2_cents`,
+  a name another key can have;
+- a value is null, a map, a list, an empty string, a string too long or not
+  valid UTF-8, an unquoted date (quote it to send it as a string), or a float
+  that is not finite. An empty string is refused rather than sent, since a
+  Prometheus-style backend reads an empty label as no label at all; leave the
+  key out instead;
+- an integer does not fit a signed 64-bit integer. The YAML decoder reads one
+  as a float or an unsigned integer, and either would export a different
+  number from the one written;
+- a key is one the backend sets itself: `device_ip`, `device_port`,
+  `netbox_id`, `snmp_context`, `row_index`, the `reason` of `snmp.target_up`,
+  the `trap_name` and `version` of `snmp.traps_received`, and `policy_name`,
+  the policy scope key of earlier releases;
+- a key is in the `orb` namespace: lowercase `orb` followed by a character that
+  is not an ASCII letter or digit, such as `orb.site`, `orb_site` or `orb-site`. The Orb
+  platform sets its own `orb_*` labels and strips these keys from every series,
+  so one would be dropped. `orbit.site`, `orb2` and `ORB.site` are fine;
+- a key is one a profile of the policy's profile set exports, as a device tag,
+  a row tag, or the `_status` or `_value` attribute a symbol derives from its
+  reading. The profiles that count are the ones a device can be served: one a
+  sysObjectID selects, or one its sysDescr redirect names. Which of them a
+  device matches is only known once it answers, so a key any of them exports
+  would meet that profile's attribute on some device.
+  This is checked when the policy starts, and the error names the profile. The
+  bundled set exports names such as `model` and `serial_number`. A policy that
+  only receives traps polls no profile, so it is not checked;
+- two keys collide once translated to Prometheus, which replaces every
+  character outside `[A-Za-z0-9_]` with an underscore and joins two labels
+  that land on one name with `;`. A key that becomes a reserved or
+  profile-exported name, such as `netbox.id` (`netbox_id`), would corrupt a
+  label that identifies the series, and two keys of one target that become
+  one name, such as `netbox.site.name` and `netbox_site_name`, would corrupt
+  each other. `netbox.site.name` on its own is fine;
+- a key becomes, in Prometheus form, a label Prometheus sets or reserves
+  itself: `job` and `instance`, which it sets from the resource after copying
+  the datapoint's attributes, so a key of that name would be overwritten; and
+  any name starting with `otel_scope_`, the
+  labels it makes from the instrumentation scope every policy's series carry,
+  such as `otel_scope_name` and `otel_scope_orb_policy_name`, which a key of that
+  name would duplicate;
+- two entries naming one device, such as a prefix and an address inside it,
+  give it different attributes. Give the entries different `id` values to keep
+  them as two devices.
+
+Traps:
+
+- `snmp.traps_received` carries the attributes of the target its
+  `device_ip` came from. Every target that claims a trap's address shares that
+  stream of traps, so the series carries only the keys they all give the same
+  value: targets of one policy at one address, apart by port, `id` or
+  `context_name`, and a link-local target written with a zone beside one
+  written without it.
+- The series counted under a policy's overflow, with `device_ip` and
+  `trap_name` both `other`, stands for many devices and carries no attributes.
+- A policy applied again with other attributes for a device starts that
+  device's trap series afresh, under the new attributes; with the same ones,
+  the series continues its count.
+
+Changes, the agent and older versions:
+
+- The attributes are fixed for a target, so they never split or merge its
+  series. A change takes effect when the policy is applied again: the agent
+  applies an edit as a removal followed by an apply, so the series carrying
+  the old values end and the next poll carries the new ones.
+- The agent decodes a policy and encodes it again before posting it, which
+  changes some numbers, and the backend cannot tell what was written:
+  - A float with no fractional part below 1,000,000 in magnitude, such as
+    `3.0`, arrives as the integer `3`.
+  - From a YAML body, an integer from 2^63 up to 2^64 - 1 arrives as written
+    and is refused, but one of 2^64 or more, or below -2^63, arrives already
+    turned into a float, such as `1e+20`, and is exported as a double.
+  - When Fleet delivers the policy as a JSON object, every number is a float
+    to the agent, so an integer of magnitude 1,000,000 or more (1,000,000 or
+    more, or -1,000,000 or less) arrives as a float, such as `1.234567e+06`,
+    and is exported as a double, losing digits past 2^53.
+
+  Quote a number whose exact text matters, so it is sent as a string.
+- They are datapoint attributes, not resource attributes, because one
+  resource serves every target of the backend, and a Prometheus-style backend
+  turns resource attributes into a separate `target_info` series rather than
+  labels on each series, so they could not filter a dashboard.
+
+`attributes` needs orb-agent 2.18.0, which ships snmp-telemetry 1.2.0. An
+older backend logs `ignoring unrecognized policy key` with `key=attributes`,
+once for the scope and once for each target that sets it, and runs the policy
+without the attributes.
 
 ### SNMP Profiles
 
@@ -535,6 +802,22 @@ inheritance is resolved 156 of the 205 bundled profiles carry at least one:
 `_general/if-mib.yml` tags `ifOperStatus` `if_OperStatus`, so 146 profiles
 export that reading as `snmp.if_operstatus`.
 
+One tag is set aside. UCD-SNMP-MIB's load averages (`laTable`,
+`1.3.6.1.4.1.2021.10`) count the processes running or waiting to run, and on
+Linux those waiting on I/O too, which is not a share of CPU time: a load of
+1.25, which `laLoadInt` reports as 125, can come with a twelve-core host's CPUs
+all but idle, and no number of cores turns it into a percentage of CPU in use.
+`_general/ucd-mib.yml` and four vendor files tag the 1-minute `laLoadInt` `CPU`
+all the same, so the 24 bundled profiles that declare or inherit it,
+`_general/net-snmp.yml` among them, would export a host's load as `snmp.cpu`,
+the name the other profiles give a CPU percentage. A symbol under `laTable`
+tagged `CPU`, in any case, keeps its own name instead: `laLoadInt1Min` is
+exported as `snmp.laloadint1min`. Those profiles then export no `snmp.cpu`. A
+Linux host's CPU use is `snmp.hrprocessorload`, per processor, from
+HOST-RESOURCES-MIB, or follows from UCD-SNMP-MIB's tick counters,
+`snmp.sscpurawuser`, `snmp.sscpurawidle` and the others. Any other tag on a load
+average still renames it.
+
 Where two symbols of a resolved profile resolve to one metric name, only one of
 them is collected. They would otherwise share a series and export whichever
 value was written last. The symbol the profile declares in its own file beats
@@ -577,10 +860,11 @@ an address.
 
 A profile's `metric_tags` become attributes beside the ones above, on the device
 or on the row. A tag that takes one of the device identity names, `row_index`,
-or `policy_name`, is dropped rather than applied: a duplicate attribute resolves
-to whichever value came last, so honouring it would replace the value that tells
-two devices or two rows apart, or shadow the scope's `policy_name` once a
-receiver flattens scope attributes onto the datapoint. The profile still loads and every metric it
+`orb.policy.name` (the policy scope key) or `policy_name` (the policy scope key
+of earlier releases), is dropped rather than applied: a duplicate attribute
+resolves to whichever value came last, so honouring it would replace the value
+that tells two devices or two rows apart, or shadow the scope's policy name once
+a receiver flattens scope attributes onto the datapoint. The profile still loads and every metric it
 declares is still collected, since a bundled profile is vendored and cannot be
 edited. The backend logs one warning naming the tag and the profile the first
 time a device matches that profile. No bundled profile declares such a tag, so

@@ -266,3 +266,123 @@ func int64Ptr(v int64) *int64 {
 func stringPtr(v string) *string {
 	return &v
 }
+
+// On a stack the chassis' own master ref carries a position but no chassis, and
+// still needs source_match for unique_master to resolve it; members, which
+// carry both, are left alone so they do not collapse onto the master's row.
+func TestAnnotateDeviceWithSourceMatch_stack(t *testing.T) {
+	pos0, pos1 := int64(0), int64(1)
+	name := "vc-a"
+	shared := &diode.Device{Name: &name}
+	chassisRef := &diode.Device{Name: &name, VcPosition: &pos0}
+	master := &diode.Device{Name: &name}
+	member := &diode.Device{Name: &name, VcPosition: &pos1, VirtualChassis: &diode.VirtualChassis{Name: &name, Master: shared}}
+	vc := &diode.VirtualChassis{Name: &name, Master: chassisRef}
+
+	annotateDeviceWithSourceMatch([]diode.Entity{master, vc, member}, 42)
+
+	for label, d := range map[string]*diode.Device{"master": master, "chassis ref": chassisRef, "member ref": shared} {
+		if _, ok := d.Metadata["source_match"]; !ok {
+			t.Errorf("%s: missing source_match", label)
+		}
+	}
+	if _, ok := member.Metadata["source_match"]; ok {
+		t.Error("member stamped with the master's source_match")
+	}
+}
+
+// A member's ref to its chassis master is a separate Device from the VC
+// entity's own master ref, and carries run_id like every other nested Device.
+func TestAnnotateEntitiesWithRunID_memberChassisMasterRef(t *testing.T) {
+	pos := int64(1)
+	ref := &diode.Device{Name: stringPtr("vc-a")}
+	member := &diode.Device{
+		Name:           stringPtr("vc-a-1"),
+		VcPosition:     &pos,
+		VirtualChassis: &diode.VirtualChassis{Name: stringPtr("vc-a"), Master: ref},
+	}
+	annotateEntitiesWithRunID([]diode.Entity{member}, "run-1")
+	assert.Equal(t, "run-1", ref.Metadata["run_id"])
+}
+
+// On a stack only the master is bound by netbox_id, so only the master and
+// the refs to it lose the placeholder site and role. Members may be created,
+// which NetBox refuses without a site and a role, so they keep theirs, and the
+// location they share with the master keeps its site.
+func TestAnnotateDeviceWithSourceMatch_DropsPlaceholdersOnTheMasterOnly(t *testing.T) {
+	placeholder := func() (*diode.Site, *diode.DeviceRole) {
+		return &diode.Site{Name: stringPtr("undefined")}, &diode.DeviceRole{Name: stringPtr("undefined")}
+	}
+	site, role := placeholder()
+	location := &diode.Location{Name: stringPtr("Row 1"), Site: &diode.Site{Name: stringPtr("undefined")}}
+	name := "vc-a"
+	master := &diode.Device{Name: &name, Site: site, Role: role, Location: location}
+	shared := &diode.Device{Name: &name, Site: site, Role: role}
+	pos0, pos1 := int64(0), int64(1)
+	chassisRef := &diode.Device{Name: &name, Site: site, Role: role, VcPosition: &pos0}
+	member := &diode.Device{
+		Name: stringPtr("vc-a-1"), Site: site, Role: role, Location: location, VcPosition: &pos1,
+		VirtualChassis: &diode.VirtualChassis{Name: &name, Master: shared},
+	}
+	vc := &diode.VirtualChassis{Name: &name, Master: chassisRef}
+
+	annotateDeviceWithSourceMatch([]diode.Entity{master, vc, member}, 42)
+
+	for label, d := range map[string]*diode.Device{"master": master, "chassis ref": chassisRef, "member ref": shared} {
+		assert.Nil(t, d.Site, "%s: site", label)
+		assert.Nil(t, d.Role, "%s: role", label)
+	}
+	require.NotNil(t, master.Location)
+	assert.Equal(t, "Row 1", *master.Location.Name)
+	assert.Nil(t, master.Location.Site, "the master's location goes without the placeholder site")
+
+	require.NotNil(t, member.Site)
+	require.NotNil(t, member.Role)
+	assert.Equal(t, "undefined", *member.Site.Name)
+	assert.Equal(t, "undefined", *member.Role.Name)
+	require.NotNil(t, member.Location.Site)
+	assert.Equal(t, "undefined", *member.Location.Site.Name, "the member's location is not changed")
+}
+
+// A configured site and role are what the device is meant to have, so they
+// are sent with netbox_id, on the device and its location alike.
+func TestAnnotateDeviceWithSourceMatch_KeepsAConfiguredSiteAndRole(t *testing.T) {
+	dev := &diode.Device{
+		Name:     stringPtr("r1"),
+		Site:     &diode.Site{Name: stringPtr("DC1")},
+		Role:     &diode.DeviceRole{Name: stringPtr("Core Switch")},
+		Location: &diode.Location{Name: stringPtr("Row 1"), Site: &diode.Site{Name: stringPtr("DC1")}},
+	}
+	annotateDeviceWithSourceMatch([]diode.Entity{dev}, 42)
+	assert.Equal(t, "DC1", *dev.Site.Name)
+	assert.Equal(t, "Core Switch", *dev.Role.Name)
+	assert.Equal(t, "DC1", *dev.Location.Site.Name)
+}
+
+// A rack sent with a netbox_id device takes the device's site and location,
+// so it goes without the placeholder site too, as in device-discovery: the
+// plugin then refuses the device for want of a site instead of creating the
+// rack in the placeholder site. The location the member shares keeps it.
+func TestAnnotateDeviceWithSourceMatch_DropsPlaceholdersOnTheRack(t *testing.T) {
+	site := &diode.Site{Name: stringPtr("undefined")}
+	location := &diode.Location{Name: stringPtr("Row 1"), Site: &diode.Site{Name: stringPtr("undefined")}}
+	rack := &diode.Rack{Name: stringPtr("R12"), Site: site, Location: location}
+	dev := &diode.Device{Name: stringPtr("r1"), Site: site, Location: location, Rack: rack}
+	pos := int64(1)
+	member := &diode.Device{Name: stringPtr("r1-1"), Site: site, Location: location, VcPosition: &pos}
+
+	annotateDeviceWithSourceMatch([]diode.Entity{dev, member}, 42)
+
+	require.NotNil(t, dev.Rack)
+	assert.Equal(t, "R12", *dev.Rack.Name)
+	assert.Nil(t, dev.Rack.Site)
+	require.NotNil(t, dev.Rack.Location)
+	assert.Nil(t, dev.Rack.Location.Site)
+	assert.Equal(t, "undefined", *rack.Site.Name, "the rack is copied, not changed")
+	assert.Equal(t, "undefined", *member.Location.Site.Name)
+
+	configured := &diode.Rack{Name: stringPtr("R12"), Site: &diode.Site{Name: stringPtr("DC1")}}
+	dev = &diode.Device{Name: stringPtr("r2"), Rack: configured}
+	annotateDeviceWithSourceMatch([]diode.Entity{dev}, 43)
+	assert.Equal(t, "DC1", *dev.Rack.Site.Name)
+}

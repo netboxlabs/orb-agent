@@ -60,7 +60,7 @@ These drivers are bundled with device-discovery. They are **not** tried during a
 | `hp_comware` | HPE / H3C | Comware |
 | `hp_procurve` | HPE | ProCurve (legacy) |
 | `huawei_smartax` | Huawei | SmartAX (OLT) |
-| `huawei_vrp` | Huawei | VRP |
+| `huawei_vrp` | Huawei | VRP, including YunShan OS (VRP V600) |
 | `mellanox_mlnxos` | NVIDIA / Mellanox | MLNX-OS |
 | `mikrotik_routeros` | MikroTik | RouterOS |
 | `nokia_srl` | Nokia | SR Linux |
@@ -365,9 +365,9 @@ Drivers that implement the optional `get_interfaces_vlan_id()` getter report the
 
 ## Querying supported drivers at runtime
 
-device-discovery exposes its effective driver list via its capabilities endpoint:
+device-discovery exposes its effective driver list via its capabilities endpoint, on the port in the agent's `device-discovery startup` log line (`--port`), or the `port` you set on the backend:
 
 ```sh
-curl http://<agent-host>:8072/api/v1/capabilities
+curl http://<agent-host>:<port>/api/v1/capabilities
 # => {"supported_drivers": ["eos", "ios", "junos", ...]}
 ```

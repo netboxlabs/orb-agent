@@ -136,6 +136,8 @@ Shared Diode connection settings used by all discovery backends.
 
 \* Not required when `dry_run: true`.
 
+Diode authenticates the agent with `client_id` and `client_secret` only, so leave any login out of `target`. No backend can use one: the Go discovery backends drop it, and the worker and `device_discovery`, written in Python, send it as HTTP basic auth with their token request, then put it into the address they dial, which no resolver reads, so they cannot ingest (`Misformatted domain name`). The agent masks a login in `target` where it logs it, as for a [`common.otlp`](#commonotlp) URL, except when the login holds an unencoded `/`, `?` or `#`: a URL parser can then read part of the user or the password as the host or the port, which a backend may dial before it fails, and its error can show that part unmasked, as in `invalid port ":<start of the password>" after host` from the Go discovery backends or `HTTPConnectionPool(host='********', port=<the password's leading digits>)` from the Python ones. The same holds for the `common.otlp` `grpc` URL, which the backends take as their Diode target when `target` is not set.
+
 ### `common.otlp`
 
 Optional OpenTelemetry export for backend metrics.
@@ -146,20 +148,36 @@ Optional OpenTelemetry export for backend metrics.
 | `http` | string | No | HTTP endpoint for OTLP export, e.g. `http://collector:4318` (used by pktvisor) |
 | `agent_labels` | map | No | Extra key/value labels attached to all exported telemetry |
 
+A `grpc` or `http` URL can carry a login, as `grpc://user:password@collector:4317`, or `user:password@collector:4317` without a scheme. No component sends that login to the collector as a credential, and with one some cannot export at all:
+
+- Every discovery backend, the worker, `snmp_telemetry` and `gnmi_telemetry` are given the `grpc` URL as written, in `--otel-endpoint`. The discovery backends and the worker are also given it as their Diode target when no Diode target is set. `pktvisor` is given only the host and the port of the `http` URL. The agent's own log export, outside the fleet config manager, uses the `grpc` URL's host and port, and a value without a scheme as written.
+- With a scheme, the Go backends and the agent's own log export drop the login and export to the host and port without it. The worker and `device_discovery`, written in Python, put the login into the address they dial, which no resolver reads, so every export fails (`Misformatted domain name`).
+- Without a scheme, every export fails: of the agent's own log, of the worker and `device_discovery`, and of every other Go backend, which dials an address holding the login, or an empty one. `gnmi_telemetry` refuses it and does not start.
+- Percent-encode a `%`, `/`, `?`, `#` or `@` in the user or the password, as `%25`, `%2F`, `%3F`, `%23` and `%40`. Unencoded, a `/`, `?` or `#` ends the URL's authority early, and part of the login can be read as the host and the port, which are then dialled; a `%` is read as the start of an escape. In the lines the agent relays, a password holding one is masked in the two parts a parser reads it as (below), but not in a part a library writes on its own, such as the start of the password as a port.
+
+Wherever the agent or a backend logs the URL, or an error quotes it, the user and the password are masked together as `********`, as in `grpc://********@collector:4317`: in each backend's startup lines, in the lines a backend's process prints, which the agent relays, and in the errors of the agent's own log export. In those relayed lines the login is masked before an `@` as written, percent-decoded, as a gRPC client writes the address it cannot dial (an invalid escape kept, and a byte that is not UTF-8 written as Latin-1 or as `�`), and escaped, as a JSON line or a quoted error writes it. A user and a password are masked wherever they come; a user alone only where it starts a word, so another address's user that ends in it is kept. A user and a password are also masked with no `@` after them, where they start a word and end one, as before a port's `:` or a sentence's `.`, so not at the start of a longer word. That covers a password holding an unencoded `/`, `?` or `#`, which a URL parser reads as the end of the authority: the user and the start of the password, which the parser writes as a whole authority, are masked wherever they start a word, as in the worker's `Failed to parse: '********' is not a valid host or port`, and the rest of the password before its `@`. A password that starts with one, or holds only a port number before it, as `user:80/rest`, leaves the user as the host the parser reads, with that port or none: the user is then masked where a host is written too, as written and lowercased, as urllib3 writes a host, as in `host='********'` and `********:80`. The port, the start of the password, is not masked. The configuration the agent logs at start (`backends loaded`, `requested backends`) masks the URL as it masks any URL in its configuration (see [Secrets management](../secretsmgr/README.md)): a user alone written without a scheme or a port, as `token@collector`, reads there as an e-mail address and is shown, and so is the user before a password that holds a space. The backend's command line still carries the URL as written, and any user of the host can read it there, with `ps` for example.
+
 ### Backend keys
 
 Each backend key enables that backend. An empty value (no sub-keys) uses all defaults. All discovery backends, `snmp_telemetry` and `gnmi_telemetry` accept optional `host` and `port` overrides.
 
-Every backend, these and `pktvisor` and `opentelemetry_infinity` alike, is refused before it is spawned when another process already holds the `host`:`port` it would listen on, with an error naming the address. Its readiness check asks that address and would otherwise take the other process's answer as its own, which happens when two agents share a host network (`network_mode: host`) with the same backend ports, or when a backend process from an earlier run of the agent is still alive. Give each agent its own ports in the first case; end the leftover process in the second.
+A backend's API has no authentication, so it listens on loopback. A `host` that is not loopback (`localhost`, `127.0.0.0/8` or `::1`) is refused at startup unless that backend also sets `expose_api: true`, for every backend including `pktvisor` and `opentelemetry_infinity`. With it, the agent starts the backend and logs a warning that its API is exposed. `expose_api` takes `true` or `false`, and the agent removes it before configuring the backend. An empty or null `host` is the default, `localhost`. A host name other than `localhost` is refused without `expose_api` even when it resolves to loopback.
 
-| Key | Backend | Default port | Notes |
+A backend left without a `port` on a loopback `host`, such as `localhost` (the default), `127.0.0.1` or `::1`, is given a port that is free on every address of that host, picked again each time it starts, so several agents can share one host network (`network_mode: host`). The agent logs the port in the backend's startup line: `--port`, or `-p` for `pktvisor` and `--server_port` for `opentelemetry_infinity`. A backend whose `host` is not loopback, such as `0.0.0.0` with `expose_api: true`, keeps the fixed port in the table below, since whatever reaches it there has to know the port. Set `port` to fix the port in either case.
+
+Under the fleet config manager, the OTLP bridge the backends export to follows the same rule: while `otlp_bridge_bind_host` is loopback (the default), `otlp_bridge_grpc_port` and `otlp_bridge_http_port` default to free ports, kept for as long as the agent runs, and to 4317 and 4318 when the bind host exposes the bridge.
+
+Every backend, these and `pktvisor` and `opentelemetry_infinity` alike, is refused before it is spawned when another process already holds the `host`:`port` it would listen on, with an error naming the address. Its readiness check asks that address and would otherwise take the other process's answer as its own. With a fixed port, that happens when two agents share a host network with the same backend ports, or when a backend process from an earlier run of the agent still holds its port. Give each agent its own ports in the first case; end the leftover process in the second. A backend on a picked port starts beside such a leftover process instead of being refused, so the leftover keeps running until it is ended.
+
+| Key | Backend | Fixed port | Notes |
 |-----|---------|-------------|-------|
 | `device_discovery` | NAPALM-based device discovery | 8072 | Optional `host`/`port` overrides |
 | `snmp_discovery` | SNMP-based discovery | 8070 | Optional `host`/`port` overrides |
 | `network_discovery` | Network/port scan discovery | 8073 | Optional `host`/`port` overrides |
+| `gnmi_discovery` | gNMI-based discovery | 8075 | Optional `host`/`port` overrides. See [gNMI Discovery docs](../backends/gnmi_discovery.md) |
 | `worker` | Custom worker backend | 8071 | Optional `host`/`port` overrides |
-| `pktvisor` | pktvisor packet analytics | — | See [pktvisor docs](../backends/pktvisor/README.md) |
-| `opentelemetry_infinity` | OpenTelemetry Infinity | — | See [OTel Infinity docs](../backends/opentelemetry_infinity.md) |
+| `pktvisor` | pktvisor packet analytics | 10853 | See [pktvisor docs](../backends/pktvisor/README.md) |
+| `opentelemetry_infinity` | OpenTelemetry Infinity | 10222 | See [OTel Infinity docs](../backends/opentelemetry_infinity.md) |
 | `snmp_telemetry` | SNMP metrics and traps | 8078 | Optional `host`/`port` overrides; requires `common.otlp.grpc`. See [SNMP Telemetry docs](../backends/snmp_telemetry.md) |
 | `gnmi_telemetry` | gNMI streaming telemetry metrics | 8079 | Optional `host`/`port` overrides; requires `common.otlp.grpc`. See [gNMI Telemetry docs](../backends/gnmi_telemetry.md) |
 

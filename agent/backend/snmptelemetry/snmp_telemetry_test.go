@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -346,4 +348,130 @@ func TestSnmpTelemetryBackendStartHonoursACancelledContext(t *testing.T) {
 
 	require.ErrorIs(t, err, context.Canceled)
 	assert.False(t, spawned, "no process is spawned for a start that was cancelled before it began")
+}
+
+// A backend left without a port is given one at each start: its process is
+// told the port, the probe guards it and the API calls reach it there, on
+// the IPv6 loopback, whose URLs bracket the host, as on the IPv4 one.
+func TestSnmpTelemetryBackendStartPicksAPortWhenUnset(t *testing.T) {
+	for _, loopback := range []string{"127.0.0.1", "::1"} {
+		t.Run(loopback, func(t *testing.T) {
+			host, port := mocks.APIStandIn(t, loopback)
+			mockCmd := &mocks.MockCmd{}
+			mocks.SetupSuccessfulProcess(mockCmd, 12399)
+			var args []string
+			overrideNewCmdOptions(t, mockCmd, func(_ backend.CmdOptions, _ string, a []string) { args = a })
+			picked := mocks.PickListenPort(t, port)
+			probed := mocks.CaptureListenAddr(t)
+
+			require.True(t, snmptelemetry.Register())
+			be := backend.GetBackend("snmp_telemetry")
+			repo, err := policies.NewMemRepo()
+			require.NoError(t, err)
+			commons := config.BackendCommons{}
+			commons.Otlp.Grpc = "collector:4317"
+			require.NoError(t, be.Configure(slog.New(slog.DiscardHandler), repo, map[string]any{"host": host}, commons, nil))
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			require.NoError(t, be.Start(ctx, cancel))
+
+			assert.Equal(t, []string{host}, *picked, "the port is picked on the host the backend listens on")
+			assert.Equal(t, port, mocks.FlagValue(args, "--port"), "the process is told the picked port")
+			assert.Equal(t, net.JoinHostPort(host, port), *probed, "the probe guards the picked port")
+			version, err := be.Version()
+			require.NoError(t, err)
+			assert.Equal(t, "1.0.0", version, "the API calls reach the process on the picked port")
+		})
+	}
+}
+
+// A collector URL can carry a login, as user:password@host, with a scheme or
+// without one. The process is given it as written, as its OTLP endpoint, and
+// every line the backend logs writes it with the login masked.
+func TestSnmpTelemetryMasksTheCollectorLoginInItsLog(t *testing.T) {
+	for _, collector := range mocks.LoginCollectors {
+		t.Run(collector, func(t *testing.T) {
+			host, port := mocks.APIStandIn(t, "127.0.0.1")
+			mockCmd := &mocks.MockCmd{}
+			mocks.SetupSuccessfulProcess(mockCmd, 12399)
+			var args []string
+			overrideNewCmdOptions(t, mockCmd, func(_ backend.CmdOptions, _ string, a []string) { args = a })
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+			require.True(t, snmptelemetry.Register())
+			be := backend.GetBackend("snmp_telemetry")
+			repo, err := policies.NewMemRepo()
+			require.NoError(t, err)
+			commons := config.BackendCommons{}
+			commons.Otlp.Grpc = collector
+			require.NoError(t, be.Configure(logger, repo, map[string]any{"host": host, "port": port}, commons, nil))
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			require.NoError(t, be.Start(ctx, cancel))
+
+			assert.Equal(t, collector, mocks.FlagValue(args, "--otel-endpoint"), "the process exports to the collector as written")
+			mocks.AssertCollectorLoginMasked(t, logs.String(), "snmp-telemetry using OTLP endpoint", "snmp-telemetry startup")
+		})
+	}
+}
+
+// The backend reads the error of each policy's last collection from the
+// binary's status: a policy whose target times out reports it
+// (running_with_errors), and one collecting without errors reports "",
+// which clears it.
+func TestSnmpTelemetryBackendReportsEachPolicysCollectionError(t *testing.T) {
+	const lastError = "metrics collection failed: 10.0.0.1:161: request timeout"
+	var mu sync.Mutex
+	reported := []map[string]any{
+		{"name": "core", "status": "running_with_errors", "last_error": lastError, "last_error_at": "2026-11-23T15:00:00Z"},
+		{"name": "edge", "status": "running"},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/status" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		body := map[string]any{"version": "1.0.0", "start_time": "2026-11-23T12:00:00Z", "up_time_seconds": 42, "policies": reported}
+		if err := json.NewEncoder(w).Encode(body); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	serverURL, err := url.Parse(server.URL)
+	require.NoError(t, err)
+
+	mockCmd := &mocks.MockCmd{}
+	mocks.SetupSuccessfulProcess(mockCmd, 0)
+	overrideNewCmdOptions(t, mockCmd, nil)
+	assert.True(t, snmptelemetry.Register())
+	be := backend.GetBackend("snmp_telemetry")
+	var commons config.BackendCommons
+	commons.Otlp.Grpc = "collector:4317"
+	require.NoError(t, be.Configure(slog.Default(), nil, map[string]any{
+		"host": serverURL.Hostname(), "port": serverURL.Port(),
+	}, commons, nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	require.NoError(t, be.Start(ctx, cancel))
+
+	provider, ok := be.(backend.PolicyErrorProvider)
+	require.True(t, ok, "the backend reports its policies' collection errors")
+	errs, err := provider.GetPolicyErrors()
+	require.NoError(t, err)
+	at, err := time.Parse(time.RFC3339, "2026-11-23T15:00:00Z")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]backend.PolicyError{"core": {Message: lastError, At: at}, "edge": {}}, errs)
+
+	mu.Lock()
+	reported = []map[string]any{{"name": "core", "status": "running"}}
+	mu.Unlock()
+	errs, err = provider.GetPolicyErrors()
+	require.NoError(t, err)
+	assert.Equal(t, map[string]backend.PolicyError{"core": {}}, errs, "the target answers again")
 }

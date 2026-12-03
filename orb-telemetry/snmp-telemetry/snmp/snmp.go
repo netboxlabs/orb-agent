@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,22 +34,67 @@ type SlogAdapter struct {
 	community string
 }
 
-// redact removes the community from a line gosnmp is about to log.
+// redact removes the community from a line gosnmp is about to log: as text,
+// and from the packet dumps in it (see redactHex), where gosnmp's parse errors
+// quote a malformed reply's bytes.
 func (s *SlogAdapter) redact(line string) string {
 	if s.community == "" {
 		return line
 	}
-	return strings.ReplaceAll(line, s.community, redactedCommunity)
+	return redactHex(strings.ReplaceAll(line, s.community, redactedCommunity), s.community)
+}
+
+// hexBytes renders each byte slice among a line's arguments as hex, so redact
+// finds it as a dump. gosnmp logs every reply it reads as a byte slice
+// ("GET RESPONSE OK: %+v"), which would print as decimal numbers, carrying a
+// v1 or v2c reply's community in a form neither match sees.
+func (s *SlogAdapter) hexBytes(v []any) []any {
+	if s.community == "" {
+		return v
+	}
+	out := slices.Clone(v)
+	for i, arg := range out {
+		if b, ok := arg.([]byte); ok {
+			out[i] = hex.EncodeToString(b)
+		}
+	}
+	return out
 }
 
 // Print implements gosnmp.LoggerInterface by logging at Debug level
 func (s *SlogAdapter) Print(v ...any) {
-	s.logger.Debug(s.redact(fmt.Sprint(v...)))
+	s.logger.Debug(s.redact(fmt.Sprint(s.hexBytes(v)...)))
 }
 
 // Printf implements gosnmp.LoggerInterface by logging at Debug level
 func (s *SlogAdapter) Printf(format string, v ...any) {
-	s.logger.Debug(s.redact(fmt.Sprintf(format, v...)))
+	s.logger.Debug(s.redact(fmt.Sprintf(format, s.hexBytes(v)...)))
+}
+
+// hexDump matches a run of lowercase hex long enough to be packet bytes. The
+// shortest dump that ends inside the community, its tag, its length and one
+// byte of it, is six characters. A shorter run is a word or a number of the
+// message, such as an address's octet or a port, where a two-character
+// prefix of the community's hex would otherwise match.
+var hexDump = regexp.MustCompile(`[0-9a-f]{6,}`)
+
+// redactHex removes every prefix of the community's lowercase hex from each
+// packet dump in s, for the reasons redactError gives.
+func redactHex(s, community string) string {
+	// An empty community, which is what v3 carries, yields no prefixes, so
+	// nothing is replaced rather than an empty needle between every character.
+	if community == "" {
+		return s
+	}
+	return hexDump.ReplaceAllStringFunc(s, func(dump string) string {
+		// Longest prefix first. Shortest first would replace the leading byte
+		// everywhere, leaving the rest of the community with nothing left to
+		// match it.
+		for n := len(community); n > 0; n-- {
+			dump = strings.ReplaceAll(dump, hex.EncodeToString([]byte(community[:n])), redactedCommunity)
+		}
+		return dump
+	})
 }
 
 // maxRepetitions is the batch size of a GETBULK request.
@@ -66,6 +114,41 @@ type Client struct {
 	// walks of a collection read sysObjectID and sysDescr, which is how the
 	// profile that decides this is chosen.
 	bulkWalk bool
+	// stopCancelWatch ends the watch Connect starts on the collection's
+	// context; nil before Connect.
+	stopCancelWatch func() bool
+	// replies keeps the last reply of a walk, from which a failed walk reads
+	// why the device refused an SNMPv3 credential (see replyRecorder). Nil
+	// for v1 and v2c, over TCP, and before Connect.
+	replies *replyRecorder
+}
+
+// Connect implements the Walker interface by dialing the device.
+//
+// gosnmp consults the context only between request attempts, so a cancelled
+// collection still waits out the attempt in flight, up to snmp_timeout, and so
+// does a policy stop or edit waiting for that collection. Closing the
+// connection on cancellation ends the attempt at once. A deadline is left to
+// gosnmp, which already clamps each attempt to it and reports the timeout.
+func (c *Client) Connect() error {
+	if err := c.GoSNMP.Connect(); err != nil {
+		return err
+	}
+	// Only a datagram socket: a read of a TCP stream is not one reply. The
+	// recorder stands in for the connection from here on, for the watch
+	// below and for Close too.
+	if udp, ok := c.Conn.(*net.UDPConn); ok && c.Version == gosnmp.Version3 {
+		c.replies = &replyRecorder{Conn: udp, priv: c.MsgFlags&gosnmp.AuthPriv == gosnmp.AuthPriv}
+		c.Conn = c.replies
+	}
+	if ctx, conn := c.Context, c.Conn; ctx != nil && conn != nil {
+		c.stopCancelWatch = context.AfterFunc(ctx, func() {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				_ = conn.Close()
+			}
+		})
+	}
+	return nil
 }
 
 // SetBulkWalk implements the Walker interface by arming or disarming GETBULK.
@@ -90,9 +173,9 @@ func (c *Client) SetBulkWalk(enabled bool) {
 //
 // Lowercase hex is the only encoding to remove. gosnmp formats packet bytes
 // with %x and with nothing else, so the value never reaches an error as text.
-// Leaving the words of the message unmatched is also what keeps a short
+// Only packet dumps are matched (see hexDump), which is what keeps a short
 // community from mangling the diagnostic: a one-character community is two hex
-// characters, which no word can hold.
+// characters, which the octets of an address or a port can hold.
 //
 // Every prefix is removed, not only the whole value, because a dump ending
 // inside the community carries a prefix and a prefix of a credential is still
@@ -108,27 +191,26 @@ func (c *Client) redactError(err error) error {
 		return err
 	}
 	message := err.Error()
-	redacted := message
-	// Longest prefix first. Shortest first would replace the leading byte
-	// everywhere, leaving the rest of the community with nothing left to match
-	// it. An empty community, which is what v3 carries, yields no prefixes at
-	// all, so the loop is skipped rather than an empty needle being replaced
-	// between every character.
-	for n := len(c.Community); n > 0; n-- {
-		redacted = strings.ReplaceAll(redacted, hex.EncodeToString([]byte(c.Community[:n])), redactedCommunity)
-	}
+	redacted := redactHex(message, c.Community)
 	if redacted == message {
 		return err
 	}
 	return errors.New(redacted)
 }
 
-// Close implements the Walker interface by closing the SNMP connection
+// Close implements the Walker interface by closing the SNMP connection.
+// Once the cancellation watch has fired it may already have closed the
+// connection, which is not an error to report.
 func (c *Client) Close() error {
-	if c.Conn != nil {
-		return c.Conn.Close()
+	fired := c.stopCancelWatch != nil && !c.stopCancelWatch()
+	if c.Conn == nil {
+		return nil
 	}
-	return nil
+	err := c.Conn.Close()
+	if fired && errors.Is(err, net.ErrClosed) {
+		return nil
+	}
+	return err
 }
 
 // Walk implements the Walker interface by walking the SNMP tree.
@@ -141,9 +223,11 @@ func (c *Client) Walk(objectID string) (map[string]PDU, error) {
 	if c.bulkWalk {
 		walkAll = c.BulkWalkAll
 	}
+	c.replies.forget()
 	pdu, err := walkAll(objectID)
 	if err != nil {
-		return nil, c.redactError(err)
+		cancelled := c.Context != nil && errors.Is(c.Context.Err(), context.Canceled)
+		return nil, c.redactError(c.replies.refusal(err, cancelled))
 	}
 	output := make(map[string]PDU)
 	for _, pdu := range pdu {

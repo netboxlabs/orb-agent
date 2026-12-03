@@ -42,7 +42,7 @@ orb:
 | `client_cert` / `client_key` | string | No (must be set together) | Paths to a client cert/key pair for mTLS to CCP. Required when the CyberArk admin authenticates this AppID by client certificate. |
 | `skip_tls_verify` | bool | No | Disables peer-cert verification. Logged at WARN at startup. Lab / development only. |
 | `timeout` | int | No | HTTP timeout in seconds (default `60`). |
-| `schedule` | string | No | Cron expression for periodic polling of cached secrets. When omitted, secrets are fetched once on first reference and never re-checked. |
+| `schedule` | string | No | Cron expression for periodic polling of cached secrets. When omitted, a secret is read when a policy that references it is applied, and not checked again while it resolves. |
 
 The following fields accept an environment-variable placeholder of the form `${VAR_NAME}`: `url`, `app_id`, `reason`, `ca_bundle`, `client_cert`, `client_key`. Placeholders are resolved at agent startup; an unset variable causes the agent to fail startup with a clear error.
 
@@ -64,6 +64,8 @@ orb:
 
 Any URL whose path ends in `/api/Accounts`, compared case-insensitively, is used as the endpoint, minus any trailing slash. Any other URL, including one with a path prefix for a reverse proxy, gets `/AIMWebService/api/Accounts` appended. The agent logs the endpoint it resolved at startup.
 
+A `url` can carry a user and a password, as `https://user:password@host`, which the agent sends as basic auth. In the lines the CyberArk secrets manager logs and the errors it returns, the user and the password are masked together as `********`, for example `https://********@ccp.corp.example.com/AIMWebService/api/Accounts`. A `url` written without `https://` or `http://` is refused at startup, and the error masks everything before its last `@`.
+
 A lookup that fails with `HTTP 404 … without a CCP error body` most likely means the URL does not point at the CCP web service, for example a base URL on a server where CCP is installed under another name. A missing account is reported as `account not found`, with CCP's own error code.
 
 ## Authentication
@@ -78,7 +80,7 @@ The agent does not eagerly authenticate at startup — the first secret fetch is
 
 ## Usage
 
-The Orb Agent supports four reference shapes. Use whichever is most concise for your environment.
+The Orb Agent supports four reference shapes. Use whichever is most concise for your environment. In any of these forms, `${secret://…}` may be used instead of `${cyberark://…}` — see [Provider-agnostic secret references](./secret_references.md).
 
 > **Reserved characters.** The `/` character is reserved by the placeholder grammar and may not appear inside any AppID, Safe, Object, or Field name referenced from a placeholder. CyberArk itself permits a wider character set for these names; if your existing accounts use `/` in their identifiers, you must either rename them or open a follow-up issue requesting percent-escape (`%2F`) support.
 
@@ -149,6 +151,6 @@ The Orb Agent will resolve the CyberArk references and use the actual values whe
 
 ## Secret Polling
 
-If you configure the `schedule` parameter, the Orb Agent will periodically re-fetch every cached secret. When a value changes, the related policies are automatically updated. The change is logged at INFO as `Detected changed secret scheme=cyberark ref=<body>` so operators can confirm a rotation has propagated. If a secret becomes unreachable (account deleted, AppID revoked, network failure), the provider evicts the cache entry and the policy manager marks the affected policies as failed; the policy can recover only after a successful re-fetch.
+If you configure the `schedule` parameter, the Orb Agent will periodically re-fetch every cached secret. When a value changes, the related policies are automatically updated. The change is logged at INFO as `Detected changed secret scheme=cyberark ref=<body>` so operators can confirm a rotation has propagated. If a secret becomes unreachable (account deleted, AppID revoked, network failure), the agent stops the policies that use it, reports them failed, and re-applies them once a re-fetch succeeds; see [Rotation](README.md#rotation).
 
 This is useful for credential rotation scenarios, where you want to update credentials in CyberArk without restarting the Orb Agent or manually updating policies.

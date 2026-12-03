@@ -200,6 +200,30 @@ func TestEndpointOptions_MalformedURLRejected(t *testing.T) {
 	assert.Error(t, err, "setup refuses the endpoint rather than exporting to the default")
 }
 
+// A collector URL can carry a login, as user:password@host. One the exporter
+// can dial is still accepted, and a refusal writes it with its login masked:
+// url.Parse's and net.SplitHostPort's own errors quote the address whole, and
+// the parts they read in it can be parts of the password.
+func TestEndpointOptions_MasksTheLoginInARefusal(t *testing.T) {
+	_, err := endpointOptions("grpc://canary-user:canary-pass@127.0.0.1:4317")
+	require.NoError(t, err, "a URL carrying a login is still exported to")
+	for endpoint, want := range map[string]string{
+		"grpc://canary-user:canary-pass@[bad:4317":      `otel endpoint "grpc://********@[bad:4317" is not a valid URL: parse "grpc://********@[bad:4317": missing ']' in host`,
+		"grpc://canary-user:canary/pass@collector:4317": `otel endpoint "grpc://********@collector:4317" is not a valid URL: parse "grpc://********@collector:4317": invalid user info`,
+		"grpc://canary-user:canary-pass@":               `otel endpoint "grpc://********@" names no host`,
+		"canary-user:canary-pass@127.0.0.1:4317":        `otel endpoint "********@127.0.0.1:4317" is neither host:port nor a URL with a scheme`,
+		"canary-user:canary-pass@collector":             `otel endpoint "********@collector" is neither host:port nor a URL with a scheme`,
+		"Canary-T0ken@collector:4317":                   `otel endpoint "********@collector:4317" is neither host:port nor a URL with a scheme`,
+		"canary-user:canary://pass@h:4317":              `otel endpoint "********@h:4317" names no host`,
+		"canary-user:canary//pass@collector:4317":       `otel endpoint "********@collector:4317" is neither host:port nor a URL with a scheme`,
+	} {
+		_, err := endpointOptions(endpoint)
+		require.Error(t, err, endpoint)
+		assert.Equal(t, want, err.Error(), endpoint)
+		assert.NotContains(t, strings.ToLower(err.Error()), "canary", endpoint)
+	}
+}
+
 // A URL without a port takes the OTLP gRPC default, whatever the scheme: the
 // resolver would otherwise supply 443 to a plaintext URL.
 func TestEndpointURLDefaultsThePort(t *testing.T) {
@@ -397,6 +421,7 @@ func TestHealthNamesAreTheInstrumentsThisPackageRegisters(t *testing.T) {
 	GetUpdatesDropped().Add(ctx, 1)
 	GetModeFallbacks().Add(ctx, 1)
 	GetProfileFallbacks().Add(ctx, 1)
+	GetExportsFailed().Add(ctx, 1)
 
 	reserved := HealthNames()
 	assert.Contains(t, reserved, TargetUp, "the collector's own gauge is reserved with them")
@@ -498,6 +523,32 @@ func collectProbe(t *testing.T, reader sdkmetric.Reader) (points int, overflow b
 		}
 	}
 	return points, overflow
+}
+
+// A policy's scope names the policy under orb.policy.name and does not carry
+// the key earlier releases used.
+func TestPolicyMeter_ScopeCarriesOrbPolicyName(t *testing.T) {
+	ResetMeter()
+	t.Cleanup(ResetMeter)
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+	SetMeterProviderForTest(provider)
+
+	ctx := context.Background()
+	c, err := PolicyMeter("core").Int64Counter("gnmi.test_total")
+	require.NoError(t, err)
+	c.Add(ctx, 1)
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(ctx, &rm))
+	require.Len(t, rm.ScopeMetrics, 1)
+	attrs := rm.ScopeMetrics[0].Scope.Attributes
+	v, ok := attrs.Value("orb.policy.name")
+	require.True(t, ok)
+	assert.Equal(t, "core", v.AsString())
+	_, legacy := attrs.Value("policy_name")
+	assert.False(t, legacy, "the earlier scope key is not set")
 }
 
 // A policy's meter is the process scope with the policy named as an

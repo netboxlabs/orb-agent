@@ -2,10 +2,14 @@ package snmp
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
+	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/gosnmp/gosnmp"
@@ -14,19 +18,85 @@ import (
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/mapping"
 )
 
-// SlogAdapter adapts slog.Logger to implement gosnmp.LoggerInterface
+// redactedCommunity stands in for the community in every line gosnmp logs.
+const redactedCommunity = "[REDACTED]"
+
+// SlogAdapter adapts slog.Logger to implement gosnmp.LoggerInterface.
+//
+// gosnmp logs whole packets at debug level, and the community is the
+// credential of a v1 or v2c session: its packet format prints the community
+// verbatim, it prints again the one it parses out of every reply, and it dumps
+// every reply's bytes. The adapter removes the value from every line it
+// forwards, matching on the community itself rather than on the library's
+// format strings, so a gosnmp release that renames or moves a field cannot
+// reopen the disclosure. The agent relays this process's log into its own.
 type SlogAdapter struct {
 	logger *slog.Logger
+	// community is the value to redact. Empty for v3, which carries none.
+	community string
+}
+
+// redact removes the community from a line gosnmp is about to log: as text,
+// and from the packet dumps in it (see redactHex), where gosnmp's parse errors
+// quote a malformed reply's bytes.
+func (s *SlogAdapter) redact(line string) string {
+	if s.community == "" {
+		return line
+	}
+	return redactHex(strings.ReplaceAll(line, s.community, redactedCommunity), s.community)
+}
+
+// hexBytes renders each byte slice among a line's arguments as hex, so redact
+// finds it as a dump. gosnmp logs every reply it reads as a byte slice
+// ("GET RESPONSE OK: %+v"), which would print as decimal numbers, carrying a
+// v1 or v2c reply's community in a form neither match sees.
+func (s *SlogAdapter) hexBytes(v []any) []any {
+	if s.community == "" {
+		return v
+	}
+	out := slices.Clone(v)
+	for i, arg := range out {
+		if b, ok := arg.([]byte); ok {
+			out[i] = hex.EncodeToString(b)
+		}
+	}
+	return out
 }
 
 // Print implements gosnmp.LoggerInterface by logging at Debug level
 func (s *SlogAdapter) Print(v ...any) {
-	s.logger.Debug(fmt.Sprint(v...))
+	s.logger.Debug(s.redact(fmt.Sprint(s.hexBytes(v)...)))
 }
 
 // Printf implements gosnmp.LoggerInterface by logging at Debug level
 func (s *SlogAdapter) Printf(format string, v ...any) {
-	s.logger.Debug(fmt.Sprintf(format, v...))
+	s.logger.Debug(s.redact(fmt.Sprintf(format, s.hexBytes(v)...)))
+}
+
+// hexDump matches a run of lowercase hex long enough to be packet bytes. The
+// shortest dump that ends inside the community, its tag, its length and one
+// byte of it, is six characters. A shorter run is a word or a number of the
+// message, such as an address's octet or a port, where a two-character
+// prefix of the community's hex would otherwise match.
+var hexDump = regexp.MustCompile(`[0-9a-f]{6,}`)
+
+// redactHex removes every prefix of the community's lowercase hex from each
+// packet dump in s, for the reasons redactError gives.
+func redactHex(s, community string) string {
+	// An empty community, which is what v3 carries, yields no prefixes, so
+	// nothing is replaced rather than an empty needle between every character.
+	if community == "" {
+		return s
+	}
+	return hexDump.ReplaceAllStringFunc(s, func(dump string) string {
+		// Longest prefix first. Shortest first would replace the leading byte
+		// everywhere, leaving the rest of the community with nothing left to
+		// match it.
+		for n := len(community); n > 0; n-- {
+			dump = strings.ReplaceAll(dump, hex.EncodeToString([]byte(community[:n])), redactedCommunity)
+		}
+		return dump
+	})
 }
 
 // Host is a struct that represents an SNMP host
@@ -40,7 +110,8 @@ type Host struct {
 	ClientFactory  ClientFactory
 }
 
-// NewHost creates a new Host
+// NewHost creates a new Host. logger names the target: Walk's lines and its
+// clients' add no host of their own.
 func NewHost(host string, port uint16, retries int, timeout time.Duration, authentication *config.Authentication, logger *slog.Logger, ClientFactory ClientFactory) *Host {
 	return &Host{
 		address:        host,
@@ -55,7 +126,7 @@ func NewHost(host string, port uint16, retries int, timeout time.Duration, authe
 
 // Walk walks the SNMP host
 func (s *Host) Walk(ctx context.Context, objectIDs map[string]int) (mapping.ObjectIDValueMap, error) {
-	s.logger.Info("scanning", "host", s.address)
+	s.logger.Info("scanning")
 
 	snmpClient, err := s.ClientFactory(s.address, s.port, s.retries, s.timeout, s.authentication, s.logger)
 	if err != nil {
@@ -63,13 +134,13 @@ func (s *Host) Walk(ctx context.Context, objectIDs map[string]int) (mapping.Obje
 	}
 	defer func() {
 		if err := snmpClient.Close(); err != nil {
-			s.logger.Warn("error closing SNMP connection", "host", s.address, "error", err)
+			s.logger.Warn("error closing SNMP connection", "error", err)
 		}
 	}()
 
 	err = snmpClient.Connect()
 	if err != nil {
-		s.logger.Warn("could not connect to host", "host", s.address, "error", err)
+		s.logger.Warn("could not connect to host", "error", err)
 		return nil, err
 	}
 
@@ -145,7 +216,7 @@ func MapPDU(pdu PDU) (mapping.Value, error) {
 			value = fmt.Sprintf("%d", val)
 		}
 	default:
-		slog.Warn("unhandled SNMP type", "name", pdu.Name, "type", pdu.Type)
+		// Not logged here: the caller logs it, naming the target.
 		return mapping.Value{}, fmt.Errorf("unhandled SNMP type: %s", pdu.Type)
 	}
 	return mapping.Value{
@@ -205,7 +276,38 @@ func (c *Client) Walk(ctx context.Context, objectIDs string, identifierSize int)
 		case <-stop:
 		}
 	}()
-	return collectWalk(ctx, func(fn gosnmp.WalkFunc) error { return c.GoSNMP.Walk(objectIDs, fn) }, identifierSize)
+	rows, err := collectWalk(ctx, func(fn gosnmp.WalkFunc) error { return c.GoSNMP.Walk(objectIDs, fn) }, identifierSize)
+	return rows, c.redactError(err)
+}
+
+// redactError removes the community from an error before it leaves the client.
+//
+// gosnmp reports a malformed reply by quoting the bytes it could not parse,
+// and the community is an octet string near the front of every v1 and v2c
+// message, so such an error carries the credential, whole or, from a reply cut
+// short inside it, a prefix. The runner logs walk errors at warn and error
+// level, so the log adapter's redaction, at debug, does not reach them.
+// gosnmp formats packet bytes with %x and nothing else, so lowercase hex is
+// the one encoding to remove, and every prefix of it goes, since a prefix of a
+// credential is still one. Only packet dumps are matched (see hexDump), so the
+// address and port the error names are left alone.
+//
+// This package's walk errors and a context's carry no packet bytes, and
+// callers tell them apart with errors.Is, so they are returned as they are.
+// Any other redacted error is a new one rather than a wrapper: an Unwrap
+// would hand the original, community and all, to anything that reached for
+// it.
+func (c *Client) redactError(err error) error {
+	if err == nil || errors.Is(err, ErrWalkRepeated) || errors.Is(err, ErrWalkTruncated) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	message := err.Error()
+	redacted := redactHex(message, c.Community)
+	if redacted == message {
+		return err
+	}
+	return errors.New(redacted)
 }
 
 // ErrWalkRepeated is returned with the rows collected when a walk delivered
@@ -299,7 +401,7 @@ func NewClient(host string, port uint16, retries int, timeout time.Duration, aut
 	// Check if debug logging is enabled
 	var gosnmpLogger gosnmp.Logger
 	if logger.Enabled(context.Background(), slog.LevelDebug) {
-		gosnmpLogger = gosnmp.NewLogger(&SlogAdapter{logger})
+		gosnmpLogger = gosnmp.NewLogger(&SlogAdapter{logger: logger, community: authentication.Community})
 	}
 
 	switch authentication.ProtocolVersion {

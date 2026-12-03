@@ -71,6 +71,11 @@ type EntityRegistry struct {
 	// had it been set.
 	namedVlanInterfaces   map[*diode.Interface]struct{}
 	unnamedVlanInterfaces int
+
+	// disputedUnits holds the interfaces whose dot-separated name ifName
+	// disputed, so the name did not type them virtual; see
+	// dottedNameDisputed.
+	disputedUnits map[*diode.Interface]struct{}
 }
 
 // NewEntityRegistry creates a new EntityRegistry
@@ -107,6 +112,15 @@ func (r *EntityRegistry) MarkInterfaceVerified(iface *diode.Interface) {
 		r.verifiedInterfaces = make(map[*diode.Interface]struct{})
 	}
 	r.verifiedInterfaces[iface] = struct{}{}
+}
+
+// markDisputedUnit records an interface whose dot-separated name ifName
+// disputed.
+func (r *EntityRegistry) markDisputedUnit(iface *diode.Interface) {
+	if r.disputedUnits == nil {
+		r.disputedUnits = make(map[*diode.Interface]struct{})
+	}
+	r.disputedUnits[iface] = struct{}{}
 }
 
 // IsInterfaceVerified reports whether the given Interface was marked
@@ -196,11 +210,12 @@ func (r *EntityRegistry) GetInterfaceByName(interfaceName string) *diode.Interfa
 	if r.IsInterfaceExcluded(interfaceName) {
 		return nil
 	}
-	if r.entities[InterfaceEntityType] == nil {
-		return nil
-	}
+	return r.interfaceNamed(interfaceName)
+}
 
-	// Search through all interface entities to find one with matching name
+// interfaceNamed returns an interface entity with the given name, excluded
+// or not.
+func (r *EntityRegistry) interfaceNamed(interfaceName string) *diode.Interface {
 	for _, entity := range r.entities[InterfaceEntityType] {
 		if iface, ok := entity.(*diode.Interface); ok {
 			if iface.Name != nil && *iface.Name == interfaceName {
@@ -221,6 +236,17 @@ func (r *EntityRegistry) ResolveSubinterfaceParents() {
 	r.logger.Debug("resolving parent interfaces for subinterfaces")
 	resolvedCount := 0
 	notFoundCount := 0
+
+	// A unit name ifName disputed still names a unit when the
+	// interface it points to is on the device, excluded or not: typing it
+	// virtual again keeps a parent an earlier discovery stored valid in
+	// NetBox. Settled before any parent is assigned, since a parent
+	// reference copies the parent's type.
+	for iface := range r.disputedUnits {
+		if iface.Name != nil && r.interfaceNamed(ExtractParentInterfaceName(*iface.Name)) != nil {
+			iface.Type = StringPtr("virtual")
+		}
+	}
 
 	// Iterate through all interfaces to find subinterfaces
 	for _, entity := range r.entities[InterfaceEntityType] {
@@ -323,7 +349,7 @@ func createEntity(entityType EntityType) (diode.Entity, error) {
 		return &diode.Device{}, nil
 	case "vlan":
 		return &diode.VLAN{}, nil
-	case "interface_vlan", "vtp_vlan":
+	case "interface_vlan":
 		return nil, fmt.Errorf("entity type %q is post-pass only and has no row entity", entityType)
 	case "chassis_inventory", "chassis_asset", "lag_membership":
 		return nil, fmt.Errorf("entity type %q is post-pass only and has no row entity", entityType)
@@ -379,12 +405,6 @@ const (
 	// is a no-op; data flows via the raw oids map. The column is only
 	// walked when options.discover_asset_tags is true.
 	ChassisAssetEntityType EntityType = "chassis_asset"
-	// VtpVlanEntityType is a pseudo-entity that flags the CISCO-VTP-MIB
-	// VLAN catalog. It is consumed by the same VlanMapper post-pass as
-	// VLANEntityType, but carries its own type so the walk can be gated:
-	// the table exists to corroborate SVI-derived prefix VLANs, so it is
-	// only walked when options.emit_prefix_vlan is not "off".
-	VtpVlanEntityType EntityType = "vtp_vlan"
 	// LagMembershipEntityType is a pseudo-entity that flags the
 	// IEEE8023-LAG-MIB dot3adAggPortTable aggregator columns for
 	// consumption by AttachLagMembership as a runner-level pass. Map() on
@@ -535,7 +555,8 @@ func NewConfig(mappings []config.MappingEntry, logger *slog.Logger, manufacturer
 	vlanMapper := NewVlanMapper(logger, options)
 	entityMappers := map[string]orbToEntityMapper{
 		"ipAddress": &IPAddressMapper{
-			logger: logger,
+			logger:            logger,
+			emitIPv6LinkLocal: options.IPv6LinkLocalAddressEmissionEnabled(),
 		},
 		"interface": interfaceMapper,
 		"device": &DeviceMapper{
@@ -545,7 +566,6 @@ func NewConfig(mappings []config.MappingEntry, logger *slog.Logger, manufacturer
 		},
 		"vlan":                             vlanMapper,
 		"interface_vlan":                   vlanMapper,
-		string(VtpVlanEntityType):          vlanMapper,
 		string(ChassisInventoryEntityType): &ChassisInventoryMapper{logger: logger},
 		string(ChassisModuleEntityType):    &ChassisModuleMapper{logger: logger},
 		string(VrfEntityType):              &VrfMapper{logger: logger},
@@ -599,7 +619,6 @@ func NewConfig(mappings []config.MappingEntry, logger *slog.Logger, manufacturer
 		// a parent OID from accidentally matching a sibling whose OID
 		// starts with the same numeric prefix.
 		if Entry.Entity == string(VLANEntityType) ||
-			Entry.Entity == string(VtpVlanEntityType) ||
 			Entry.Entity == string(InterfaceVLANEntityType) ||
 			Entry.Entity == string(ChassisInventoryEntityType) ||
 			Entry.Entity == string(ChassisModuleEntityType) ||
@@ -1898,14 +1917,6 @@ func (m *Config) VendorObjectIDs(vendor string) map[string]int {
 //     TranslateVrfs pass.
 //   - chassis_asset: entPhysicalAssetID consumed exclusively by the
 //     TranslateAsStack asset-tag post-pass.
-//   - vtp_vlan: the CISCO-VTP-MIB VLAN catalog, walked only to corroborate
-//     SVI-derived prefix VLANs. Gated on emit_prefix_vlan AND on prefix
-//     emission: with no prefixes there is nothing to associate, so the walk
-//     could only change the VLAN inventory. emitVLANs reads these rows for
-//     VLAN names, so walking them when the association cannot happen would let
-//     an inert option alter a target's emitted VLANs. With either off the table
-//     is not walked, and a Cisco target emits exactly the VLAN entities it
-//     emitted before the option existed.
 //   - lag_membership: IEEE8023-LAG-MIB dot3adAggPortTable aggregator
 //     columns, consumed by AttachLagMembership. On by default; walked
 //     unless emit_lag_membership is false.
@@ -1914,7 +1925,6 @@ func (m *Config) skippedWalkEntities() map[string]bool {
 		string(ChassisModuleEntityType): m.options.ModuleDiscoveryMode() == config.DiscoverModulesOff,
 		string(VrfEntityType):           !m.options.VrfDiscoveryEnabled(),
 		string(ChassisAssetEntityType):  !m.options.AssetTagDiscoveryEnabled(),
-		string(VtpVlanEntityType):       m.options.PrefixVlanMode() == "off" || !m.options.PrefixEmissionEnabled(),
 		string(LagMembershipEntityType): !m.options.LagMembershipEnabled(),
 	}
 }

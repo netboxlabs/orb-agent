@@ -10,7 +10,6 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/netboxlabs/diode-sdk-go/diode"
 	"go.yaml.in/yaml/v3"
@@ -42,6 +41,7 @@ type Manager struct {
 	mappingConfig config.Mapping
 	manufacturers data.ManufacturerRetriever
 	runStore      *RunStore
+	clientFactory snmp.ClientFactory
 }
 
 // NewManager returns a new policy manager
@@ -60,6 +60,7 @@ func NewManager(ctx context.Context, logger *slog.Logger, client diode.Client, m
 		policies:      make(map[string]*Runner),
 		manufacturers: manufacturers,
 		runStore:      NewRunStore(),
+		clientFactory: snmp.NewClient,
 	}, nil
 }
 
@@ -76,6 +77,8 @@ func (m *Manager) ParsePolicies(data []byte) (map[string]config.Policy, error) {
 	}
 
 	for name, policy := range payload.Policies {
+		normalizeAuthProtocolVersions(&policy)
+		payload.Policies[name] = policy
 		if err := m.validatePolicy(policy); err != nil {
 			return nil, fmt.Errorf("%s : invalid policy : %w", name, err)
 		}
@@ -142,6 +145,32 @@ func (m *Manager) applyDefaults(policy *config.Policy) {
 		default:
 			m.logger.Warn("unknown interface_name_source; using auto", "value", *src)
 			policy.Config.Options.InterfaceNameSource = nil // normalize → auto
+		}
+	}
+}
+
+// normalizeProtocolVersion canonicalises common shorthand aliases to the expected form.
+// "2c", "v2c", "2" → "SNMPv2c"; "1", "v1" → "SNMPv1"; "3", "v3" → "SNMPv3".
+func normalizeProtocolVersion(v string) string {
+	switch strings.ToLower(v) {
+	case "1", "v1":
+		return snmp.ProtocolVersion1
+	case "2", "v2", "2c", "v2c":
+		return snmp.ProtocolVersion2c
+	case "3", "v3":
+		return snmp.ProtocolVersion3
+	default:
+		return v
+	}
+}
+
+// normalizeAuthProtocolVersions normalises protocol_version aliases across all
+// authentication blocks in the policy (scope-level and per-target overrides).
+func normalizeAuthProtocolVersions(policy *config.Policy) {
+	policy.Scope.Authentication.ProtocolVersion = normalizeProtocolVersion(policy.Scope.Authentication.ProtocolVersion)
+	for i := range policy.Scope.Targets {
+		if policy.Scope.Targets[i].Authentication != nil {
+			policy.Scope.Targets[i].Authentication.ProtocolVersion = normalizeProtocolVersion(policy.Scope.Targets[i].Authentication.ProtocolVersion)
 		}
 	}
 }
@@ -369,9 +398,12 @@ func validateRackPlacement(policy config.Policy) error {
 			}
 		}
 		merged := config.MergeDefaults(defaults, override)
-		p := placementOf(merged, placed)
+		p := placementOf(target, merged, placed)
 		if p.unit.rack == "" {
 			continue
+		}
+		if placed && p.unit.site == "" {
+			return fmt.Errorf("target %s: position and face need a site when netbox_id is set; the rack is looked up in it", target.Host)
 		}
 		seen, err := pinDevice(pinnedAt, target, p, deviceIDs(target, merged))
 		if err != nil {
@@ -389,7 +421,7 @@ func validateRackPlacement(policy config.Policy) error {
 	// Once every racked device is known, in whatever order targets come.
 	for _, target := range policy.Scope.Targets {
 		merged := config.MergeDefaults(defaults, target.OverrideDefaults)
-		p := placementOf(merged, false)
+		p := placementOf(target, merged, false)
 		if p.unit.rack != "" {
 			continue
 		}
@@ -428,11 +460,15 @@ func checkTargetPlacement(target config.Target, defaults *config.Defaults) error
 }
 
 // placementOf returns what a target sends its device, from its merged
-// defaults.
-func placementOf(merged *config.Defaults, placed bool) devicePlacement {
+// defaults. An empty site means none is sent: a target with netbox_id leaves
+// out a site the policy did not set, as the runner does.
+func placementOf(target config.Target, merged *config.Defaults, placed bool) devicePlacement {
 	site := merged.Site
 	if site == "" {
 		site = defaultSite // as applyDefaults fills it in
+	}
+	if site == defaultSite && target.NetboxID != nil && keepsNetboxID(target.Host) {
+		site = ""
 	}
 	p := devicePlacement{
 		unit:        rackUnit{site: site, rack: merged.RackName()},
@@ -474,14 +510,19 @@ func endpointOf(target config.Target) (string, bool) {
 	if err != nil || len(hosts) != 1 {
 		return "", false
 	}
-	host := strings.ToLower(hosts[0])
-	if addr, err := netip.ParseAddr(hosts[0]); err == nil {
-		host = addr.String()
+	return endpointKey(hosts[0], target.Port), true
+}
+
+// endpointKey is how endpointOf names one expanded address or name on port.
+func endpointKey(host string, port uint16) string {
+	key := strings.ToLower(host)
+	if addr, err := netip.ParseAddr(host); err == nil {
+		key = addr.String()
 	}
-	if target.Port != 0 && target.Port != SNMPDefaultPort {
-		host += " port " + strconv.Itoa(int(target.Port))
+	if port != 0 && port != SNMPDefaultPort {
+		key += " port " + strconv.Itoa(int(port))
 	}
-	return host, true
+	return key
 }
 
 // pinDevice records what a target sends the device each of ids names.
@@ -525,8 +566,9 @@ func pinDevice(pinnedAt map[deviceID]*sharers, target config.Target, p devicePla
 }
 
 // checkUnracked refuses a target without a rack moving a racked device away
-// from its rack: it still sends a site and any location, and NetBox refuses a
-// device whose rack is in another. A location it leaves out, the device keeps.
+// from its rack: it still sends any site and location, and NetBox refuses a
+// device whose rack is in another. A site or location it leaves out, the
+// device keeps.
 func checkUnracked(pinnedAt map[deviceID]*sharers, target config.Target, p devicePlacement, ids []deviceID) error {
 	for i, id := range ids {
 		s := pinnedAt[id]
@@ -538,7 +580,8 @@ func checkUnracked(pinnedAt map[deviceID]*sharers, target config.Target, p devic
 				return fmt.Errorf("targets %s and %s place %s %s in a location read from an OID; set a literal location",
 					racked.host, target.Host, id.kind, id.value)
 			}
-			if p.unit.site != racked.placement.unit.site || (p.location != "" && p.location != racked.placement.location) {
+			if (p.unit.site != "" && p.unit.site != racked.placement.unit.site) ||
+				(p.location != "" && p.location != racked.placement.location) {
 				return fmt.Errorf("targets %s and %s send %s %s to different sites or locations, and %s places it in rack %s",
 					racked.host, target.Host, id.kind, id.value, racked.host, racked.placement.unit.rack)
 			}
@@ -611,7 +654,9 @@ func (m *Manager) HasPolicy(name string) bool {
 
 // StartPolicy starts the policy
 func (m *Manager) StartPolicy(name string, policy config.Policy) error {
-	m.logger.Debug("starting policy", "policy", policy)
+	// The policy is not logged whole: its authentication carries the SNMP
+	// credentials.
+	m.logger.Debug("starting policy", "policy", name, "targets", len(policy.Scope.Targets))
 	if len(policy.Scope.Targets) == 0 {
 		return fmt.Errorf("%s : no targets found in the policy", name)
 	}
@@ -640,12 +685,7 @@ func (m *Manager) StartPolicy(name string, policy config.Policy) error {
 			manufacturerRetriever = resolver
 		}
 
-		// Create logger-aware ClientFactory wrapper
-		clientFactory := func(host string, port uint16, retries int, timeout time.Duration, authentication *config.Authentication, logger *slog.Logger) (snmp.Walker, error) {
-			return snmp.NewClient(host, port, retries, timeout, authentication, logger)
-		}
-
-		r, err := NewRunner(m.ctx, m.logger, name, policy, m.client, clientFactory, &m.mappingConfig, manufacturerRetriever, deviceLookup, m.runStore)
+		r, err := NewRunner(m.ctx, m.logger, name, policy, m.client, m.clientFactory, &m.mappingConfig, manufacturerRetriever, deviceLookup, m.runStore)
 		if err != nil {
 			return err
 		}
@@ -656,25 +696,29 @@ func (m *Manager) StartPolicy(name string, policy config.Policy) error {
 	return nil
 }
 
-// StopPolicy stops the policy
-func (m *Manager) StopPolicy(name string) error {
-	if m.HasPolicy(name) {
-		if err := m.policies[name].Stop(); err != nil {
-			return err
-		}
-		delete(m.policies, name)
+// outlastedWaitWarning is logged when a policy's job is still running as the
+// stop's wait for it ends: the job was cancelled, and sends nothing more.
+const outlastedWaitWarning = "policy stopped; a job outlasted the stop's wait, and any send it had under way was cancelled"
+
+// StopPolicy stops the policy and removes it. A policy whose job outlasts the
+// stop's wait is removed all the same: the job has been cancelled, and keeping
+// the policy would refuse a new version under its name.
+func (m *Manager) StopPolicy(name string) {
+	r, ok := m.policies[name]
+	if !ok {
+		return
 	}
-	return nil
+	if err := r.Stop(); err != nil {
+		m.logger.Warn(outlastedWaitWarning, "policy", name, "error", err)
+	}
+	delete(m.policies, name)
 }
 
-// Stop stops the policy manager
-func (m *Manager) Stop() error {
+// Stop stops every policy.
+func (m *Manager) Stop() {
 	for name := range m.policies {
-		if err := m.StopPolicy(name); err != nil {
-			return err
-		}
+		m.StopPolicy(name)
 	}
-	return nil
 }
 
 // GetCapabilities returns the capabilities of snm-discovery

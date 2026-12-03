@@ -1,10 +1,12 @@
 package snmpdiscovery_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -447,4 +449,76 @@ func overrideNewCmdOptions(t *testing.T, cmd backend.Commander, assertFn func(op
 	t.Cleanup(func() {
 		backend.NewCmdOptions = original
 	})
+}
+
+// A backend left without a port is given one at each start: its process is
+// told the port, the probe guards it and the API calls reach it there, on
+// the IPv6 loopback, whose URLs bracket the host, as on the IPv4 one.
+func TestSnmpDiscoveryBackendStartPicksAPortWhenUnset(t *testing.T) {
+	for _, loopback := range []string{"127.0.0.1", "::1"} {
+		t.Run(loopback, func(t *testing.T) {
+			host, port := mocks.APIStandIn(t, loopback)
+			createExecutable(t, "snmp-discovery")
+			mockCmd := &mocks.MockCmd{}
+			mocks.SetupSuccessfulProcess(mockCmd, 12399)
+			var args []string
+			overrideNewCmdOptions(t, mockCmd, func(_ backend.CmdOptions, _ string, a []string) { args = a })
+			picked := mocks.PickListenPort(t, port)
+			probed := mocks.CaptureListenAddr(t)
+
+			require.True(t, snmpdiscovery.Register())
+			be := backend.GetBackend("snmp_discovery")
+			repo, err := policies.NewMemRepo()
+			require.NoError(t, err)
+			commons := config.BackendCommons{}
+			commons.Otlp.Grpc = "collector:4317"
+			require.NoError(t, be.Configure(slog.New(slog.DiscardHandler), repo, map[string]any{"host": host}, commons, nil))
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			require.NoError(t, be.Start(ctx, cancel))
+
+			assert.Equal(t, []string{host}, *picked, "the port is picked on the host the backend listens on")
+			assert.Equal(t, port, mocks.FlagValue(args, "--port"), "the process is told the picked port")
+			assert.Equal(t, net.JoinHostPort(host, port), *probed, "the probe guards the picked port")
+			version, err := be.Version()
+			require.NoError(t, err)
+			assert.Equal(t, "1.0.0", version, "the API calls reach the process on the picked port")
+		})
+	}
+}
+
+// A collector URL can carry a login, as user:password@host, with a scheme or
+// without one. The process is given it as written, as its OTLP endpoint and
+// as its Diode target, and every line the backend logs writes it with the
+// login masked.
+func TestSnmpDiscoveryMasksTheCollectorLoginInItsLog(t *testing.T) {
+	for _, collector := range mocks.LoginCollectors {
+		t.Run(collector, func(t *testing.T) {
+			host, port := mocks.APIStandIn(t, "127.0.0.1")
+			createExecutable(t, "snmp-discovery")
+			mockCmd := &mocks.MockCmd{}
+			mocks.SetupSuccessfulProcess(mockCmd, 12399)
+			var args []string
+			overrideNewCmdOptions(t, mockCmd, func(_ backend.CmdOptions, _ string, a []string) { args = a })
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+			require.True(t, snmpdiscovery.Register())
+			be := backend.GetBackend("snmp_discovery")
+			repo, err := policies.NewMemRepo()
+			require.NoError(t, err)
+			commons := config.BackendCommons{}
+			commons.Otlp.Grpc = collector
+			require.NoError(t, be.Configure(logger, repo, map[string]any{"host": host, "port": port}, commons, nil))
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			require.NoError(t, be.Start(ctx, cancel))
+
+			assert.Equal(t, collector, mocks.FlagValue(args, "--otel-endpoint"), "the process exports to the collector as written")
+			assert.Equal(t, collector, mocks.FlagValue(args, "--diode-target"), "the process ingests through the collector as written")
+			mocks.AssertCollectorLoginMasked(t, logs.String(), "snmp-discovery using OTLP metrics endpoint", "snmp-discovery using OTLP endpoint", "snmp-discovery startup")
+		})
+	}
 }

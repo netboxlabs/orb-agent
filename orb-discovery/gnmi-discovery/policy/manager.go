@@ -76,17 +76,19 @@ func (m *Manager) ParsePolicies(data []byte) (map[string]config.Policy, error) {
 	if err := yaml.Unmarshal(data, &payload); err != nil {
 		return nil, err
 	}
+	// The policy name reaches a log line on nearly every path through this
+	// backend, so it is checked before anything else logs it.
+	for name := range payload.Policies {
+		if err := checkNoControlChars(name, "policy name"); err != nil {
+			return nil, err
+		}
+	}
 	config.WarnUnknownPolicyKeys(data, m.logger)
 	config.WarnAmbiguousNullKeys(data, m.logger)
 	if len(payload.Policies) == 0 {
 		return nil, errors.New("no policies found in the request")
 	}
 	for name, policy := range payload.Policies {
-		// The policy name reaches a log line on nearly every path through this
-		// backend, so it is checked before anything else logs it.
-		if err := checkNoControlChars(name, "policy name"); err != nil {
-			return nil, err
-		}
 		// Inherit BEFORE resolving env. resolveEnv walks only the target list,
 		// so inheriting afterwards would copy a scope-level ${GNMI_PASS} into
 		// every target as that literal string with resolution already past —
@@ -108,7 +110,7 @@ func (m *Manager) ParsePolicies(data []byte) (map[string]config.Policy, error) {
 		// ${SUBNET} is an opaque string until now: checked earlier it parses as
 		// a hostname and passes every bound, then resolves to a /8 that the
 		// runner enumerates into hundreds of megabytes.
-		if err := validateTargetHosts(&policy, m.logger); err != nil {
+		if err := validateTargetHosts(&policy, m.logger.With("policy", name)); err != nil {
 			return nil, fmt.Errorf("%s : invalid policy : %w", name, err)
 		}
 		// Also after resolution: whether a target keeps its netbox_id depends
@@ -191,8 +193,9 @@ func (m *Manager) validatePolicy(policy config.Policy) error {
 	return nil
 }
 
-// checkRackSlots refuses two devices at one U, and two placements for one
-// device. Targets must have passed validatePlacement. It reads the devices
+// checkRackSlots refuses two devices at one U, two placements for one device,
+// and a position a netbox_id target would send without a site. Targets must
+// have passed validatePlacement. It reads the devices
 // the runner will discover, after expansion and dedupe: a duplicate endpoint is
 // one device, and a netbox_id written on range syntax is already dropped.
 func checkRackSlots(policy *config.Policy) error {
@@ -208,9 +211,12 @@ func checkRackSlots(policy *config.Policy) error {
 		t := c.target
 		t.Host = c.written
 		d := config.MergeDefaults(&policy.Config.Defaults, t.OverrideDefaults)
-		key := placementOf(d)
+		key := placementOf(t, d)
 		if key.rack == "" {
 			continue
+		}
+		if hasPlacement(t.OverrideDefaults) && key.site == "" {
+			return fmt.Errorf("target %s: position and face need a site when netbox_id is set; the rack is looked up in it", t.Host)
 		}
 		seen, err := pinDevice(pinned, key, t, deviceIDs(t, d))
 		if err != nil {
@@ -233,7 +239,7 @@ func checkRackSlots(policy *config.Policy) error {
 		t := c.target
 		t.Host = c.written
 		d := config.MergeDefaults(&policy.Config.Defaults, t.OverrideDefaults)
-		if key := placementOf(d); key.rack == "" {
+		if key := placementOf(t, d); key.rack == "" {
 			if err := checkUnracked(pinned, key, t, deviceIDs(t, d)); err != nil {
 				return err
 			}
@@ -330,9 +336,9 @@ func pinDevice(pinned map[deviceID]*sharers, key placementKey, t config.Target, 
 }
 
 // checkUnracked refuses target t, which sends no rack, moving a racked device
-// away from its rack: it still sends a site and any location, and NetBox
-// refuses a device whose rack is in another. A location it leaves out, the
-// device keeps.
+// away from its rack: it still sends any site and location, and NetBox
+// refuses a device whose rack is in another. A site or location it leaves
+// out, the device keeps.
 func checkUnracked(pinned map[deviceID]*sharers, key placementKey, t config.Target, ids []deviceID) error {
 	for i, id := range ids {
 		s := pinned[id]
@@ -340,7 +346,7 @@ func checkUnracked(pinned map[deviceID]*sharers, key placementKey, t config.Targ
 			continue
 		}
 		for _, racked := range s.holders(i) {
-			if key.site != racked.key.site || (key.location != "" && key.location != racked.key.location) {
+			if (key.site != "" && key.site != racked.key.site) || (key.location != "" && key.location != racked.key.location) {
 				return fmt.Errorf("targets %s and %s send %s %s to different sites or locations, and %s places it in rack %s",
 					racked.host, t.Host, id.kind, id.value, racked.host, racked.key.rack)
 			}
@@ -378,12 +384,16 @@ func claimUnit(placed map[placementKey]map[string]string, key placementKey, t co
 }
 
 // placementOf returns what a target that passed validatePlacement sends its
-// device, from its merged defaults d: a rack and, when placed, a U and face
-// (zero otherwise).
-func placementOf(d *config.Defaults) placementKey {
+// device, from its merged defaults d: a site, a rack and, when placed, a U and
+// face (zero otherwise). An empty site means none is sent: a target with
+// netbox_id leaves out a site the policy did not set, as the runner does.
+func placementOf(t config.Target, d *config.Defaults) placementKey {
 	site := d.Site
 	if site == "" {
 		site = defaultSite
+	}
+	if site == defaultSite && t.NetboxID != nil {
+		site = ""
 	}
 	key := placementKey{
 		site:     site,

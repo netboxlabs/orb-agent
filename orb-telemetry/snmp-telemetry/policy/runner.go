@@ -6,14 +6,18 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/go-co-op/gocron/v2"
+	"github.com/gosnmp/gosnmp"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/netboxlabs/orb-agent/orb-telemetry/snmp-telemetry/collector"
 	"github.com/netboxlabs/orb-agent/orb-telemetry/snmp-telemetry/config"
+	"github.com/netboxlabs/orb-agent/orb-telemetry/snmp-telemetry/snmp"
 	"github.com/netboxlabs/orb-agent/orb-telemetry/snmp-telemetry/targets"
 	"github.com/netboxlabs/orb-agent/orb-telemetry/snmp-telemetry/traps"
 )
@@ -48,7 +52,23 @@ const (
 	// that depends on all three fields and the sequence is only reached
 	// against a device that never answers.
 	maxPolicyRetries = 10
+	// firstPollStep and firstPollSpread bound how a policy's first polls are
+	// spread; see firstPollOffset.
+	firstPollStep   = 10 * time.Millisecond
+	firstPollSpread = 10 * time.Second
 )
+
+// firstPollOffset is how long after a policy starts the target at index i of n
+// first polls. The first target polls at once, so a policy's first values leave
+// one export period after it is applied or edited rather than one interval
+// later. The rest follow 10ms apart, closer when needed to fit a policy of more
+// than 1,000 targets into 10 seconds and every policy into one interval, so a
+// large policy does not open every session in the same instant. A target keeps
+// its offset afterwards: gocron schedules each later run from the one before.
+func firstPollOffset(i, n int, interval time.Duration) time.Duration {
+	window := min(time.Duration(n)*firstPollStep, firstPollSpread, interval)
+	return window * time.Duration(i) / time.Duration(n)
+}
 
 // Collector is the slice of the metrics collector a runner drives. Naming it
 // here keeps the runner's dependency narrow and the policy lifecycle testable.
@@ -58,6 +78,10 @@ type Collector interface {
 	// TrapNames is the trap definitions of the profile set the collector
 	// polls with, which the runner registers with its trap claims.
 	TrapNames() map[string]string
+	// ProfileAttribute reports whether the profile set exports an attribute
+	// key collides with, as written or in Prometheus, and names that
+	// attribute and the first profile that exports it.
+	ProfileAttribute(key string) (name, profile string, ok bool)
 }
 
 // Runner represents the policy runner for SNMP metrics collection
@@ -82,6 +106,8 @@ type Runner struct {
 	lastErr          error
 	lastErrAt        time.Time
 	targetErrs       map[targetKey]error // keyed by newTargetKey; initialized in NewRunner
+	// targets are the devices Start schedules a metrics job for.
+	targets []config.Target
 }
 
 // NewRunner returns a new policy runner.
@@ -201,6 +227,20 @@ func NewRunner(ctx context.Context, logger *slog.Logger, name string, policy con
 		return nil, err
 	}
 
+	// The attributes are checked here as well as in validatePolicy so a
+	// direct NewRunner call cannot slip past, and checked against the profile
+	// set only here: the set is the collector's, which a policy only has once
+	// it starts. A trap-only policy polls no profile, and its trap series
+	// carry no profile attribute, so it is not checked against the set.
+	if err := validateAttributes(runner.scope); err != nil {
+		return nil, fmt.Errorf("%s: invalid policy: %w", name, err)
+	}
+	if polls {
+		if err := checkProfileAttributes(name, runner.scope, metricsCollector); err != nil {
+			return nil, err
+		}
+	}
+
 	expanded, collapsed, err := runner.expandTargets()
 	if err != nil {
 		return nil, err
@@ -241,19 +281,33 @@ func NewRunner(ctx context.Context, logger *slog.Logger, name string, policy con
 		runner.trapLease = lease
 	}
 
-	// Schedule a metrics job for each expanded target
+	// Each target gets its metrics job in Start, once the scheduler runs.
 	if polls {
-		for _, t := range expanded {
-			metricsTask := gocron.NewTask(runner.runMetrics, t)
-			if _, err := s.NewJob(gocron.DurationJob(runner.metricsInterval), metricsTask,
-				gocron.WithSingletonMode(gocron.LimitModeReschedule)); err != nil {
-				return nil, fmt.Errorf("scheduling metrics job for %s: %w", t.Host, err)
-			}
-		}
+		runner.targets = expanded
 	}
 
 	built = true
 	return runner, nil
+}
+
+// scheduleMetrics adds the target's polling job, first run at first. A first
+// run due within grace starts immediately instead: gocron refuses a start time
+// that has passed when the job is added, and newer releases move one that
+// passes before the scheduler reads it to one interval later.
+func (r *Runner) scheduleMetrics(s gocron.Scheduler, t config.Target, first time.Time, grace time.Duration) error {
+	add := func(start gocron.StartAtOption) error {
+		_, err := s.NewJob(gocron.DurationJob(r.metricsInterval), gocron.NewTask(r.runMetrics, t),
+			gocron.WithSingletonMode(gocron.LimitModeReschedule), gocron.WithStartAt(start))
+		return err
+	}
+	if time.Until(first) < grace {
+		return add(gocron.WithStartImmediately())
+	}
+	err := add(gocron.WithStartDateTime(first))
+	if errors.Is(err, gocron.ErrWithStartDateTimePast) {
+		return add(gocron.WithStartImmediately())
+	}
+	return err
 }
 
 // expandTargets expands the policy's scope into the devices this runner polls,
@@ -278,6 +332,13 @@ func NewRunner(ctx context.Context, logger *slog.Logger, name string, policy con
 // so it cannot drift from the host, port, NetBox ID and SNMP context that
 // deviceKey is built from.
 //
+// Each device carries its entry's attributes laid over the scope's, rendered
+// once for the entry and shared by every device it expands to: a prefix's
+// devices would otherwise each hold a copy, in the collection and in the trap
+// claims. Two entries collapsing into one device must agree on them, or the
+// policy is refused: the repeat is dropped, and with it whatever it said
+// about the device.
+//
 // checkPolicyExpansion charges the policy budget before this runs, against the
 // notation rather than the collapsed result. Charging it afterwards would let
 // a policy name one span as two overlapping prefixes and pay for one, and the
@@ -285,9 +346,12 @@ func NewRunner(ctx context.Context, logger *slog.Logger, name string, policy con
 // can be seen.
 func (r *Runner) expandTargets() ([]config.Target, int, error) {
 	var out []config.Target
-	seen := make(map[targetKey]struct{})
+	// seen holds the entry each device was first expanded from, and rendered
+	// each entry's attributes.
+	seen := make(map[targetKey]int)
+	rendered := make([][]attribute.KeyValue, len(r.scope.Targets))
 	collapsed := 0
-	for _, entry := range r.scope.Targets {
+	for i, entry := range r.scope.Targets {
 		// Skipping the target instead would leave a policy with no job for it,
 		// and a policy whose targets are all unexpandable would start with no
 		// jobs at all and be reported as running while collecting nothing.
@@ -295,12 +359,18 @@ func (r *Runner) expandTargets() ([]config.Target, int, error) {
 		if err != nil {
 			return nil, 0, fmt.Errorf("expanding target %s: %w", entry.Host, err)
 		}
+		attrs := config.MergeAttributes(r.scope.Attributes, entry.Attributes)
+		// Clipped, so a caller appending to it allocates rather than writing
+		// into the slice the entry's other devices share.
+		rendered[i] = slices.Clip(attrs.KeyValues())
 		for _, ip := range expandedIPs {
 			t := config.Target{
-				Host:           ip,
-				Port:           entry.Port,
-				ID:             entry.ID,
-				Authentication: entry.Authentication,
+				Host:               ip,
+				Port:               entry.Port,
+				ID:                 entry.ID,
+				Authentication:     entry.Authentication,
+				Attributes:         attrs,
+				RenderedAttributes: rendered[i],
 			}
 			if t.Port == 0 {
 				t.Port = SNMPDefaultPort
@@ -308,11 +378,15 @@ func (r *Runner) expandTargets() ([]config.Target, int, error) {
 			// Keyed after the port default, so an entry leaving the port unset
 			// and one naming 161 are the one endpoint they reach as.
 			key := newTargetKey(t, r.resolveTargetAuthentication(t))
-			if _, dup := seen[key]; dup {
+			if first, dup := seen[key]; dup {
+				if !slices.Equal(rendered[first], rendered[i]) {
+					return nil, 0, fmt.Errorf("%s: invalid policy: targets %s and %s both name %s with different attributes; give the device one set of attributes, or the entries different ids",
+						r.name, r.scope.Targets[first].Host, entry.Host, key)
+				}
 				collapsed++
 				continue
 			}
-			seen[key] = struct{}{}
+			seen[key] = i
 			out = append(out, t)
 		}
 	}
@@ -338,11 +412,51 @@ func (r *Runner) runMetrics(target config.Target) {
 	key := newTargetKey(target, auth)
 	dial := collector.DialOptions{Timeout: r.snmpTimeout, Retries: r.retries}
 	if err := r.metricsCollector.CollectTarget(ctx, target, auth, policyName, dial); err != nil {
+		err = credentialRefusal(err)
 		r.logger.Warn("SNMP metrics collection failed", "host", config.SanitizeLogValue(target.Host), "policy", config.SanitizeLogValue(policyName), "error", err)
 		r.setTargetError(key, err)
 	} else {
 		r.clearTargetError(key)
 	}
+}
+
+// credentialRefusal names an SNMPv3 credential the device refused as one.
+// A device answers a request whose user, authentication or security level it
+// does not accept with a report PDU, which the client returns as one of these
+// errors (snmp.Client.Walk reads the report gosnmp discards), so the poller
+// can tell a refused credential from a device that does not answer, which
+// times out. (A wrong SNMPv1/v2c community gets no answer at all, so it stays
+// a timeout.)
+//
+// A wrong privacy passphrase gets no report either: the device cannot read
+// what it decrypts, and drops it. The client tells that timeout from a device
+// that is not there by the device's answer to engine discovery
+// (snmp.NoAnswerAfterDiscoveryError), and the text then says what to check
+// without calling it a refusal, which it may not be. A decryption error is
+// reported only for a request the device cannot decrypt at all.
+//
+// The text names the setting to check, and no value: gosnmp's errors carry
+// none, and neither does what is added here. Any other error is returned as
+// it is.
+func credentialRefusal(err error) error {
+	var silent *snmp.NoAnswerAfterDiscoveryError
+	if errors.As(err, &silent) {
+		return fmt.Errorf("the device answered SNMPv3 discovery but not the request (check the priv_protocol and priv_passphrase): %w", err)
+	}
+	var check string
+	switch {
+	case errors.Is(err, gosnmp.ErrUnknownUsername):
+		check = "the device does not know the username"
+	case errors.Is(err, gosnmp.ErrWrongDigest):
+		check = "check the auth_protocol and auth_passphrase"
+	case errors.Is(err, gosnmp.ErrDecryption):
+		check = "check the priv_protocol and priv_passphrase"
+	case errors.Is(err, gosnmp.ErrUnknownSecurityLevel):
+		check = "the device does not accept the security_level for the username"
+	default:
+		return err
+	}
+	return fmt.Errorf("the device refused the SNMPv3 credential (%s): %w", check, err)
 }
 
 // targetKey names one entry of a policy's scope. Host and port alone do not: a
@@ -436,12 +550,29 @@ func (r *Runner) buildCombinedError() error {
 	return fmt.Errorf("metrics collection failed: %s", strings.Join(msgs, "; "))
 }
 
-// Start starts the policy runner
-func (r *Runner) Start() {
+// Start starts the policy runner. Each target's first poll is set from the
+// moment the scheduler starts rather than from when the runner was built:
+// building a large policy takes long enough for those times to pass, and newer
+// gocron releases move a start time that has passed to one interval later. An
+// error leaves the runner for the caller to Stop.
+func (r *Runner) Start() error {
 	r.logger.Info("Starting policy runner", "policy", config.SanitizeLogValue(r.name), "polls", r.scheduler != nil)
-	if r.scheduler != nil {
-		r.scheduler.Start()
+	if r.scheduler == nil {
+		return nil
 	}
+	r.scheduler.Start()
+	// Half the gap between two first polls: a target is pulled forward to start
+	// immediately only when it is that close to due, so it does not land on the
+	// one before it, however closely a large policy packs them.
+	grace := firstPollOffset(1, len(r.targets), r.metricsInterval) / 2
+	start := time.Now()
+	for i, t := range r.targets {
+		first := start.Add(firstPollOffset(i, len(r.targets), r.metricsInterval))
+		if err := r.scheduleMetrics(r.scheduler, t, first, grace); err != nil {
+			return fmt.Errorf("scheduling metrics job for %s: %w", t.Host, err)
+		}
+	}
+	return nil
 }
 
 // Stop stops the policy runner and drops the collector state it owns, so a
@@ -486,7 +617,8 @@ func (r *Runner) Stop() error {
 
 // trapDevices is the address each expanded target names, with the v3 user the
 // target is polled with, so the receiver authenticates a trap from that
-// device with that credential and no other. A target that is a hostname
+// device with that credential and no other, and with the target's
+// attributes, which its received series carry. A target that is a hostname
 // rather than an address has none and is skipped; the README says such a
 // target does not receive traps in this phase.
 func trapDevices(r *Runner, targets []config.Target) []traps.Device {
@@ -496,7 +628,7 @@ func trapDevices(r *Runner, targets []config.Target) []traps.Device {
 		if err != nil {
 			continue
 		}
-		d := traps.Device{Policy: r.name, Addr: addr}
+		d := traps.Device{Policy: r.name, Addr: addr, Attributes: t.AttributeKeyValues()}
 		if auth := r.resolveTargetAuthentication(t); auth != nil && normalizeProtocolVersion(auth.ProtocolVersion) == "SNMPv3" {
 			d.User = &traps.V3User{
 				Username:       auth.Username,

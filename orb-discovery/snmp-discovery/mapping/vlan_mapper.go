@@ -19,7 +19,10 @@ const (
 	oidSysObjectIDScalar    = ".1.3.6.1.2.1.1.2.0"
 	// juniperEnterprise is the sysObjectID prefix of the one vendor known to
 	// publish Q-BRIDGE port lists as text by default.
-	juniperEnterprise      = ".1.3.6.1.4.1.2636."
+	juniperEnterprise = ".1.3.6.1.4.1.2636."
+	// dellEnterprise is the sysObjectID prefix of Dell, some of whose switches
+	// publish their VLAN membership only in dot1qVlanCurrentTable.
+	dellEnterprise         = ".1.3.6.1.4.1.674."
 	oidDot1qVlanStaticName = ".1.3.6.1.2.1.17.7.1.4.3.1.1."
 	// CISCO-VTP-MIB vtpVlanName. Cisco IOS and IOS-XE do not implement
 	// dot1qVlanStaticName in the default SNMP context, so this is the only
@@ -42,8 +45,13 @@ const (
 	oidIfDescr = ".1.3.6.1.2.1.2.2.1.2."
 	oidIfName  = ".1.3.6.1.2.1.31.1.1.1.1."
 	// Cisco overlay
-	oidCiscoVMVlan        = ".1.3.6.1.4.1.9.9.68.1.2.2.1.2."
-	oidCiscoVMVoiceVlanID = ".1.3.6.1.4.1.9.9.68.1.5.1.1."
+	oidCiscoVMVlan = ".1.3.6.1.4.1.9.9.68.1.2.2.1.2."
+	// CISCO-VTP-MIB vlanTrunkPortDynamicState, vlanTrunkPortDynamicStatus
+	// and vlanTrunkPortEncapsulationOperType, keyed by ifIndex.
+	oidCiscoTrunkPortDynamicState  = ".1.3.6.1.4.1.9.9.46.1.6.1.1.13."
+	oidCiscoTrunkPortDynamicStatus = ".1.3.6.1.4.1.9.9.46.1.6.1.1.14."
+	oidCiscoTrunkPortEncapsulation = ".1.3.6.1.4.1.9.9.46.1.6.1.1.16."
+	oidCiscoVMVoiceVlanID          = ".1.3.6.1.4.1.9.9.68.1.5.1.1."
 	// CISCOSB overlay (Cisco small-business: Catalyst 1200/1300, CBS/SG).
 	// All are indexed by ifIndex, not by bridge port.
 	oidCiscoSBPortMode        = ".1.3.6.1.4.1.9.6.1.101.48.22.1.1."
@@ -105,6 +113,9 @@ func (m *VlanMapper) PostMap(
 	// log the same refusal twice per target, and the map is shared with the
 	// SVI resolver, which has to see the same keying this mapper does.
 	gen := m.buildGenericRows(allObjectIDs)
+	cisco := m.buildCiscoRows(allObjectIDs)
+	cisco.IfAdminStatus = gen.IfAdminStatus
+	ciscosb := m.buildCiscoSBRows(allObjectIDs)
 	if len(gen.BasePortToIfIndex) == 0 {
 		// No bridge port table — refuse Interface mutation. Still emit
 		// VLAN entities below from the static table; they don't need
@@ -123,12 +134,23 @@ func (m *VlanMapper) PostMap(
 		// is applied here instead.
 		vlanEntities := m.emitVLANs(allObjectIDs, defaults)
 		if membership := vendorTaggedMembership(allObjectIDs, m.logger); len(membership) > 0 {
-			ensureVLAN := m.vlanIndex(&vlanEntities, defaults)
+			ensureVLAN := m.vlanIndex(&vlanEntities, defaults, unambiguousVlanNamesByVid(allObjectIDs))
 			classifications := make(map[int]qbridge.Classification, len(membership))
 			for ifIndex, vids := range membership {
 				classifications[ifIndex] = qbridge.Classification{Mode: qbridge.ModeTrunk, Tagged: vids}
 			}
 			m.applyClassifications(registry, classifications, walkedIfTypes(allObjectIDs), ensureVLAN)
+			return vlanEntities
+		}
+		// Cisco's vmMembershipTable is indexed by ifIndex, and the default
+		// context's bridge table is empty when no port is in VLAN 1.
+		infos := map[int]*qbridge.SwitchportInfo{}
+		qbridge.ApplyCisco(infos, cisco)
+		if !ciscosb.HasData() {
+			qbridge.ApplyCiscoTrunks(infos, cisco, m.logger)
+		}
+		names := unambiguousVlanNamesByVid(allObjectIDs)
+		if m.applyInfos(registry, infos, allObjectIDs, m.vlanIndex(&vlanEntities, defaults, names)) > 0 {
 			return vlanEntities
 		}
 		if hasVLANSignal(allObjectIDs) {
@@ -146,7 +168,6 @@ func (m *VlanMapper) PostMap(
 		m.logger.Warn("vlan: ExtractGeneric failed", "error", err)
 		return m.emitVLANs(allObjectIDs, defaults)
 	}
-	cisco := m.buildCiscoRows(allObjectIDs)
 	// Defense in depth: ApplyCisco is a no-op when both Cisco-overlay maps
 	// are empty (the runner only walks vendor-scoped OIDs on a Cisco-matched
 	// host, so on generic-only hosts we never reach this branch's payload).
@@ -160,7 +181,7 @@ func (m *VlanMapper) PostMap(
 	// able to overrule whatever the generic pass and the IOS overlay concluded.
 	// The two overlays never both answer in practice, since a device populates
 	// either the IOS vmMembership table or the CISCOSB one.
-	if ciscosb := m.buildCiscoSBRows(allObjectIDs); ciscosb.HasData() {
+	if ciscosb.HasData() {
 		ciscosb.Vlans = deviceVlanVids(allObjectIDs)
 		if modes := ciscosb.OtherModes(); len(modes) > 0 {
 			m.logger.Info("vlan: CISCOSB ports in a mode other than access or trunk get only their untagged VLAN corrected",
@@ -169,35 +190,62 @@ func (m *VlanMapper) PostMap(
 		qbridge.ApplyCiscoSB(infos, ciscosb)
 	}
 
+	// Apply complete Cisco VTP active trunk membership after vendor overlays.
+	if !ciscosb.HasData() {
+		qbridge.ApplyCiscoTrunks(infos, cisco, m.logger)
+	}
+
 	// Build VLAN entities first — interface refs link to them by VID.
 	vlanEntities := m.emitVLANs(allObjectIDs, defaults)
-	ensureVLAN := m.vlanIndex(&vlanEntities, defaults)
+	names := unambiguousVlanNamesByVid(allObjectIDs)
+	ensureVLAN := m.vlanIndex(&vlanEntities, defaults, names)
 
 	// Mutate interfaces in place. The registry holds *diode.Interface
 	// instances InterfaceMapper produced; we look them up by ifIndex
 	// using string-form ifIndex as ObjectIDIndex.
-	classifications := make(map[int]qbridge.Classification, len(infos))
-	for ifIndex, info := range infos {
-		classifications[ifIndex] = qbridge.Classify(*info)
-	}
-	m.applyClassifications(registry, classifications, walkedIfTypes(allObjectIDs), ensureVLAN)
+	m.applyInfos(registry, infos, allObjectIDs, ensureVLAN)
 	return vlanEntities
 }
 
+// applyInfos classifies each port, applies the result to its interface, and
+// returns how many source ports with a discovered interface got a mode, before
+// applyClassifications merges ports onto their switchport.
+func (m *VlanMapper) applyInfos(
+	registry *EntityRegistry,
+	infos map[int]*qbridge.SwitchportInfo,
+	allObjectIDs ObjectIDValueMap,
+	ensureVLAN func(int) *diode.VLAN,
+) int {
+	classifications := make(map[int]qbridge.Classification, len(infos))
+	applied := 0
+	for ifIndex, info := range infos {
+		c := qbridge.Classify(*info)
+		classifications[ifIndex] = c
+		if classificationToNetboxMode(c.Mode) != "" && verifiedInterface(registry, ifIndex) != nil {
+			applied++
+		}
+	}
+	m.applyClassifications(registry, classifications, walkedIfTypes(allObjectIDs), ensureVLAN)
+	return applied
+}
+
 // vlanIndex indexes the emitted VLAN entities by VID and returns the
-// ensureVLAN lookup interface mutation uses.
+// ensureVLAN lookup used during interface mutation.
 //
-// ensureVLAN returns the *diode.VLAN for vid, creating a stub when:
-//   - no static-name entry exists for vid, AND
-//   - options.CreateUnknownVlans is true.
+// ensureVLAN reuses an existing VLAN or creates one when an interface
+// references its VID and either:
+//   - the device reported a nonempty VLAN name (for example via VTP or
+//     Q-BRIDGE), or
+//   - options.CreateUnknownVlans is enabled (including its nil default).
 //
-// This mirrors device-discovery PR #378's translate._ensure_vlan behavior:
-// classic Cisco IOS exposes vmVlan/dot1qPvid VIDs without advertising them
-// via dot1qVlanStaticName, so ports classify as access but the index is
-// empty — the stub ensures NetBox never receives mode=access with a nil
-// untagged_vlan reference. Stubs are appended to *vlanEntities so the
-// caller's returned slice carries them.
-func (m *VlanMapper) vlanIndex(vlanEntities *[]diode.Entity, defaults *config.Defaults) func(int) *diode.VLAN {
+// A device-reported name such as "VLAN2500" counts as known; the locally
+// generated "VLAN" fallback does not. Names alone do not create VLANs:
+// the VID must be referenced by a qualifying interface.
+//
+// When unknown-VLAN creation is disabled, an unnamed VID has no VLAN
+// reference. Newly created VLANs are appended to *vlanEntities so they
+// are included in the caller's returned inventory.
+func (m *VlanMapper) vlanIndex(vlanEntities *[]diode.Entity, defaults *config.Defaults, names map[int]string) func(int) *diode.VLAN {
 	vlanByVid := make(map[int]*diode.VLAN, len(*vlanEntities))
 	for _, e := range *vlanEntities {
 		v, ok := e.(*diode.VLAN)
@@ -211,18 +259,26 @@ func (m *VlanMapper) vlanIndex(vlanEntities *[]diode.Entity, defaults *config.De
 			return existing
 		}
 		createUnknown := m.options.CreateUnknownVlans == nil || *m.options.CreateUnknownVlans
-		if !createUnknown {
+		if !createUnknown && names[vid] == "" {
 			return nil
 		}
 		stub := &diode.VLAN{
 			Vid:  int64Ptr(int64(vid)),
-			Name: StringPtr("VLAN" + strconv.Itoa(vid)),
+			Name: StringPtr(vlanReferenceName(vid, names)),
 		}
 		applyVLANDefaults(stub, defaults)
 		vlanByVid[vid] = stub
 		*vlanEntities = append(*vlanEntities, stub)
 		return stub
 	}
+}
+
+// vlanReferenceName prefers a discovered name over the generic fallback.
+func vlanReferenceName(vid int, names map[int]string) string {
+	if name := names[vid]; name != "" {
+		return name
+	}
+	return "VLAN" + strconv.Itoa(vid)
 }
 
 // verifiedInterface returns the walked *diode.Interface for ifIndex, or
@@ -242,7 +298,7 @@ func verifiedInterface(registry *EntityRegistry, ifIndex int) *diode.Interface {
 // applyClassification mutates iface to carry the classified VLAN refs.
 // Modes ModeRouted and ModeUnknown are no-ops (matches PR #378).
 // ensureVLAN is called for every referenced VID; it may return nil when
-// options.CreateUnknownVlans is false and the VID has no static name entry.
+// options.CreateUnknownVlans is false and the device does not name the VID.
 func applyClassification(iface *diode.Interface, c qbridge.Classification, ensureVLAN func(int) *diode.VLAN) {
 	mode := classificationToNetboxMode(c.Mode)
 	if mode == "" {
@@ -579,7 +635,6 @@ var vlanCatalogSources = []vlanCatalogSource{
 	{prefix: oidHwVlanIndex, elements: 1},
 	{prefix: oidHwVlanName, elements: 1},
 	{prefix: oidHwVlanRowStatus, elements: 1},
-	{prefix: oidCiscoVtpVlanName, elements: 2},
 }
 
 // The current table is deliberately absent from that list. Unlike every other
@@ -657,6 +712,9 @@ func (m *VlanMapper) buildGenericRows(all ObjectIDValueMap) qbridge.GenericRows 
 	// BasePortToIfIndex is fully populated.
 	bridgePortPvid := map[int]int{}
 	currentEgress, currentUntagged := map[int]map[int]string{}, map[int]map[int]string{}
+	// staticVlans are the VLANs with a dot1qVlanStaticTable name, egress,
+	// untagged or row-status column.
+	staticVlans := map[int]struct{}{}
 	for oid, v := range all {
 		switch {
 		case strings.HasPrefix(oid, oidDot1dBasePortIfIndex):
@@ -675,11 +733,21 @@ func (m *VlanMapper) buildGenericRows(all ObjectIDValueMap) qbridge.GenericRows 
 			vid, ok := atoi(strings.TrimPrefix(oid, oidDot1qVlanStaticEgressPorts))
 			if ok {
 				rows.VlanEgressPorts[vid] = []byte(v.Value)
+				staticVlans[vid] = struct{}{}
 			}
 		case strings.HasPrefix(oid, oidDot1qVlanStaticUntaggedPorts):
 			vid, ok := atoi(strings.TrimPrefix(oid, oidDot1qVlanStaticUntaggedPorts))
 			if ok {
 				rows.VlanUntaggedPorts[vid] = []byte(v.Value)
+				staticVlans[vid] = struct{}{}
+			}
+		case strings.HasPrefix(oid, oidDot1qVlanStaticName):
+			if vid, ok := atoi(strings.TrimPrefix(oid, oidDot1qVlanStaticName)); ok {
+				staticVlans[vid] = struct{}{}
+			}
+		case strings.HasPrefix(oid, oidDot1qVlanStaticRowStatus):
+			if vid, ok := atoi(strings.TrimPrefix(oid, oidDot1qVlanStaticRowStatus)); ok {
+				staticVlans[vid] = struct{}{}
 			}
 		case strings.HasPrefix(oid, oidDot1qVlanCurrentEgressPorts):
 			if vid, mark, ok := currentVlanRow(oid, oidDot1qVlanCurrentEgressPorts); ok {
@@ -732,17 +800,51 @@ func (m *VlanMapper) buildGenericRows(all ObjectIDValueMap) qbridge.GenericRows 
 	// costs: two of them publish all 4094 VLANs empty, and merging those means
 	// carrying 4094 masks and scanning them once per port, for rows that say
 	// nothing.
+	//
+	// The exception is a Dell switch that publishes static port lists naming no
+	// port, where no port reports a PVID other than the default of 1. Its
+	// current table is the only membership it publishes, and read as
+	// operational it leaves that PVID standing, putting VLAN 1 untagged on
+	// trunks that do not carry it. There a VLAN's current rows replace its
+	// static row, as configuration, where they answer both columns: one alone
+	// cannot tell an access port from a trunk. A PVID set anywhere shows the
+	// column is maintained, and the current table may then hold a VLAN assigned
+	// at runtime, so such a device is read as before, the static lists winning.
+	// Judged on every PVID walked, translated or not.
+	standIn := sysObjectIDUnder(all, dellEnterprise) && staticListsPublishedEmpty(rows) &&
+		qbridge.EveryPvidIsDefault(bridgePortPvid)
+	if standIn {
+		// A static VLAN whose lists the device omits reads as the empty ones it
+		// publishes, so its PVID is withdrawn like theirs.
+		for vid := range staticVlans {
+			if _, ok := rows.VlanEgressPorts[vid]; !ok {
+				rows.VlanEgressPorts[vid] = []byte{}
+			}
+			if _, ok := rows.VlanUntaggedPorts[vid]; !ok {
+				rows.VlanUntaggedPorts[vid] = []byte{}
+			}
+		}
+	}
+	stoodIn := 0
 	currentNamedAVlan := false
 	for vid := range allCurrentVlans(currentEgress, currentUntagged) {
 		egress, untagged := oneSnapshot(currentEgress[vid], currentUntagged[vid])
 		if isEmptyPortMask(egress) && isEmptyPortMask(untagged) {
 			continue
 		}
-		if _, ok := rows.VlanEgressPorts[vid]; !ok && currentEgress[vid] != nil {
+		_, staticEgress := rows.VlanEgressPorts[vid]
+		_, staticUntagged := rows.VlanUntaggedPorts[vid]
+		if _, static := staticVlans[vid]; standIn && static &&
+			currentEgress[vid] != nil && currentUntagged[vid] != nil {
+			rows.VlanEgressPorts[vid] = []byte(egress)
+			rows.VlanUntaggedPorts[vid] = []byte(untagged)
+			stoodIn++
+		}
+		if !staticEgress && currentEgress[vid] != nil {
 			rows.VlanEgressPorts[vid] = []byte(egress)
 			rows.VlanEgressFromCurrent[vid] = struct{}{}
 		}
-		if _, ok := rows.VlanUntaggedPorts[vid]; !ok && currentUntagged[vid] != nil {
+		if !staticUntagged && currentUntagged[vid] != nil {
 			rows.VlanUntaggedPorts[vid] = []byte(untagged)
 			rows.VlanUntaggedFromCurrent[vid] = struct{}{}
 		}
@@ -759,6 +861,10 @@ func (m *VlanMapper) buildGenericRows(all ObjectIDValueMap) qbridge.GenericRows 
 		if qbridge.CoerceVid(vid) != nil {
 			currentNamedAVlan = true
 		}
+	}
+	if standIn {
+		m.logger.Debug("vlan: no static port list names a port and every PVID is the default; "+
+			"the current table stands in for the static lists", "vlans", stoodIn)
 	}
 
 	// An untagged member is an egress member: RFC 4363 defines the untagged
@@ -779,6 +885,23 @@ func (m *VlanMapper) buildGenericRows(all ObjectIDValueMap) qbridge.GenericRows 
 
 	rows.VlanCatalogPresent = vlanCatalogPresent(all) || currentNamedAVlan
 	return rows
+}
+
+// staticListsPublishedEmpty reports whether the device published static egress
+// or untagged lists and every one is empty. Called before the current table is
+// merged in.
+func staticListsPublishedEmpty(rows qbridge.GenericRows) bool {
+	if len(rows.VlanEgressPorts)+len(rows.VlanUntaggedPorts) == 0 {
+		return false
+	}
+	for _, masks := range []map[int][]byte{rows.VlanEgressPorts, rows.VlanUntaggedPorts} {
+		for _, mask := range masks {
+			if !isEmptyPortMask(string(mask)) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // buildCiscoSBRows extracts the CISCOSB private-MIB per-port VLAN columns,
@@ -825,13 +948,41 @@ func (m *VlanMapper) buildCiscoSBRows(all ObjectIDValueMap) qbridge.CiscoSBRows 
 	return rows
 }
 
+const (
+	oidCiscoTrunkPortNativeVlan     = ".1.3.6.1.4.1.9.9.46.1.6.1.1.5."
+	oidCiscoTrunkPortActiveFirst2k  = ".1.3.6.1.4.1.9.9.46.1.6.1.1.30."
+	oidCiscoTrunkPortActiveSecond2k = ".1.3.6.1.4.1.9.9.46.1.6.1.1.31."
+)
+
+var oidCiscoTrunkPortConfigured = [4]string{
+	".1.3.6.1.4.1.9.9.46.1.6.1.1.4.",
+	".1.3.6.1.4.1.9.9.46.1.6.1.1.17.",
+	".1.3.6.1.4.1.9.9.46.1.6.1.1.18.",
+	".1.3.6.1.4.1.9.9.46.1.6.1.1.19.",
+}
+
 // buildCiscoRows extracts Cisco overlay rows.
 func (m *VlanMapper) buildCiscoRows(all ObjectIDValueMap) qbridge.CiscoRows {
 	rows := qbridge.CiscoRows{
 		MembershipAccessVlan: map[int]int{},
 		VoiceVlanByIfIndex:   map[int]int{},
+		TrunkDynamicState:    map[int]int{},
+		TrunkStatus:          map[int]int{},
+		TrunkEncapsulation:   map[int]int{},
+		NativeVlan:           map[int]int{},
+		ConfiguredVlans:      [4]map[int][]byte{{}, {}, {}, {}},
+		ActiveFirst2k:        map[int][]byte{},
+		ActiveSecond2k:       map[int][]byte{},
 	}
 	for oid, v := range all {
+		for segment, prefix := range oidCiscoTrunkPortConfigured {
+			if strings.HasPrefix(oid, prefix) {
+				if ifx, ok := atoi(strings.TrimPrefix(oid, prefix)); ok {
+					rows.ConfiguredVlans[segment][ifx] = []byte(v.Value)
+				}
+				break
+			}
+		}
 		switch {
 		case strings.HasPrefix(oid, oidCiscoVMVlan):
 			ifx, ok1 := atoi(strings.TrimPrefix(oid, oidCiscoVMVlan))
@@ -844,6 +995,38 @@ func (m *VlanMapper) buildCiscoRows(all ObjectIDValueMap) qbridge.CiscoRows {
 			vid, ok2 := atoi(v.Value)
 			if ok1 && ok2 {
 				rows.VoiceVlanByIfIndex[ifx] = vid
+			}
+		case strings.HasPrefix(oid, oidCiscoTrunkPortNativeVlan):
+			ifx, ok1 := atoi(strings.TrimPrefix(oid, oidCiscoTrunkPortNativeVlan))
+			vid, ok2 := atoi(v.Value)
+			if ok1 && ok2 {
+				rows.NativeVlan[ifx] = vid
+			}
+		case strings.HasPrefix(oid, oidCiscoTrunkPortActiveFirst2k):
+			if ifx, ok := atoi(strings.TrimPrefix(oid, oidCiscoTrunkPortActiveFirst2k)); ok {
+				rows.ActiveFirst2k[ifx] = []byte(v.Value)
+			}
+		case strings.HasPrefix(oid, oidCiscoTrunkPortActiveSecond2k):
+			if ifx, ok := atoi(strings.TrimPrefix(oid, oidCiscoTrunkPortActiveSecond2k)); ok {
+				rows.ActiveSecond2k[ifx] = []byte(v.Value)
+			}
+		case strings.HasPrefix(oid, oidCiscoTrunkPortDynamicState):
+			ifx, ok1 := atoi(strings.TrimPrefix(oid, oidCiscoTrunkPortDynamicState))
+			state, ok2 := atoi(v.Value)
+			if ok1 && ok2 {
+				rows.TrunkDynamicState[ifx] = state
+			}
+		case strings.HasPrefix(oid, oidCiscoTrunkPortDynamicStatus):
+			ifx, ok1 := atoi(strings.TrimPrefix(oid, oidCiscoTrunkPortDynamicStatus))
+			status, ok2 := atoi(v.Value)
+			if ok1 && ok2 {
+				rows.TrunkStatus[ifx] = status
+			}
+		case strings.HasPrefix(oid, oidCiscoTrunkPortEncapsulation):
+			ifx, ok1 := atoi(strings.TrimPrefix(oid, oidCiscoTrunkPortEncapsulation))
+			encap, ok2 := atoi(v.Value)
+			if ok1 && ok2 {
+				rows.TrunkEncapsulation[ifx] = encap
 			}
 		}
 	}
@@ -1012,15 +1195,40 @@ func mergeVLANNames(rows []vlanNameRow, vendorNames map[int]string) map[int]stri
 	return out
 }
 
-// vtpVidFromOID pulls the VID out of a vtpVlanName OID. The index is
-// domain.vlan, so the VID is the trailing element.
+// vtpVidFromOID validates the domain.vlan index of a vtpVlanName OID
+// and returns the VLAN ID.
 func vtpVidFromOID(oid string) (int, bool) {
-	suffix := strings.TrimPrefix(oid, oidCiscoVtpVlanName)
-	last := suffix
-	if i := strings.LastIndex(suffix, "."); i >= 0 {
-		last = suffix[i+1:]
+	if !strings.HasPrefix(oid, oidCiscoVtpVlanName) {
+		return 0, false
 	}
-	return atoi(last)
+	parts := strings.Split(strings.TrimPrefix(oid, oidCiscoVtpVlanName), ".")
+	if len(parts) != 2 {
+		return 0, false
+	}
+	domain, ok := atoi(parts[0])
+	if !ok || domain < 1 {
+		return 0, false
+	}
+	vid, ok := atoi(parts[1])
+	if !ok || vid < 1 || vid > 4094 {
+		return 0, false
+	}
+	return vid, true
+}
+
+// unambiguousVlanNamesByVid excludes conflicting VTP names from VLAN
+// creation and interface references. A nonempty Q-BRIDGE name remains
+// authoritative because it identifies the VID independently of VTP.
+func unambiguousVlanNamesByVid(all ObjectIDValueMap) map[int]string {
+	names := vlanNamesByVid(all)
+	for vid := range vlanNameConflicts(all) {
+		oid := oidDot1qVlanStaticName + strconv.Itoa(vid)
+		if row, ok := all[oid]; ok && trimSNMPString(row.Value) != "" {
+			continue
+		}
+		delete(names, vid)
+	}
+	return names
 }
 
 // vlanNameConflicts reports VIDs whose VTP rows carry different non-empty
@@ -1069,10 +1277,10 @@ func preferVtpRow(heldName, heldOID, name, oid string) bool {
 	return oid < heldOID
 }
 
-// deviceVlanVids returns every VID in 1..4094 the device's own VLAN tables
-// report: a name row, named or not, a dot1qVlanStaticTable row status, or a
-// vendor catalog row. It is the set emitVLANs emits from; a VID only an
-// interface's membership references is not among them.
+// deviceVlanVids returns VIDs in 1..4094 independently established by
+// standard Q-BRIDGE VLAN rows or vendor catalog rows. Cisco VTP name rows
+// provide names but do not establish inventory presence. Interface-only
+// membership references are not included.
 func deviceVlanVids(all ObjectIDValueMap) map[int]struct{} {
 	vids := map[int]struct{}{}
 	add := func(vid int) {
@@ -1080,8 +1288,15 @@ func deviceVlanVids(all ObjectIDValueMap) map[int]struct{} {
 			vids[vid] = struct{}{}
 		}
 	}
-	for vid := range vlanNamesByVid(all) {
-		add(vid)
+	// Standard Q-BRIDGE name rows establish VLAN inventory presence.
+	// Cisco VTP name rows supply names, but do not establish presence.
+	for oid := range all {
+		if !strings.HasPrefix(oid, oidDot1qVlanStaticName) {
+			continue
+		}
+		if vid, ok := atoi(strings.TrimPrefix(oid, oidDot1qVlanStaticName)); ok {
+			add(vid)
+		}
 	}
 	for vid := range vendorVlanCatalog(all).Vids { // every catalog row registers its VID
 		add(vid)
@@ -1120,24 +1335,36 @@ func deviceVlanVids(all ObjectIDValueMap) map[int]struct{} {
 // true (matches device-discovery PR #378's _ensure_vlan default and is
 // the value Manager.applyDefaults installs when the policy YAML omits
 // the options block). When the option is explicitly set to false, VIDs
-// whose dot1qVlanStaticName row is absent (or empty) are skipped here
-// — only VLANs with a real name from the device are emitted. The same
-// gate also suppresses stub creation in ensureVLAN (see below).
+// without a nonempty device-provided name are skipped here.
+// Standard Q-BRIDGE and vendor catalog rows establish inventory presence;
+// VTP rows supply names but independently establish emission candidates
+// only when emit_prefixes and emit_prefix_vlan: svi-name are enabled.
+// The same gate suppresses stub creation in ensureVLAN (see below).
 func (m *VlanMapper) emitVLANs(all ObjectIDValueMap, defaults *config.Defaults) []diode.Entity {
 	type pending struct {
 		name      string
 		rowStatus int
 	}
-	// The VIDs come from deviceVlanVids alone, so the association that reads
-	// it can never disagree with what is emitted; names and statuses are
-	// attributes of those VIDs. A VID the catalog lists is emitted even when
-	// it carries no name and no status: the index row alone is what says the
-	// VLAN exists.
+	// Build emission candidates from the device VLAN inventory.
+	// Names and statuses are attributes of those VIDs. A vendor catalog
+	// row establishes inventory presence even without a name or status,
+	// but create_unknown_vlans may suppress its emitted VLAN entity.
 	byVid := map[int]*pending{}
 	for vid := range deviceVlanVids(all) {
 		byVid[vid] = &pending{}
 	}
-	for vid, name := range vlanNamesByVid(all) {
+	// Preserve optional VTP inventory emission for SVI prefix mode.
+	// Otherwise VTP rows only name independently eligible VLANs.
+	if m.options.PrefixEmissionEnabled() && m.options.PrefixVlanMode() == "svi-name" {
+		for oid := range all {
+			if vid, ok := vtpVidFromOID(oid); ok {
+				if _, exists := byVid[vid]; !exists {
+					byVid[vid] = &pending{}
+				}
+			}
+		}
+	}
+	for vid, name := range unambiguousVlanNamesByVid(all) {
 		if p, ok := byVid[vid]; ok {
 			p.name = name
 		}
@@ -1167,7 +1394,7 @@ func (m *VlanMapper) emitVLANs(all ObjectIDValueMap, defaults *config.Defaults) 
 	out := make([]diode.Entity, 0, len(byVid))
 	for vid, p := range byVid {
 		// When create_unknown_vlans is false, skip VIDs that have no
-		// dot1qVlanStaticName row (name == ""). A status-only row with
+		// device-provided name (name == ""). A status-only row with
 		// no name is treated as "unknown" and suppressed.
 		createUnknown := m.options.CreateUnknownVlans == nil || *m.options.CreateUnknownVlans
 		if !createUnknown && p.name == "" {
@@ -1221,7 +1448,6 @@ func atoi(s string) (int, bool) {
 func hasVLANSignal(all ObjectIDValueMap) bool {
 	prefixes := [...]string{
 		oidDot1qVlanStaticName,
-		oidCiscoVtpVlanName,
 		oidDot1qVlanStaticEgressPorts,
 		oidDot1qVlanStaticUntaggedPorts,
 		oidDot1qVlanStaticRowStatus,
@@ -1253,9 +1479,8 @@ func int64Ptr(v int64) *int64 {
 // ifIndex and left in the numeric form the agent reported. Switchport
 // placement is decided on this value rather than on the NetBox type the
 // interface carries, because that type is resolved from the interface's
-// NAME first: every name that parses as a child — a Junos unit, but equally
-// a channelized lane or a GPON ONU port — is typed virtual before ifType is
-// consulted at all.
+// name first: a name that parses as a unit can be typed virtual whatever its
+// ifType.
 func walkedIfTypes(oids ObjectIDValueMap) map[int]string {
 	out := make(map[int]string)
 	for oid, v := range oids {

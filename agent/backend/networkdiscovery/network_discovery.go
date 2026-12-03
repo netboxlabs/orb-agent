@@ -38,7 +38,7 @@ type networkDiscoveryBackend struct {
 	exec       string
 
 	apiHost     string
-	apiPort     string
+	apiPort     backend.APIPort
 	apiProtocol string
 
 	diodeTarget          string
@@ -80,7 +80,7 @@ func (d *networkDiscoveryBackend) Configure(logger *slog.Logger, repo policies.P
 	d.diodeTargetFromOtel = false
 
 	d.apiHost = backend.ConfigValueOrDefault(config, "host", defaultAPIHost)
-	d.apiPort = backend.ConfigValueOrDefault(config, "port", defaultAPIPort)
+	d.apiPort.Configure(backend.ConfiguredPort(config), d.apiHost, defaultAPIPort)
 
 	d.diodeTarget = backend.ConfigValueOrDefault(config, "target", common.Diode.Target)
 	d.diodeClientID = backend.ConfigValueOrDefault(config, "client_id", common.Diode.ClientID)
@@ -99,8 +99,10 @@ func (d *networkDiscoveryBackend) Configure(logger *slog.Logger, repo policies.P
 
 	if common.Otlp.Grpc != "" {
 		d.diodeOtelEndpoint = common.Otlp.Grpc
+		// A collector URL can carry a login, as user:password@host, with or
+		// without a scheme: it is logged with its user info masked.
 		d.logger.Info("network-discovery using OTLP endpoint",
-			"endpoint", d.diodeOtelEndpoint)
+			"endpoint", redact.Endpoint(d.diodeOtelEndpoint))
 	}
 	if d.diodeTarget == "" && d.diodeOtelEndpoint != "" {
 		d.diodeTarget = d.diodeOtelEndpoint
@@ -112,7 +114,7 @@ func (d *networkDiscoveryBackend) Configure(logger *slog.Logger, repo policies.P
 
 func (d *networkDiscoveryBackend) Version() (string, error) {
 	var info info
-	url := fmt.Sprintf("%s://%s:%s/api/v1/status", d.apiProtocol, d.apiHost, d.apiPort)
+	url := fmt.Sprintf("%s://%s/api/v1/status", d.apiProtocol, net.JoinHostPort(d.apiHost, d.apiPort.Get()))
 	err := backend.CommonRequest("network-discovery", d.proc, d.logger, url, &info, http.MethodGet,
 		http.NoBody, "application/json", versionTimeout, "detail")
 	if err != nil {
@@ -125,7 +127,7 @@ func (d *networkDiscoveryBackend) buildArgs() []string {
 	dOptions := []string{
 		"--diode-app-name-prefix", d.diodeAppNamePrefix,
 		"--host", d.apiHost,
-		"--port", d.apiPort,
+		"--port", d.apiPort.Get(),
 	}
 	if d.diodeDryRun {
 		dOptions = append([]string{
@@ -154,7 +156,7 @@ func (d *networkDiscoveryBackend) buildArgs() []string {
 	if d.diodeOtelEndpoint != "" {
 		dOptions = append(dOptions, "--otel-endpoint", d.diodeOtelEndpoint)
 		d.logger.Info("network-discovery using OTLP metrics endpoint",
-			"endpoint", d.diodeOtelEndpoint)
+			"endpoint", redact.Endpoint(d.diodeOtelEndpoint))
 	}
 
 	return dOptions
@@ -164,6 +166,10 @@ func (d *networkDiscoveryBackend) Start(ctx context.Context, cancelFunc context.
 	d.startTime = time.Now()
 	d.cancelFunc = cancelFunc
 	d.ctx = ctx
+
+	if _, err := d.apiPort.ForStart(ctx, d.apiHost); err != nil {
+		return fmt.Errorf("network-discovery: %w", err)
+	}
 
 	args := d.buildArgs()
 
@@ -176,7 +182,7 @@ func (d *networkDiscoveryBackend) Start(ctx context.Context, cancelFunc context.
 		NameUnderscore: "network_discovery",
 		Exec:           d.exec,
 		Args:           args,
-		ListenAddr:     net.JoinHostPort(d.apiHost, d.apiPort),
+		ListenAddr:     net.JoinHostPort(d.apiHost, d.apiPort.Get()),
 		LogLine:        d.logLineAdapter,
 		SetProc: func(p backend.Commander, ch <-chan backend.CmdStatus) {
 			d.proc = p
@@ -248,7 +254,7 @@ func (d *networkDiscoveryBackend) GetStartTime() time.Time {
 
 func (d *networkDiscoveryBackend) GetCapabilities() (map[string]any, error) {
 	caps := make(map[string]any)
-	url := fmt.Sprintf("%s://%s:%s/api/v1/capabilities", d.apiProtocol, d.apiHost, d.apiPort)
+	url := fmt.Sprintf("%s://%s/api/v1/capabilities", d.apiProtocol, net.JoinHostPort(d.apiHost, d.apiPort.Get()))
 	err := backend.CommonRequest("network-discovery", d.proc, d.logger, url, &caps, http.MethodGet,
 		http.NoBody, "application/json", capabilitiesTimeout, "detail")
 	if err != nil {
@@ -285,7 +291,9 @@ func (d *networkDiscoveryBackend) ApplyPolicy(data policies.PolicyData, updatePo
 		}
 	}
 
-	d.logger.Debug("network-discovery policy apply", "policy_id", data.ID, "data", data.Data)
+	// The body is not logged: it carries the policy's credentials, with any
+	// secret references already resolved.
+	d.logger.Debug("network-discovery policy apply", "policy_id", data.ID, "policy_name", data.Name)
 
 	fullPolicy := map[string]any{
 		"policies": map[string]any{
@@ -300,7 +308,7 @@ func (d *networkDiscoveryBackend) ApplyPolicy(data policies.PolicyData, updatePo
 	}
 
 	var resp map[string]any
-	url := fmt.Sprintf("%s://%s:%s/api/v1/%s", d.apiProtocol, d.apiHost, d.apiPort, "policies")
+	url := fmt.Sprintf("%s://%s/api/v1/%s", d.apiProtocol, net.JoinHostPort(d.apiHost, d.apiPort.Get()), "policies")
 	err = backend.CommonRequest("network-discovery", d.proc, d.logger, url, &resp, http.MethodPost,
 		bytes.NewBuffer(policyYaml), "application/x-yaml", applyPolicyTimeout, "detail")
 	if err != nil {
@@ -323,7 +331,7 @@ func (d *networkDiscoveryBackend) RemovePolicy(data policies.PolicyData) error {
 	if err != nil {
 		return err
 	}
-	url := fmt.Sprintf("%s://%s:%s/api/v1/policies/%s", d.apiProtocol, d.apiHost, d.apiPort, segment)
+	url := fmt.Sprintf("%s://%s/api/v1/policies/%s", d.apiProtocol, net.JoinHostPort(d.apiHost, d.apiPort.Get()), segment)
 	err = backend.CommonRequest("network-discovery", d.proc, d.logger, url, &resp, http.MethodDelete,
 		http.NoBody, "application/json", removePolicyTimeout, "detail")
 	if err != nil {
@@ -334,7 +342,7 @@ func (d *networkDiscoveryBackend) RemovePolicy(data policies.PolicyData) error {
 
 func (d *networkDiscoveryBackend) GetPolicyStatus() ([]backend.PolicyStatus, error) {
 	var resp backend.StatusResponse
-	url := fmt.Sprintf("%s://%s:%s/api/v1/status", d.apiProtocol, d.apiHost, d.apiPort)
+	url := fmt.Sprintf("%s://%s/api/v1/status", d.apiProtocol, net.JoinHostPort(d.apiHost, d.apiPort.Get()))
 	err := backend.CommonRequest("network-discovery", d.proc, d.logger, url, &resp, http.MethodGet,
 		http.NoBody, "application/json", statusTimeout, "detail")
 	if err != nil {

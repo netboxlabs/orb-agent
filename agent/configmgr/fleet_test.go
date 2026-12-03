@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -70,6 +71,8 @@ func (m *mockPolicyManagerForFleet) RemovePolicy(policyID string, policyName str
 }
 
 func (m *mockPolicyManagerForFleet) SetStarter(_ policymgr.BackendStarter) {}
+
+func (m *mockPolicyManagerForFleet) BackendProcessReplaced(string) {}
 
 type mockBackendState struct {
 	mock.Mock
@@ -370,6 +373,167 @@ func TestFleetConfigManager_configToSafeString(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestFleetConfigManager_configToSafeString_MasksEveryCredential gives each
+// credential the agent's config can hold for its secrets managers and config
+// sources a value of its own. The config is reported to Fleet in the agent's
+// capabilities, which Fleet stores and shows to anyone in the org who can read
+// the agent, and logged at DEBUG, so none of the values may be in it. Every
+// value of a Vault login's auth_args is masked but those of the fields that
+// name no credential, whatever the login method: a method the agent has no
+// names for is masked whole.
+func TestFleetConfigManager_configToSafeString_MasksEveryCredential(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	fleetManager := newFleetConfigManager(logger, &mockPolicyManagerForFleet{}, &mockBackendState{}, nil)
+
+	for _, tc := range []struct {
+		name        string
+		credentials []string
+		// kept are lines of the reported config that stay as configured.
+		kept      []string
+		configure func(*config.OrbAgent)
+	}{{
+		name:        "vault approle",
+		credentials: []string{"approle-role-id-value", "approle-secret-id-value"},
+		kept:        []string{"mount_path: approle", "wrapping_token: true"},
+		configure: func(a *config.OrbAgent) {
+			a.SecretsManager.Sources.Vault.Auth = "approle"
+			a.SecretsManager.Sources.Vault.AuthArgs = map[string]any{
+				"role_id": "approle-role-id-value", "secret_id": "approle-secret-id-value", "mount_path": "approle", "wrapping_token": true,
+			}
+		},
+	}, {
+		name:        "vault login method the agent has no names for",
+		credentials: []string{"aws-access-key-value", "aws-secret-key-value", "aws-session-value", "nested-credential-value", "listed-credential-value"},
+		kept:        []string{"mount_path: aws"},
+		configure: func(a *config.OrbAgent) {
+			a.SecretsManager.Sources.Vault.Auth = "aws"
+			a.SecretsManager.Sources.Vault.AuthArgs = map[string]any{
+				"access_key": "aws-access-key-value", "secret_key": "aws-secret-key-value", "session": "aws-session-value",
+				"mount_path": "aws",
+				"options":    map[string]any{"header": "nested-credential-value"},
+				"values":     []any{"listed-credential-value"},
+			}
+		},
+	}, {
+		// A proxy that asks for basic auth in front of Vault.
+		name:        "vault address with a user and password",
+		credentials: []string{"proxyuser", "Pr0xy-pa55word"},
+		kept:        []string{"address: https://********@vault.example.com:8200"},
+		configure: func(a *config.OrbAgent) {
+			a.SecretsManager.Sources.Vault.Address = "https://proxyuser:Pr0xy-pa55word@vault.example.com:8200"
+			a.SecretsManager.Sources.Vault.Auth = "token"
+			a.SecretsManager.Sources.Vault.AuthArgs = map[string]any{"token": "vault-token-value"}
+		},
+	}, {
+		name: "vault kubernetes",
+		kept: []string{"role: orb-agent", "service_account_file: /var/run/secrets/kubernetes.io/serviceaccount/token", "mount_path: kubernetes"},
+		configure: func(a *config.OrbAgent) {
+			a.SecretsManager.Sources.Vault.Auth = "kubernetes"
+			a.SecretsManager.Sources.Vault.AuthArgs = map[string]any{
+				"role": "orb-agent", "service_account_file": "/var/run/secrets/kubernetes.io/serviceaccount/token", "mount_path": "kubernetes",
+			}
+		},
+	}, {
+		// A custom role_id or secret_id can be all digits; written unquoted,
+		// YAML decodes it into auth_args as a number, and the login still
+		// sends it as a string.
+		name:        "vault approle written as numbers",
+		credentials: []string{"4242424242", "8675309123"},
+		configure: func(a *config.OrbAgent) {
+			a.SecretsManager.Sources.Vault.Auth = "approle"
+			a.SecretsManager.Sources.Vault.AuthArgs = map[string]any{"role_id": 4242424242, "secret_id": uint64(8675309123), "wrapping_token": false}
+		},
+	}, {
+		name:        "vault userpass password written as a number",
+		credentials: []string{"135792468"},
+		configure: func(a *config.OrbAgent) {
+			a.SecretsManager.Sources.Vault.Auth = "userpass"
+			a.SecretsManager.Sources.Vault.AuthArgs = map[string]any{"username": "agent", "password": 135792468}
+		},
+	}, {
+		name:        "vault token",
+		credentials: []string{"vault-token-value"},
+		configure: func(a *config.OrbAgent) {
+			a.SecretsManager.Sources.Vault.Auth = "token"
+			a.SecretsManager.Sources.Vault.AuthArgs = map[string]any{"token": "vault-token-value"}
+		},
+	}, {
+		name:        "vault userpass",
+		credentials: []string{"userpass-password-value"},
+		kept:        []string{"username: agent"},
+		configure: func(a *config.OrbAgent) {
+			a.SecretsManager.Sources.Vault.Auth = "userpass"
+			a.SecretsManager.Sources.Vault.AuthArgs = map[string]any{"username": "agent", "password": "userpass-password-value"}
+		},
+	}, {
+		name:        "vault ldap",
+		credentials: []string{"ldap-password-value"},
+		configure: func(a *config.OrbAgent) {
+			a.SecretsManager.Sources.Vault.Auth = "ldap"
+			a.SecretsManager.Sources.Vault.AuthArgs = map[string]any{"username": "agent", "password": "ldap-password-value"}
+		},
+	}, {
+		name:        "delinea, doppler and dsv",
+		credentials: []string{"delinea-password-value", "doppler-token-value", "dsv-client-secret-value"},
+		configure: func(a *config.OrbAgent) {
+			a.SecretsManager.Sources.Delinea.Password = "delinea-password-value"
+			a.SecretsManager.Sources.Doppler.Token = "doppler-token-value"
+			a.SecretsManager.Sources.DSV.ClientSecret = "dsv-client-secret-value"
+		},
+	}, {
+		name:        "git and fleet config sources",
+		credentials: []string{"git-password-value", "git-private-key-value", "github-app-private-key-value", "fleet-client-secret-value"},
+		configure: func(a *config.OrbAgent) {
+			a.ConfigManager.Sources.Git.Password = "git-password-value"
+			a.ConfigManager.Sources.Git.PrivateKey = "git-private-key-value"
+			a.ConfigManager.Sources.Git.GitHubApp.PrivateKey = "github-app-private-key-value"
+			a.ConfigManager.Sources.Fleet.ClientSecret = "fleet-client-secret-value"
+		},
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Config{Version: 1.0}
+			tc.configure(&cfg.OrbAgent)
+
+			result, err := fleetManager.configToSafeString(cfg)
+			require.NoError(t, err)
+			for _, credential := range tc.credentials {
+				assert.NotContains(t, result, credential)
+			}
+			if len(tc.credentials) > 0 {
+				assert.Contains(t, result, "'********'")
+			}
+			for _, line := range tc.kept {
+				assert.Contains(t, result, line)
+			}
+		})
+	}
+}
+
+// TestFleetConfigManager_ReportsTheConfigAsWritten reports the config the
+// agent handed it as written, with its secret references, not the one it
+// starts with, in which the agent resolved them; without one, the config it
+// starts with.
+func TestFleetConfigManager_ReportsTheConfigAsWritten(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	fleetManager := newFleetConfigManager(logger, &mockPolicyManagerForFleet{}, &mockBackendState{}, nil)
+	withTarget := func(target string) config.Config {
+		return config.Config{OrbAgent: config.OrbAgent{Backends: map[string]any{
+			"common": map[string]any{"diode": map[string]any{"target": target}},
+		}}}
+	}
+	resolved := withTarget("grpcs://resolved.example.com")
+
+	reported, err := fleetManager.configToSafeString(resolved)
+	require.NoError(t, err)
+	assert.Contains(t, reported, "grpcs://resolved.example.com", "without a config as written, the one it starts with")
+
+	fleetManager.ReportConfig(withTarget("${vault://secret/diode/target}"))
+	reported, err = fleetManager.configToSafeString(resolved)
+	require.NoError(t, err)
+	assert.Contains(t, reported, "${vault://secret/diode/target}")
+	assert.NotContains(t, reported, "resolved.example.com")
 }
 
 func TestFleetConfigManager_configToSafeString_DoesNotModifyOriginal(t *testing.T) {
@@ -1339,8 +1503,13 @@ func startedOnMockConnection(t *testing.T, mockConn *fleet.MockMQTTConnection) *
 type controlledTokenServer struct {
 	t            *testing.T
 	mu           sync.Mutex
-	failForCount int // requests 1..failForCount return 500; subsequent requests return a valid token
+	failForCount int // requests 1..failForCount return failStatus; subsequent requests return a valid token
+	failStatus   int // the status a failing request gets; 500 when zero
+	// script, when set, replaces failForCount: the statuses of the requests
+	// after the priming one, the last repeated; 200 answers a valid token.
+	script       []int
 	requestCount int
+	requestTimes []time.Time
 	validJWT     string
 	mqttURL      string
 }
@@ -1348,18 +1517,31 @@ type controlledTokenServer struct {
 func (s *controlledTokenServer) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	s.requestCount++
+	s.requestTimes = append(s.requestTimes, time.Now())
 	count := s.requestCount
+	failStatus := s.failStatus
+	script := s.script
+	validJWT := s.validJWT
 	s.mu.Unlock()
 
 	// Request 1 is the credential-priming GetToken call — always succeed.
 	// Requests 2..failForCount+1 fail; requests failForCount+2 onward succeed again.
-	if count > 1 && count <= s.failForCount+1 {
-		http.Error(w, "internal server error", http.StatusInternalServerError)
+	switch {
+	case count > 1 && script != nil:
+		if status := script[min(count-2, len(script)-1)]; status != http.StatusOK {
+			http.Error(w, http.StatusText(status), status)
+			return
+		}
+	case count > 1 && count <= s.failForCount+1:
+		if failStatus == 0 {
+			failStatus = http.StatusInternalServerError
+		}
+		http.Error(w, http.StatusText(failStatus), failStatus)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(fleet.TokenResponse{
-		AccessToken: s.validJWT,
+		AccessToken: validJWT,
 		MQTTURL:     s.mqttURL,
 		ExpiresIn:   3600,
 	})
@@ -1369,6 +1551,13 @@ func (s *controlledTokenServer) RequestCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.requestCount
+}
+
+// RequestTimes returns when each request arrived, the priming request first.
+func (s *controlledTokenServer) RequestTimes() []time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]time.Time(nil), s.requestTimes...)
 }
 
 // newControlledTokenServer wraps a controlledTokenServer in a TLS httptest.Server.
@@ -1465,7 +1654,7 @@ func TestFleetConfigManager_ReconnectWorker_RetriesOnTransientFailure(t *testing
 	defer cancel()
 
 	// Run worker with very short backoffs so the test completes quickly.
-	go mgr.runReconnectWorker(ctx, 10*time.Second, 5, 10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
+	go mgr.runReconnectWorker(ctx, 10*time.Second, 5, 10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond, time.Minute)
 
 	// Trigger one reconnect.
 	mgr.reconnectChan <- struct{}{}
@@ -1504,7 +1693,7 @@ func TestFleetConfigManager_ReconnectWorker_DisconnectsAfterAllRetriesFail(t *te
 
 	// maxRetries=3, very short backoffs to keep test fast.
 	const testMaxRetries = 3
-	go mgr.runReconnectWorker(ctx, 10*time.Second, testMaxRetries, 10*time.Millisecond, 50*time.Millisecond, 5*time.Second)
+	go mgr.runReconnectWorker(ctx, 10*time.Second, testMaxRetries, 10*time.Millisecond, 50*time.Millisecond, 5*time.Second, time.Minute)
 
 	mgr.reconnectChan <- struct{}{}
 
@@ -1528,7 +1717,7 @@ func TestFleetConfigManager_ReconnectWorker_ExitsOnContextCancel(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		mgr.runReconnectWorker(ctx, 10*time.Second, 3, 10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
+		mgr.runReconnectWorker(ctx, 10*time.Second, 3, 10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond, time.Minute)
 		close(done)
 	}()
 
@@ -1560,7 +1749,7 @@ func TestFleetConfigManager_ReconnectWorker_ReschedulesAfterExhaustion(t *testin
 	// maxRetries=2, very short retry delay (50ms) so the re-signal arrives quickly.
 	const testMaxRetries = 2
 	const testRetryDelay = 50 * time.Millisecond
-	go mgr.runReconnectWorker(ctx, 10*time.Second, testMaxRetries, 10*time.Millisecond, 50*time.Millisecond, testRetryDelay)
+	go mgr.runReconnectWorker(ctx, 10*time.Second, testMaxRetries, 10*time.Millisecond, 50*time.Millisecond, testRetryDelay, time.Minute)
 
 	// Send first signal; the worker will exhaust retries and schedule a re-signal.
 	mgr.reconnectChan <- struct{}{}
@@ -1591,7 +1780,7 @@ func TestFleetConfigManager_ReconnectWorker_AfterFuncSuppressedOnContextCancel(t
 	const testMaxRetries = 2
 	const testRetryDelay = 200 * time.Millisecond
 
-	go mgr.runReconnectWorker(ctx, 10*time.Second, testMaxRetries, 5*time.Millisecond, 20*time.Millisecond, testRetryDelay)
+	go mgr.runReconnectWorker(ctx, 10*time.Second, testMaxRetries, 5*time.Millisecond, 20*time.Millisecond, testRetryDelay, time.Minute)
 
 	// Trigger one reconnect attempt.
 	mgr.reconnectChan <- struct{}{}
@@ -1786,16 +1975,149 @@ func TestFleetConfigManager_ResetHandler_StopAfterResetNoDeadlock(t *testing.T) 
 		"connCtx should be cancelled after Stop() completes")
 }
 
-func TestFleetOTLPPorts_Defaults(t *testing.T) {
-	var cfg config.Config
-	assert.Equal(t, 4317, fleetOTLPGRPCPort(cfg))
-	assert.Equal(t, 4318, fleetOTLPHTTPPort(cfg))
+func TestFleetOTLPBridgePort(t *testing.T) {
+	configured := 4337
+	for name, tc := range map[string]struct {
+		configured *int
+		bindHost   string
+		want       int
+	}{
+		"configured port is kept":                     {&configured, "localhost", 4337},
+		"configured port is kept when exposed":        {&configured, "0.0.0.0", 4337},
+		"loopback bridge picks a port":                {nil, "localhost", 0},
+		"loopback IPv4 bridge picks a port":           {nil, "127.0.0.1", 0},
+		"loopback IPv6 bridge picks a port":           {nil, "::1", 0},
+		"exposed bridge keeps the default":            {nil, "0.0.0.0", 4317},
+		"exposed dual-stack bridge keeps the default": {nil, "::", 4317},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, fleetOTLPBridgePort(tc.configured, tc.bindHost, 4317))
+		})
+	}
+}
 
-	grpcPort, httpPort := 4337, 4338
+// A bridge left without ports on loopback, the default, binds two ports
+// picked free, which it reports for the backends' URLs, so agents sharing a
+// host network do not collide on fixed ones.
+func TestStartOTLPBridge_PicksFreePorts(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	mockPMgr := &mockPolicyManagerForFleet{}
+	mockPMgr.On("GetRepo").Return(nil)
+	fm := newFleetConfigManager(logger, mockPMgr, &mockBackendState{}, nil)
+
+	var cfg config.Config
+	require.NoError(t, fm.StartOTLPBridge(context.Background(), cfg))
+	t.Cleanup(func() { _ = fm.StopOTLPBridge(context.Background()) })
+
+	grpcPort, httpPort := fm.OTLPBridgePorts()
+	assert.NotZero(t, grpcPort)
+	assert.NotZero(t, httpPort)
+	assert.NotEqual(t, grpcPort, httpPort)
+	for port, bound := range map[int]string{grpcPort: fm.otlpBridge.ListenAddr(), httpPort: fm.otlpBridge.HTTPListenAddr()} {
+		_, boundPort, err := net.SplitHostPort(bound)
+		require.NoError(t, err)
+		assert.Equal(t, strconv.Itoa(port), boundPort, "the reported port is the one bound")
+		assert.NoError(t, checkBridgeReachable(context.Background(), bound), "backends dial localhost:%d", port)
+	}
+}
+
+// The backends were handed the bridge's ports once, so a bridge started
+// again binds the ports it picked the first time.
+func TestStartOTLPBridge_KeepsPickedPortsAcrossRestart(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	mockPMgr := &mockPolicyManagerForFleet{}
+	mockPMgr.On("GetRepo").Return(nil)
+	fm := newFleetConfigManager(logger, mockPMgr, &mockBackendState{}, nil)
+
+	var cfg config.Config
+	require.NoError(t, fm.StartOTLPBridge(context.Background(), cfg))
+	grpcPort, httpPort := fm.OTLPBridgePorts()
+	require.NoError(t, fm.StopOTLPBridge(context.Background()))
+
+	require.NoError(t, fm.StartOTLPBridge(context.Background(), cfg))
+	t.Cleanup(func() { _ = fm.StopOTLPBridge(context.Background()) })
+	gotGRPC, gotHTTP := fm.OTLPBridgePorts()
+	assert.Equal(t, grpcPort, gotGRPC)
+	assert.Equal(t, httpPort, gotHTTP)
+}
+
+// A configured port is bound as it is, and the port picked for the other
+// listener is never that one.
+func TestStartOTLPBridge_PicksAroundAConfiguredPort(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	mockPMgr := &mockPolicyManagerForFleet{}
+	mockPMgr.On("GetRepo").Return(nil)
+	fm := newFleetConfigManager(logger, mockPMgr, &mockBackendState{}, nil)
+
+	grpcPort, otherPort := findAvailablePort(t), findAvailablePort(t)
+	require.NotEqual(t, grpcPort, otherPort)
+	// The first pick hands back the configured port, as a released port can
+	// be handed back.
+	picks := []string{strconv.Itoa(grpcPort), strconv.Itoa(otherPort)}
+	orig := backend.PickListenPort
+	backend.PickListenPort = func(context.Context, string) (string, error) {
+		require.NotEmpty(t, picks, "more picks than expected")
+		picked := picks[0]
+		picks = picks[1:]
+		return picked, nil
+	}
+	t.Cleanup(func() { backend.PickListenPort = orig })
+
+	var cfg config.Config
 	cfg.OrbAgent.ConfigManager.Sources.Fleet.OTLPBridgeGRPCPort = &grpcPort
-	cfg.OrbAgent.ConfigManager.Sources.Fleet.OTLPBridgeHTTPPort = &httpPort
-	assert.Equal(t, 4337, fleetOTLPGRPCPort(cfg))
-	assert.Equal(t, 4338, fleetOTLPHTTPPort(cfg))
+	require.NoError(t, fm.StartOTLPBridge(context.Background(), cfg))
+	t.Cleanup(func() { _ = fm.StopOTLPBridge(context.Background()) })
+
+	gotGRPC, gotHTTP := fm.OTLPBridgePorts()
+	assert.Equal(t, grpcPort, gotGRPC)
+	assert.Equal(t, otherPort, gotHTTP, "the pick that matched the configured port is passed over")
+	assert.Empty(t, picks)
+}
+
+// stubBridgePick answers the nth pick with pick(n), counting from 1, and
+// returns the number of picks made.
+func stubBridgePick(t *testing.T, pick func(call int) (string, error)) *int {
+	t.Helper()
+	var calls int
+	orig := backend.PickListenPort
+	backend.PickListenPort = func(context.Context, string) (string, error) {
+		calls++
+		return pick(calls)
+	}
+	t.Cleanup(func() { backend.PickListenPort = orig })
+	return &calls
+}
+
+// A pick that fails fails the bridge start, binding nothing and remembering
+// no ports for a later start, not even the one picked before it.
+func TestStartOTLPBridge_PickFailureStartsNothing(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	mockPMgr := &mockPolicyManagerForFleet{}
+	mockPMgr.On("GetRepo").Return(nil)
+	fm := newFleetConfigManager(logger, mockPMgr, &mockBackendState{}, nil)
+	calls := stubBridgePick(t, func(call int) (string, error) {
+		if call == 1 {
+			return "40001", nil
+		}
+		return "", fmt.Errorf("%w: nothing free", backend.ErrListenAddrInUse)
+	})
+
+	err := fm.StartOTLPBridge(context.Background(), config.Config{})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, backend.ErrListenAddrInUse)
+	assert.Equal(t, 2, *calls, "the gRPC pick succeeded and the HTTP pick failed")
+	assert.Nil(t, fm.otlpBridge)
+	grpcPort, httpPort := fm.OTLPBridgePorts()
+	assert.Zero(t, grpcPort)
+	assert.Zero(t, httpPort)
+}
+
+func TestPickOTLPBridgePort_GivesUpWhenEveryPickIsTaken(t *testing.T) {
+	calls := stubBridgePick(t, func(int) (string, error) { return "40001", nil })
+
+	_, err := pickOTLPBridgePort(context.Background(), 40001)
+	require.Error(t, err)
+	assert.Equal(t, 3, *calls)
 }
 
 func TestStartOTLPBridge_BindHost(t *testing.T) {
@@ -1904,9 +2226,11 @@ func TestFleetOTLPBridgeLimits(t *testing.T) {
 	require.NoError(t, err, "exactly one message at the default cap is enough")
 	assert.Equal(t, int64(otlpbridge.DefaultMaxMessageBytes), pending)
 
-	cfg := fleetOTLPBridgeConfig("localhost", 4317, 4318, 2<<20, 32<<20)
+	cfg := fleetOTLPBridgeConfig("localhost", 4317, 4318, 2<<20, 32<<20, false)
 	assert.Equal(t, 2<<20, cfg.MaxMessageBytes)
 	assert.Equal(t, int64(32<<20), cfg.MaxPendingBytes)
+	assert.False(t, cfg.ForwardLogs)
+	assert.True(t, fleetOTLPBridgeConfig("localhost", 4317, 4318, 2<<20, 32<<20, true).ForwardLogs)
 }
 
 // A reconnect signal that is already queued when shutdown begins is dropped:

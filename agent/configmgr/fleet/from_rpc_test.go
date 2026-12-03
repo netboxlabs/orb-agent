@@ -64,6 +64,8 @@ func (m *mockPolicyManager) RemovePolicy(policyID string, policyName string, beN
 
 func (m *mockPolicyManager) SetStarter(_ policymgr.BackendStarter) {}
 
+func (m *mockPolicyManager) BackendProcessReplaced(string) {}
+
 // mockPolicyRepo implements the PolicyRepo interface for testing
 type mockPolicyRepo struct {
 	mock.Mock
@@ -124,6 +126,21 @@ func (m *mockPolicyRepo) EnsureGroupID(policyID string, agentGroupID string) err
 
 func (m *mockPolicyRepo) UpdateRuns(policyName string, runs []policies.RunData) error {
 	args := m.Called(policyName, runs)
+	return args.Error(0)
+}
+
+func (m *mockPolicyRepo) UpdateRunsWith(policyName string, runs []policies.RunData, _ func(string, []policies.RunData) []policies.RunData) error {
+	args := m.Called(policyName, runs)
+	return args.Error(0)
+}
+
+func (m *mockPolicyRepo) UpdateCollectionError(policyName string, message string, at time.Time) error {
+	args := m.Called(policyName, message, at)
+	return args.Error(0)
+}
+
+func (m *mockPolicyRepo) UpdateCollectionErrorWith(policyName string, message string, _ func(string, string) string) error {
+	args := m.Called(policyName, message)
 	return args.Error(0)
 }
 

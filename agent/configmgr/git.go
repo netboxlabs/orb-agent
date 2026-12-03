@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/go-co-op/gocron/v2"
 	gitv5 "github.com/go-git/go-git/v5"
@@ -24,6 +26,7 @@ import (
 	"github.com/netboxlabs/orb-agent/agent/backend"
 	"github.com/netboxlabs/orb-agent/agent/config"
 	"github.com/netboxlabs/orb-agent/agent/policymgr"
+	"github.com/netboxlabs/orb-agent/agent/redact"
 )
 
 var _ Manager = (*gitConfigManager)(nil)
@@ -36,7 +39,6 @@ type gitConfigManager struct {
 	repo             *gitv5.Repository
 	lastRef          plumbing.Hash
 	authMethod       transport.AuthMethod
-	version          int32
 	matchPolicyPaths []string
 	namespace        uuid.UUID
 	tempDir          string         // non-empty when using system git fallback (Azure DevOps)
@@ -69,6 +71,83 @@ func (gc *gitConfigManager) annotateAuthError(err error) error {
 	}
 	if mintErr := gc.githubApp.lastError(); mintErr != nil {
 		return fmt.Errorf("%w (github_app token refresh also failed: %v)", err, mintErr)
+	}
+	return err
+}
+
+// requireReadableUserInfo refuses a URL whose credential no parser reads as
+// user info, but as a host or a port, which go-git and git would look up and
+// quote in their errors: user info that holds an unescaped / ? or #, or a %
+// that starts no escape, and user info in a URL with no scheme. Such a URL
+// cannot reach the repository. The error masks all of it before its last @.
+// An @ in a path is not refused: it is not user info. Neither is a URL Go
+// cannot parse for another reason: system git may take it, and go-git's
+// error names the cause.
+func requireReadableUserInfo(rawURL string) error {
+	if !strings.Contains(rawURL, "@") {
+		return nil
+	}
+	var start int
+	switch scheme := strings.Index(rawURL, "://"); {
+	case scheme >= 0:
+		start = scheme + len("://")
+		if !userInfoSpills(rawURL, authority(rawURL[start:])) {
+			return nil
+		}
+	case strings.HasPrefix(rawURL, "//"):
+		start = len("//")
+		if !strings.Contains(authority(rawURL[start:]), "@") {
+			return nil
+		}
+	default:
+		// An scp-like URL, user@host:path, has no : before its @ and one
+		// after it. Without that : git and go-git read it as a local path.
+		head, _, _ := strings.Cut(rawURL, "/")
+		if at := strings.LastIndex(head, "@"); at < 0 || !strings.Contains(head[:at], ":") && strings.Contains(head[at:], ":") {
+			return nil
+		}
+	}
+	masked := rawURL[:start] + redact.MaskedSecret + rawURL[strings.LastIndex(rawURL, "@"):]
+	return fmt.Errorf("url %q: what comes before its last @ is not read as user info; percent-encode each "+
+		"/ ? # or %% in its user and password, and give it a scheme, as in https://", masked)
+}
+
+// userInfoSpills reports whether the user info of rawURL, a URL with a scheme
+// and the given authority, is read as part of something else.
+func userInfoSpills(rawURL, authority string) bool {
+	u, err := url.Parse(rawURL)
+	var escapeErr url.EscapeError
+	switch {
+	case err == nil:
+		return u.User == nil && strings.Contains(u.RawQuery+u.Fragment, "@")
+	case errors.As(err, &escapeErr):
+		at := strings.LastIndex(authority, "@")
+		return at >= 0 && strings.Contains(authority[:at], string(escapeErr))
+	default:
+		// The @ is past the authority: the credential is read as its host,
+		// or as a port.
+		return !strings.Contains(authority, "@")
+	}
+}
+
+// authority returns what s, a URL from after its //, holds before its path,
+// query or fragment.
+func authority(s string) string {
+	if end := strings.IndexAny(s, "/?#"); end >= 0 {
+		return s[:end]
+	}
+	return s
+}
+
+// maskURLIn returns err with the user info of the repository URL masked
+// wherever its message writes the URL: go-git's errors write the URL of the
+// request they failed, and git's write the URL it asks a password for.
+func (gc *gitConfigManager) maskURLIn(err error) error {
+	if err == nil {
+		return nil
+	}
+	if msg := redact.URLIn(err.Error(), gc.config.URL); msg != err.Error() {
+		return errors.New(msg)
 	}
 	return err
 }
@@ -157,6 +236,10 @@ func (gc *gitConfigManager) removePolicies(policiesByPath map[policyPath]policyD
 	}
 }
 
+// applyPolicies hands each policy to the policy manager. A policy it does
+// not hold yet goes as version 1, which the policy manager applies as a new
+// policy; one it holds goes as the version after the stored one, which the
+// policy manager applies as an update.
 func (gc *gitConfigManager) applyPolicies(policies policyData, backends map[string]backend.Backend) error {
 	for beName, policy := range policies {
 		if _, ok := backends[beName]; !ok {
@@ -164,13 +247,17 @@ func (gc *gitConfigManager) applyPolicies(policies policyData, backends map[stri
 		}
 		for pName, data := range policy {
 			policyID := uuid.NewSHA1(gc.namespace, []byte(pName+beName)).String()
+			version := int32(1)
+			if stored, err := gc.pMgr.GetRepo().Get(policyID); err == nil {
+				version = stored.Version + 1
+			}
 			payload := config.PolicyPayload{
 				ID:        policyID,
 				Action:    "manage",
 				Name:      pName,
 				DatasetID: uuid.NewString(),
 				Backend:   beName,
-				Version:   gc.version,
+				Version:   version,
 				Data:      data,
 			}
 			gc.pMgr.ManagePolicy(payload)
@@ -251,7 +338,7 @@ func (gc *gitConfigManager) schedule(cfg config.Config, backends map[string]back
 	if gc.tempDir != "" {
 		// Azure DevOps fallback: use system git
 		if err := gc.fetchWithSystemGit(); err != nil {
-			gc.logger.Error("Failed to fetch latest changes", "error", err)
+			gc.logger.Error("Failed to fetch latest changes", "error", gc.maskURLIn(err))
 			return
 		}
 	} else {
@@ -262,7 +349,7 @@ func (gc *gitConfigManager) schedule(cfg config.Config, backends map[string]back
 			RefSpecs:        []gitconfig.RefSpec{"refs/heads/*:refs/heads/*"},
 		})
 		if err != nil && err != gitv5.NoErrAlreadyUpToDate {
-			gc.logger.Error("Failed to fetch latest changes", "error", gc.annotateAuthError(err))
+			gc.logger.Error("Failed to fetch latest changes", "error", gc.maskURLIn(gc.annotateAuthError(err)))
 			return
 		}
 	}
@@ -332,14 +419,11 @@ func (gc *gitConfigManager) schedule(cfg config.Config, backends map[string]back
 	}
 
 	// Check if selector.yaml or policies has changed
-	changed := false
+	changed := make(map[string]bool, len(changes))
 	for _, change := range changes {
-		if change.To.Name == "selector.yaml" || slices.Contains(matchingPolicies, change.To.Name) {
-			changed = true
-			break
-		}
+		changed[change.To.Name] = true
 	}
-	if !changed {
+	if !changed["selector.yaml"] && !slices.ContainsFunc(matchingPolicies, func(path string) bool { return changed[path] }) {
 		gc.logger.Info("No changes in selector.yaml or policies")
 		return
 	}
@@ -353,36 +437,31 @@ func (gc *gitConfigManager) schedule(cfg config.Config, backends map[string]back
 	// Remove policies that are not in the matching policies
 	gc.removePolicies(policiesByPath)
 
-	// Apply new policies
-	for _, policy := range matchingPolicies {
-		if slices.Contains(gc.matchPolicyPaths, policy) {
+	// Apply the files the selector now matches and did not before, and the
+	// matched files this commit changed, each once: a file can be both, and a
+	// policy sent twice is applied as a new policy and then, at once, as an
+	// update of itself.
+	for _, path := range matchingPolicies {
+		if slices.Contains(gc.matchPolicyPaths, path) && !changed[path] {
 			continue
 		}
-		policies := policiesByPath[policyPath(policy)]
-		if err = gc.applyPolicies(policies, backends); err != nil {
+		if err = gc.applyPolicies(policiesByPath[policyPath(path)], backends); err != nil {
 			gc.logger.Error("failed to apply policies", "error", err)
 		}
 	}
 
 	gc.matchPolicyPaths = matchingPolicies
-
-	// Apply only changed policies
-	gc.version++
-	for _, change := range changes {
-		for path, policies := range policiesByPath {
-			if change.To.Name == string(path) {
-				if err = gc.applyPolicies(policies, backends); err != nil {
-					gc.logger.Error("Failed to apply policies", "error", err)
-				}
-			}
-		}
-	}
 }
 
+// Start clones the repository and applies the policies its selector.yaml
+// matches. Its error masks the user info of the repository URL.
 func (gc *gitConfigManager) Start(ctx context.Context, cfg config.Config, backends map[string]backend.Backend) error {
+	return gc.maskURLIn(gc.start(ctx, cfg, backends))
+}
+
+func (gc *gitConfigManager) start(ctx context.Context, cfg config.Config, backends map[string]backend.Backend) error {
 	var err error
 	var startOK bool
-	gc.version = 1
 	gc.config = cfg.OrbAgent.ConfigManager.Sources.Git
 
 	if gc.config.URL == "" {
@@ -390,6 +469,9 @@ func (gc *gitConfigManager) Start(ctx context.Context, cfg config.Config, backen
 	}
 	gc.config.URL, err = config.ResolveEnv(gc.config.URL)
 	if err != nil {
+		return err
+	}
+	if err = requireReadableUserInfo(gc.config.URL); err != nil {
 		return err
 	}
 
@@ -416,7 +498,7 @@ func (gc *gitConfigManager) Start(ctx context.Context, cfg config.Config, backen
 		if err = requireGitHubHTTPSURL(gc.config.URL); err != nil {
 			return err
 		}
-		if gc.githubApp, err = newGitHubAppAuth(gc.logger, gc.config.GitHubApp, gc.config.SkipTLS); err != nil {
+		if gc.githubApp, err = newGitHubAppAuth(gc.logger, gc.config.URL, gc.config.GitHubApp, gc.config.SkipTLS); err != nil {
 			return err
 		}
 		// Mint once now so a bad key, app id or installation id fails startup with
@@ -440,7 +522,7 @@ func (gc *gitConfigManager) Start(ctx context.Context, cfg config.Config, backen
 	var branchName string
 
 	if IsAzureDevOpsURL(gc.config.URL) {
-		gc.logger.Info("Azure DevOps URL detected, using system git fallback", "url", gc.config.URL)
+		gc.logger.Info("Azure DevOps URL detected, using system git fallback", "url", redact.URL(gc.config.URL))
 		branchName = gc.config.Branch // may be empty; cloneWithSystemGit handles that
 
 		var dir string
@@ -516,7 +598,7 @@ func (gc *gitConfigManager) Start(ctx context.Context, cfg config.Config, backen
 			}
 		}
 
-		gc.logger.Info("cloning repository", "url", gc.config.URL, "branch", branchName)
+		gc.logger.Info("cloning repository", "url", redact.URL(gc.config.URL), "branch", branchName)
 
 		// Now clone the repository with the determined branch
 		gc.repo, err = gitv5.Clone(memory.NewStorage(), nil, &gitv5.CloneOptions{

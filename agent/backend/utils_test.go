@@ -58,6 +58,27 @@ func TestGetRunningStatus_ProcessError(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// A process a signal ended, or one that never started, is gone: the error
+// says so through ErrProcessEnded and keeps the process's own text.
+func TestGetRunningStatus_ProcessErrorMarksTheProcessEnded(t *testing.T) {
+	proc := &mockCommander{status: backend.CmdStatus{Error: errors.New("signal: killed"), StopTs: time.Now().UnixNano()}}
+	status, detail, err := backend.GetRunningStatus(proc)
+	assert.Equal(t, backend.BackendError, status)
+	assert.Equal(t, "process error: signal: killed", detail)
+	require.ErrorIs(t, err, backend.ErrProcessEnded)
+	assert.EqualError(t, err, "signal: killed")
+	assert.True(t, backend.ProcessEnded(status, err))
+}
+
+// ProcessEnded tells a process that is gone from one that runs but does not
+// answer its API, which reports BackendError with an error of its own.
+func TestProcessEnded(t *testing.T) {
+	assert.True(t, backend.ProcessEnded(backend.Offline, nil), "a process that exited")
+	assert.False(t, backend.ProcessEnded(backend.BackendError, errors.New("connection refused")), "a process whose API does not answer")
+	assert.False(t, backend.ProcessEnded(backend.Running, nil))
+	assert.False(t, backend.ProcessEnded(backend.Unknown, nil), "a backend never started")
+}
+
 func TestGetRunningStatus_Complete(t *testing.T) {
 	proc := &mockCommander{status: backend.CmdStatus{Complete: true}}
 	status, detail, _ := backend.GetRunningStatus(proc)
@@ -93,6 +114,34 @@ func TestCommonRequest_Non2xxReturnsHTTPError(t *testing.T) {
 	require.ErrorAs(t, err, &httpErr)
 	assert.Equal(t, http.StatusNotFound, httpErr.StatusCode)
 	assert.Contains(t, err.Error(), "404 policy 'test-job' not found")
+}
+
+// TestCommonRequest_Non2xxJSONWithoutTheMessageKeyReturnsHTTPError answers
+// with a JSON body that does not carry the key the caller reads the message
+// from. It is still a refusal: before, CommonRequest went on to decode the
+// already-read body as the response and reported success, so a policy the
+// backend refused was recorded as applied.
+func TestCommonRequest_Non2xxJSONWithoutTheMessageKeyReturnsHTTPError(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	proc := &mockCommander{status: backend.CmdStatus{PID: 123}}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"message":"retries: must be an integer"}`))
+	}))
+	defer srv.Close()
+
+	var resp any
+	err := backend.CommonRequest("testbackend", proc, logger, srv.URL, &resp,
+		http.MethodPost, http.NoBody, "application/x-yaml", 5, "detail")
+
+	require.Error(t, err)
+	var httpErr *backend.HTTPError
+	require.ErrorAs(t, err, &httpErr)
+	assert.Equal(t, http.StatusUnprocessableEntity, httpErr.StatusCode)
+	assert.Equal(t, `422 {"message":"retries: must be an integer"}`, err.Error(), "the body says why")
+	assert.Nil(t, resp, "a refusal is not decoded as the response")
 }
 
 func TestCommonRequest_Non2xxEmptyBodyReturnsHTTPError(t *testing.T) {

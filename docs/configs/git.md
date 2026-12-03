@@ -40,6 +40,9 @@ orb:
         password: ${GIT_TOKEN}
         skip_tls: false  # optional; set true for self-signed certificates
 ```
+A password or token can also be written in the URL itself, as in `https://git-user:<token>@host/repo.git`, `https://<token>:x-oauth-basic@github.com/org/repo.git` or `https://<token>@host/repo.git`. The agent masks the URL's user and password together, as `https://********@host/repo.git`, wherever it logs the URL or an error that quotes it. A `/`, `?`, `#` or `%` in the user or the password must be percent-encoded (`%2F`, `%3F`, `%23`, `%25`), and a URL that carries a user or password needs its scheme, as in `https://`. Without that, the credential is read as the host, the port or the path, and the URL cannot reach the repository. The agent refuses such a URL at startup, with an error that quotes it masked, except when a `/` in the credential makes its `@` look like one in a path: that URL is taken, and the part of the credential before the `/` is looked up as the host. A `git` source that is not the active one is still part of the configuration the agent reports, where such a URL, as `<token>:x-oauth-basic@github.com:org/repo.git`, is masked before its last `@`: `********@github.com:org/repo.git`. `${GIT_TOKEN}` is expanded only as the whole value of `url`, not inside it. A URL with an `@` in its path is logged with everything between its `//` and its last `@` masked: the agent cannot tell that `@` from one that ends a token holding a `/`. `auth: basic` with `password: ${GIT_TOKEN}` keeps the token out of the URL.
+
+`username` is not a secret: the configuration the agent reports shows it as written. Write a token in `password`, which is masked, not in `username`. A URL's user is masked with its password only because a URL can carry a token as its user, as `https://<token>@host/repo.git` does, and the agent cannot tell that token from a user name.
 
 **SSH authentication** (private key):
 ```yaml
@@ -55,7 +58,7 @@ orb:
         private_key: /opt/orb/id_ed25519
         password: ${SSH_PASSPHRASE}  # optional; omit if the key is unprotected
 ```
-See [SSH Authentication](#ssh-authentication) below for the required `known_hosts` setup.
+See [SSH Authentication](#ssh-authentication) below for the required `known_hosts` setup. The user of an SSH URL is masked like a token in an https URL, so this one is logged as `********@github.com:myorg/policyrepo.git`.
 
 **GitHub App authentication** (short-lived installation tokens, github.com only):
 ```yaml
@@ -81,13 +84,13 @@ See [GitHub App Authentication](#github-app-authentication) below for how to cre
 | schedule | cron format | no  |  If defined, it will execute fetch remote changes on cron schedule time. If not defined, it will execute the match and apply policies only once  |
 | branch | string | no  |  the git branch that should be used by the agent. If not specified, the default branch will be used   |
 | auth | string | no | it can be 'basic', 'ssh' or 'github_app'. The basic authentication supports both password or token. If not specified, no auth will be used (public repository) |
-| username | string | no | username used for authentication |
+| username | string | no | username used for authentication; reported as written, not masked |
 | password | string | no | the password used for authentication. If the auth method is 'basic' it should contain the password or auth token. If the method is 'ssh' it should contain the passphrase for the private key file (leave empty for unprotected keys) |
 | private_key | string | no | the path to the SSH private key file |
 | skip_tls | bool | no | skip TLS certificate verification when connecting to the repository (default: false). Useful for self-signed or private CA certificates |
 | github_app.client_id | string | yes, when auth is 'github_app' | the GitHub App's Client ID (preferred) or its numeric App ID |
 | github_app.installation_id | string | yes, when auth is 'github_app' | the numeric id of the app's installation on the account that owns the repository |
-| github_app.private_key | string | yes, when auth is 'github_app' | the path to the app's `.pem` private key, or the PEM content itself |
+| github_app.private_key | string | yes, when auth is 'github_app' | the path to the app's `.pem` private key, or the whole PEM document, with its `-----BEGIN` line |
 
 ## SSH Authentication
 
@@ -187,6 +190,8 @@ environment variable or a secrets manager without ever being written to disk:
           # private_key: ${vault://secret/github-app#pem}
 ```
 
+Content given this way must be the whole PEM document, with its `-----BEGIN` and `-----END` lines. A value without a `-----BEGIN` line is read as a path. When nothing is there, the error quotes the value only if it ends in `.pem` or `.key`, as a path does and key material never does; otherwise it says only why the value could not be read.
+
 Both PKCS#1 (`-----BEGIN RSA PRIVATE KEY-----`, what GitHub issues) and PKCS#8
 (`-----BEGIN PRIVATE KEY-----`) are accepted. Passphrase-protected keys are not; decrypt first with
 `openssl rsa -in key.pem -out key-decrypted.pem`.
@@ -208,6 +213,7 @@ automatically once fewer than five minutes of validity remain. There is nothing 
 | `GitHub refused the token request (HTTP 403…)` | The app is suspended, blocked by an org policy, or rate limited. |
 | Clone fails with 404 after a successful token mint | The app is installed on the account but the policy repo was not selected during installation. |
 | `holds an OpenSSH key, not a GitHub App key` | `private_key` points at an SSH key instead of the app's `.pem`. |
+| `failed to read private_key: it has no -----BEGIN line` | `private_key` is neither the path of the app's `.pem` nor the whole PEM document, for example key content that lost its `-----BEGIN` line on its way into an environment variable or a secret. |
 
 > **Note:** `skip_tls: true` also disables TLS verification for the api.github.com token exchange, not
 > just for the git connection.
@@ -384,3 +390,17 @@ device_discovery:
         username: admin
         password: ${PASS}
 ```
+
+## How Changes Are Applied
+
+At startup the agent clones the repository and applies every policy the selector matches, each once, as a new policy at version 1.
+
+With `schedule` set, the agent fetches the branch on that schedule. Each poll compares the head of the branch with the commit the agent last read and applies the difference between the two, so several commits pushed between two polls are applied as one change. A poll whose difference touches neither `selector.yaml` nor a policy file the selector matches applies nothing. Otherwise the poll applies the difference this way:
+
+- A policy that is no longer in a matched file, or whose file the selector no longer matches, is removed from its backend.
+- Each policy in a file the selector matches for the first time, or in a matched file the difference changes, is sent once:
+  - A policy the agent does not have yet is applied as a new policy, at version 1. Nothing is removed first.
+  - A policy the agent already has is updated, at its next version. If the policy is on its backend, or may be, the backend removes it, then applies the new version. If the agent knows the backend holds nothing of it, the new version is applied without a removal: the policy has not reached the backend yet, the agent has stopped it there because a secret it uses no longer resolves, or a restart has taken it off the backend. This includes every policy in a changed file, even one whose own content did not change.
+- Policies in matched files the difference does not change are not sent again.
+
+A backend declared with `start_mode: on_demand` is started by its first policy, and is handed the policies sent to it meanwhile once it is running. Each of them is still applied as a new policy, without a removal first.

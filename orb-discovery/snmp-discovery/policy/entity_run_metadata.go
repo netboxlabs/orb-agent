@@ -4,6 +4,8 @@ import (
 	"unsafe"
 
 	"github.com/netboxlabs/diode-sdk-go/diode"
+
+	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/config"
 )
 
 // annotateDeviceWithSourceMatch sets source_match metadata on the *diode.Device
@@ -11,6 +13,15 @@ import (
 // or via IPAddress→Interface.Device. This covers the shapes produced by
 // MapObjectIDsToEntity; deeper links (Interface.Parent/Bridge/Lag,
 // IPAddress.NatInside) are not traversed.
+//
+// It also drops a VLAN group or prefix scope that rests on the placeholder
+// site. The VLANs are sent without a site, so the plugin matches them by VID
+// within their group; scoped to the placeholder, that group holds the VLANs
+// targets without netbox_id send there, and NetBox refuses those on an
+// interface of a device in another site. Interfaces carry the same VLANs as
+// the batch, so the top-level ones are enough. The plugin matches a prefix on
+// its network and VRF alone, so a placeholder scope would move a prefix NetBox
+// already has.
 func annotateDeviceWithSourceMatch(entities []diode.Entity, netboxID int) {
 	seen := make(map[unsafe.Pointer]struct{})
 	for _, e := range entities {
@@ -35,9 +46,18 @@ func annotateDeviceWithSourceMatch(entities []diode.Entity, netboxID int) {
 			}
 		case *diode.VirtualChassis:
 			// Top-level VC carries the master ref that needs source_match
-			// for unique_master matcher resolution.
-			if v != nil {
-				setDeviceSourceMatch(v.Master, netboxID, seen)
+			// for unique_master matcher resolution. That ref carries the
+			// master's VcPosition, so it is stamped without the member check.
+			if v != nil && v.Master != nil {
+				stampSourceMatch(v.Master, netboxID, seen)
+			}
+		case *diode.VLAN:
+			if v != nil && v.Group != nil && scopeIsPlaceholder(v.Group.Scope) {
+				v.Group.Scope = nil
+			}
+		case *diode.Prefix:
+			if v != nil && scopeIsPlaceholder(v.Scope) {
+				v.Scope = nil
 			}
 		}
 	}
@@ -54,6 +74,17 @@ func setDeviceSourceMatch(d *diode.Device, netboxID int, seen map[unsafe.Pointer
 	if d.VcPosition != nil {
 		return
 	}
+	stampSourceMatch(d, netboxID, seen)
+}
+
+// stampSourceMatch sets source_match on d once per batch, and drops the
+// placeholder site and role from it.
+//
+// A device sent with netbox_id is updated, never created, and the plugin
+// applies every field the payload carries. The placeholders stand in for a
+// site and role the policy never set, so sending them would move the device
+// to them; without them it keeps its own.
+func stampSourceMatch(d *diode.Device, netboxID int, seen map[unsafe.Pointer]struct{}) {
 	p := unsafe.Pointer(d)
 	if _, ok := seen[p]; ok {
 		return
@@ -63,6 +94,58 @@ func setDeviceSourceMatch(d *diode.Device, netboxID int, seen map[unsafe.Pointer
 		d.Metadata = make(diode.Metadata)
 	}
 	d.Metadata["source_match"] = diode.Metadata{"netbox_id": netboxID}
+	dropPlaceholders(d)
+}
+
+// dropPlaceholders clears the placeholder site and role on d, and the
+// placeholder site on its location and rack, which take the device's. The
+// location and rack are copied rather than changed, since stack members share
+// the location and keep theirs.
+func dropPlaceholders(d *diode.Device) {
+	if d.Site != nil && isPlaceholder(d.Site.Name) {
+		d.Site = nil
+	}
+	if d.Role != nil && isPlaceholder(d.Role.Name) {
+		d.Role = nil
+	}
+	d.Location = withoutPlaceholderSite(d.Location)
+	if d.Rack != nil {
+		rack := *d.Rack
+		if rack.Site != nil && isPlaceholder(rack.Site.Name) {
+			rack.Site = nil
+		}
+		rack.Location = withoutPlaceholderSite(rack.Location)
+		d.Rack = &rack
+	}
+}
+
+// withoutPlaceholderSite returns loc, or a copy of it without its site when
+// that is the placeholder.
+func withoutPlaceholderSite(loc *diode.Location) *diode.Location {
+	if loc == nil || loc.Site == nil || !isPlaceholder(loc.Site.Name) {
+		return loc
+	}
+	copied := *loc
+	copied.Site = nil
+	return &copied
+}
+
+// scopeIsPlaceholder reports whether a scope is the placeholder site or a
+// location in it. A location is unique only within its site: sent without
+// it, the plugin looks it up by its name in any site and cannot create it, so
+// the scope is dropped whole.
+func scopeIsPlaceholder(scope any) bool {
+	switch s := scope.(type) {
+	case *diode.Site:
+		return s != nil && isPlaceholder(s.Name)
+	case *diode.Location:
+		return s != nil && s.Site != nil && isPlaceholder(s.Site.Name)
+	}
+	return false
+}
+
+func isPlaceholder(name *string) bool {
+	return name != nil && *name == config.UndefinedPlaceholder
 }
 
 // annotateEntitiesWithRunID sets per-entity Diode metadata key "run_id" on each entity
@@ -73,6 +156,11 @@ func annotateEntitiesWithRunID(entities []diode.Entity, runID string) {
 		switch v := e.(type) {
 		case *diode.Device:
 			annotateDevice(v, runID, seen)
+			// A member's ref to its chassis master is not the VC entity's
+			// own master ref, so it is annotated here.
+			if v.VirtualChassis != nil && v.VirtualChassis.Master != nil {
+				annotateDevice(v.VirtualChassis.Master, runID, seen)
+			}
 		case *diode.Interface:
 			annotateInterface(v, runID, seen)
 		case *diode.IPAddress:

@@ -22,11 +22,15 @@ import (
 	"github.com/netboxlabs/orb-agent/agent/redact"
 )
 
-var _ backend.Backend = (*snmpTelemetryBackend)(nil)
+var (
+	_ backend.Backend             = (*snmpTelemetryBackend)(nil)
+	_ backend.PolicyErrorProvider = (*snmpTelemetryBackend)(nil)
+)
 
 const (
 	versionTimeout      = 2
 	capabilitiesTimeout = 5
+	policyStatusTimeout = 5
 	// The binary's DELETE blocks on the policy's scheduler shutdown, which it
 	// bounds at 24 seconds, and a POST for a name still stopping waits on that
 	// same shutdown; both timeouts clear that bound.
@@ -52,18 +56,18 @@ var stopProcess = backend.StopProcess
 // OTLP. Every metric leaves over OTLP, so the backend refuses to configure
 // without common.otlp.grpc rather than start a process with nowhere to export.
 //
-// It does not implement backend.PolicyStatusProvider. The agent uses that
-// provider only to feed each policy's runs into the policy repo, and a
-// telemetry policy is a continuous collector with no runs to report: its
-// status carries a name, a state and a last error. Implementing the provider
-// would poll the status endpoint every cycle to update nothing.
+// It does not implement backend.PolicyStatusProvider, which feeds each
+// policy's runs into the policy repo: a telemetry policy is a continuous
+// collector with no runs to report. It implements backend.PolicyErrorProvider
+// instead, since the status of each of its policies carries the error of the
+// policy's last collection.
 type snmpTelemetryBackend struct {
 	logger     *slog.Logger
 	policyRepo policies.PolicyRepo
 	exec       string
 
 	apiHost     string
-	apiPort     string
+	apiPort     backend.APIPort
 	apiProtocol string
 
 	otelEndpoint string
@@ -121,12 +125,13 @@ func readHost(cfg map[string]any) (string, error) {
 }
 
 // readPort reads the API port as the binary's integer flag takes it. Absent,
-// null or empty keeps the default; anything the flag would reject is refused
-// here rather than at the binary's startup, which the agent would repeat.
+// null or empty reads as empty, which leaves the port to backend.APIPort;
+// anything the flag would reject is refused here rather than at the binary's
+// startup, which the agent would repeat.
 func readPort(cfg map[string]any) (string, error) {
 	v, prs := cfg["port"]
 	if !prs || v == nil || v == "" {
-		return defaultAPIPort, nil
+		return "", nil
 	}
 	var n int
 	switch val := v.(type) {
@@ -272,7 +277,7 @@ func (d *snmpTelemetryBackend) Configure(logger *slog.Logger, repo policies.Poli
 	d.logger = logger.With("backend", "snmp_telemetry")
 	d.policyRepo = repo
 	d.apiHost = st.apiHost
-	d.apiPort = st.apiPort
+	d.apiPort.Configure(st.apiPort, st.apiHost, defaultAPIPort)
 	d.otelEndpoint = st.otelEndpoint
 	d.otelExportPeriod = st.otelExportPeriod
 	d.logLevel = st.logLevel
@@ -281,7 +286,9 @@ func (d *snmpTelemetryBackend) Configure(logger *slog.Logger, repo policies.Poli
 	d.profilesRoot = st.profilesRoot
 	d.profilesDir = st.profilesDir
 
-	d.logger.Info("snmp-telemetry using OTLP endpoint", "endpoint", d.otelEndpoint)
+	// A collector URL can carry a login, as user:password@host, with or
+	// without a scheme: it is logged with its user info masked.
+	d.logger.Info("snmp-telemetry using OTLP endpoint", "endpoint", redact.Endpoint(d.otelEndpoint))
 
 	return nil
 }
@@ -348,7 +355,7 @@ func readSettings(cfg map[string]any, common config.BackendCommons) (settings, e
 // apiURL joins the API address the way the binary binds it, so an IPv6 host
 // is bracketed.
 func (d *snmpTelemetryBackend) apiURL(path string) string {
-	return fmt.Sprintf("%s://%s/api/v1/%s", d.apiProtocol, net.JoinHostPort(d.apiHost, d.apiPort), path)
+	return fmt.Sprintf("%s://%s/api/v1/%s", d.apiProtocol, net.JoinHostPort(d.apiHost, d.apiPort.Get()), path)
 }
 
 func (d *snmpTelemetryBackend) Version() (string, error) {
@@ -367,7 +374,7 @@ func (d *snmpTelemetryBackend) Version() (string, error) {
 func (d *snmpTelemetryBackend) buildArgs() []string {
 	args := []string{
 		"--host", d.apiHost,
-		"--port", d.apiPort,
+		"--port", d.apiPort.Get(),
 		"--otel-endpoint", d.otelEndpoint,
 	}
 	optional := []struct{ flag, value string }{
@@ -397,6 +404,10 @@ func (d *snmpTelemetryBackend) Start(ctx context.Context, cancelFunc context.Can
 	d.cancelFunc = cancelFunc
 	d.ctx = ctx
 
+	if _, err := d.apiPort.ForStart(ctx, d.apiHost); err != nil {
+		return fmt.Errorf("snmp-telemetry: %w", err)
+	}
+
 	args := d.buildArgs()
 
 	d.logger.Info("snmp-telemetry startup", "arguments", redact.Args(args))
@@ -408,7 +419,7 @@ func (d *snmpTelemetryBackend) Start(ctx context.Context, cancelFunc context.Can
 		NameUnderscore: "snmp_telemetry",
 		Exec:           d.exec,
 		Args:           args,
-		ListenAddr:     net.JoinHostPort(d.apiHost, d.apiPort),
+		ListenAddr:     net.JoinHostPort(d.apiHost, d.apiPort.Get()),
 		LogLine:        d.logLineAdapter,
 		SetProc: func(p backend.Commander, ch <-chan backend.CmdStatus) {
 			d.proc = p
@@ -504,6 +515,23 @@ func (d *snmpTelemetryBackend) GetCapabilities() (map[string]any, error) {
 		return nil, err
 	}
 	return caps, nil
+}
+
+// GetPolicyErrors reads the binary's status: each policy it runs, with
+// last_error and last_error_at set while the policy runs with errors
+// (running_with_errors).
+func (d *snmpTelemetryBackend) GetPolicyErrors() (map[string]backend.PolicyError, error) {
+	var resp backend.StatusResponse
+	err := backend.CommonRequest("snmp-telemetry", d.proc, d.logger, d.apiURL("status"), &resp, http.MethodGet,
+		http.NoBody, "application/json", policyStatusTimeout, "detail")
+	if err != nil {
+		return nil, err
+	}
+	errs := make(map[string]backend.PolicyError, len(resp.Policies))
+	for _, policy := range resp.Policies {
+		errs[policy.Name] = backend.PolicyError{Message: policy.LastError, At: policy.LastErrorAt}
+	}
+	return errs, nil
 }
 
 func (d *snmpTelemetryBackend) GetRunningStatus() (backend.RunningStatus, string, error) {

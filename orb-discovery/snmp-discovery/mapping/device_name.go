@@ -20,45 +20,43 @@ import (
 // CurrentDeviceFrom(entities), threaded in so the batch is scanned once).
 // entities is scanned to also clear the name on the shared
 // VirtualChassis.Master matcher ref so suppression is consistent on
-// stacks. host and logger are for log context only.
+// stacks. logger names the target.
 //
 // No-op when emission is enabled (the default), dev is nil, dev is a
 // virtual-chassis member, or the name is already unset. When disabled but
 // the device carries no alternative matcher, the name is kept and a
 // warning is logged — Name is a primary device matcher, so dropping it
 // without a source_match / asset_tag would emit an unmatchable device.
-func ApplyDeviceNameEmission(entities []diode.Entity, dev *diode.Device, emit bool, host string, logger *slog.Logger) {
+func ApplyDeviceNameEmission(entities []diode.Entity, dev *diode.Device, emit bool, logger *slog.Logger) {
 	if emit || dev == nil || dev.VcPosition != nil || dev.Name == nil {
 		return
 	}
 	if !deviceHasAlternativeMatcher(dev) {
 		if logger != nil {
 			logger.Warn("emit_device_name disabled but device has no alternative matcher (netbox_id/source_match, asset_tag); keeping name to avoid an unmatchable device",
-				"host", host, "name", *dev.Name)
+				"name", *dev.Name)
 		}
 		return
 	}
 	if logger != nil {
-		logger.Debug("emit_device_name: suppressing Device.name from sysName",
-			"host", host, "name", *dev.Name)
+		logger.Debug("emit_device_name: suppressing Device.name from sysName", "name", *dev.Name)
 	}
 	dev.Name = nil
 	clearVirtualChassisMasterName(entities)
 }
 
-// clearVirtualChassisMasterName clears Name on the shared
-// VirtualChassis.Master matcher ref. buildMasterRef pointer-copies the
-// master's name into a separate field, so clearing the master device does
-// not reach it; leaving it would recreate the name divergence buildMasterRef
-// forbids. The ref still carries source_match / asset_tag, so it stays
-// matchable. Called only after the master's name has been suppressed. The
-// ref is shared across the top-level VirtualChassis entity and every
-// member's VirtualChassis.Master, so clearing via any path clears it
-// everywhere; iterating both shapes is idempotent and defensive.
+// clearVirtualChassisMasterName clears Name on the VirtualChassis.Master
+// matcher refs. buildMasterRef pointer-copies the master's name into a
+// separate field, so clearing the master device does not reach it; leaving it
+// would recreate the name divergence buildMasterRef forbids. The refs still
+// carry source_match / asset_tag, so they stay matchable. Called only after
+// the master's name has been suppressed. The top-level VirtualChassis entity
+// carries its own copy of the ref (with the master's position), separate from
+// the ref the members share, so both shapes below are needed.
 //
-// snmp-discovery emits exactly one master (and one shared master ref) per
-// walk, so clearing every ref in the batch unconditionally is correct: the
-// only master ref present is the one for the master the guard just cleared.
+// snmp-discovery emits exactly one master per walk, so clearing every master
+// ref in the batch unconditionally is correct: the only master refs present
+// are the ones for the master the guard just cleared.
 func clearVirtualChassisMasterName(entities []diode.Entity) {
 	for _, e := range entities {
 		switch v := e.(type) {

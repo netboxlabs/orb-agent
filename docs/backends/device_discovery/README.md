@@ -28,7 +28,7 @@ The device discovery backend uses [Diode Python SDK](https://github.com/netboxla
 * [Module](https://github.com/netboxlabs/diode-sdk-python/blob/develop/docs/examples/module.py)
 * [ModuleBay](https://github.com/netboxlabs/diode-sdk-python/blob/develop/docs/examples/module_bay.py)
 
-Interfaces are attached to the device and ip addresses will be attached to the interfaces. Prefixes are added to the same interface site that it belongs to. Host prefixes (IPv4 `/32`, IPv6 `/128`) and IPv6 link-locals (`fe80::/10`) are not derived as prefixes by default; host prefixes can be restored with the `emit_host_prefixes` option — see [Prefix](#prefix). Set `emit_ip_addresses: false` and `emit_prefixes: false` to send neither IP addresses nor prefixes, for example when they are planned in NetBox.
+Interfaces are attached to the device and ip addresses will be attached to the interfaces. Prefixes are added to the same interface site that it belongs to. Host prefixes (IPv4 `/32`, IPv6 `/128`) and IPv6 link-locals (`fe80::/10`) are not derived as prefixes by default; host prefixes can be restored with the `emit_host_prefixes` option — see [Prefix](#prefix). IPv6 link-local addresses are not sent as IP addresses by default either; set `emit_ipv6_link_local_addresses: true` to send them, see [IP Address](#ip-address). Set `emit_ip_addresses: false` and `emit_prefixes: false` to send neither IP addresses nor prefixes, for example when they are planned in NetBox.
 
 When a target is a switch stack / Virtual Chassis (NetBox `VirtualChassis`), device-discovery emits one `VirtualChassis` entity plus one `Device` per member, and routes each interface/IP to the member that physically owns it — see [Switch stacks / Virtual Chassis](#switch-stacks--virtual-chassis) below. Drivers that do not implement stack discovery (or devices not in stack mode) fall through to the existing single-`Device` path with no change in behaviour.
 
@@ -53,15 +53,17 @@ orb:
         agent_name: agent01
     device_discovery:
       host: 192.168.5.11 # default localhost
-      port: 8857 # default 8072
+      expose_api: true # needed for a host that is not loopback
+      port: 8857 # default: a free port on a loopback host, 8072 otherwise
       log_level: ERROR # default INFO
 
 ```
 
 | Parameter | Type | Required | Description |
 |:---------:|:----:|:--------:|:-----------:|
-| host | str | no | REST API host (default `localhost`) |
-| port | int | no | REST API port (default `8072`) |
+| host | str | no | REST API host (default `localhost`). A host that is not loopback also needs `expose_api` |
+| expose_api | bool | no | Allows a `host` that is not loopback; the API has no authentication (default `false`) |
+| port | int | no | REST API port (default: a free port at each start on a loopback `host`, `8072` otherwise; see [Backend keys](../../configs/agent_yaml.md#backend-keys)) |
 | log_level | str | no | Log level (default `INFO`) - see [Log level and troubleshooting](#log-level-and-troubleshooting) |
 
 ### Log level and troubleshooting
@@ -74,14 +76,19 @@ Precedence, highest first: an explicit `log_level`, then `debug: true` on the ba
 then the agent already running at debug (`-d` or `orb.debug.enable`).
 
 **A host that is reachable but not a manageable device logs exactly one record.** When
-a target answers on the scanned port but cannot be logged into, device-discovery emits a
-single WARNING per target per run, with no traceback:
+a target answers on the scanned port but cannot be logged into, or its driver does not fit
+it, device-discovery emits a single WARNING per target per run,
+with no traceback:
 
 ```
 WARNING:device_discovery.policy.runner:Policy my_policy, Hostname 10.0.0.5: Cannot connect to 10.0.0.5
 ```
 
-Stable phrases to alert or grep on: `Cannot connect to` and `Authentication to device failed`.
+Stable phrases to alert or grep on: `Cannot connect to`, `Authentication to device failed`,
+`driver does not fit this device`, and for `junos` targets `ConnectAuthError(`,
+`ConnectRefusedError(`, `ConnectTimeoutError(`, `ConnectUnknownHostError(`,
+`ConnectClosedError(`, `ProbeError(` and, on WARNING lines, `ConnectError(host:`. An ERROR line carrying `ConnectError(host:`
+is a fault PyEZ wrapped while connecting, and keeps its traceback.
 A sweep over unreachable address space produces one line per host, not one per traceback frame.
 
 Tracebacks for these expected failures are emitted only at DEBUG, on a single line with
@@ -106,7 +113,7 @@ Config defines data for the whole scope and is optional overall.
 
 | Parameter | Type | Required | Description |
 |:---------:|:----:|:--------:|:-----------:|
-| schedule | cron format | no  |  If defined, it will execute scope following cron schedule time. If not defined, it will execute scope only once  |
+| schedule | cron format | no  |  If defined, it will execute scope following cron schedule time. A host that a subnet or range scan finds is discovered right after that scan, then at each scheduled time. If not defined, it will execute scope only once  |
 | defaults | map | no  |  key value pair that defines default values  |
 | options | map | no | key value pair that defines config options |
 
@@ -129,6 +136,7 @@ Current supported options:
 | emit_host_prefixes | bool | Derive a `Prefix` from IPv4 `/32` and IPv6 `/128` addresses. Defaults to `False`: a host prefix only restates the address, which is already emitted as an `IPAddress` entity, so no prefix is derived for them. Set `True` to restore them, e.g. when loopback `/32`s are deliberately tracked as prefixes in NetBox. IPv6 link-local prefixes (`fe80::/10`) are never derived and are unaffected by this option. See [Prefix](#prefix). |
 | emit_prefixes | bool | Derive a `Prefix` from the discovered IP addresses. Defaults to `True`; set `False` to send no prefixes, for example when they are planned in NetBox. |
 | emit_ip_addresses | bool | Send the discovered IP addresses as `IPAddress` entities. Defaults to `True`; set `False` to send none, for example when addressing is planned in NetBox. The run sets no primary IP and leaves one already in NetBox as it is; Diode matches the device by its other identifiers, such as name and site. Where the NetBox name differs from the discovered one, set the target's `netbox_id`. Prefixes are still derived unless `emit_prefixes` is `False`, and VRFs are still sent when `discover_vrfs` is `True`. |
+| emit_ipv6_link_local_addresses | bool | Send IPv6 link-local addresses (`fe80::/10`) as `IPAddress` entities. Defaults to `False`: a link-local address is only unique on its own link, while Diode matches an IP address by address and VRF, so they are not sent. Set `True` to send them. No prefix is derived from them either way, and `emit_ip_addresses: false` still sends no address at all. See [IP Address](#ip-address). |
 | emit_prefix_vlan | str | Associate a derived `Prefix` with the VLAN of the interface the contributing address lives on: the VLAN ID the device reports for that interface where the driver supports it, else the one an SVI-style name states. One of `off` (default) or `svi-name`. Any scalar is read as its text, so a bare `on`, a number and a mistyped mode all resolve to `off` with a warning rather than erroring; a list or mapping is a policy error, as it is for snmp-discovery. See [Prefix](#prefix). |
 | emit_device_name | bool | Emit `Device.name` from the discovered device name — the hostname fact, or the fqdn fact under `device_name_source: fqdn`. Defaults to `True`. Set `False` to suppress the name on the matched device so continual discovery stops proposing a hostname rename when the discovered hostname differs from the NetBox name. **Only takes effect when the device is matchable another way** — a scope `netbox_id`, or `defaults.device.asset_tag`; otherwise the name is kept and a warning is logged, because `name` is a primary NetBox device matcher and dropping it unguarded would emit a device NetBox cannot resolve. Matching by `serial` alone does **not** qualify (`Device.serial` is not unique in NetBox). On a virtual-chassis stack only the master's name is suppressed; member names come from `stack_member_name_template`. Mirrors the snmp-discovery option of the same name. |
 | device_name_source | string | Fact used for `Device.name`: `hostname` (default) or `fqdn`. With `fqdn`, the fqdn fact is used only when it positively looks like a domain-qualified form of the hostname — no whitespace and, case-insensitively, the hostname followed by a dot and at least one more character. Anything else falls back to the hostname: placeholders such as `None` (junos), `Unknown` (ios family), `N/A` (paloalto) or ios's `<hostname>.not set`, an fqdn equal to the hostname, or a hostname that already contains a dot (several drivers blindly append the domain again, producing `rtr1.dc1.example.net.dc1.example.net`). Does not apply to virtual-chassis stacks: every member's name, the master's included, comes from `stack_member_name_template`. Note: Diode matches devices by name, so switching an existing deployment to `fqdn` creates new records unless the NetBox devices are renamed first. An unrecognized value logs a warning and resolves to `hostname`. |
@@ -202,6 +210,8 @@ Current supported defaults:
 | ├─ model | str  | Device type model (overrides the model automatically retrieved from NAPALM)   |
 | ├─ manufacturer | str  | Device manufacturer (overrides the vendor automatically retrieved from NAPALM) |
 | ├─ platform | str  | Device platform (overrides the defined/discovered NAPALM driver name and OS version) |
+| ├─ platform_name_template | str  | Template for the discovered platform name. Placeholder: `{os_version}`, required exactly once, together with other text such as the OS name, e.g. `"Fabric Engine {os_version}"` → `Fabric Engine 9.4.0.0`. A long `os_version` is shortened so the name fits NetBox's 100 characters with the template's text intact. Unset keeps `"<DRIVER> <os_version>"`. Ignored when `platform` is set or `platform_omit_version` is true. A template without `{os_version}`, with nothing but `{os_version}` (other text must keep ASCII letters or digits in the slug) or with any other placeholder is refused when the policy is loaded: NetBox identifies a platform by its name and slug within its manufacturer, not by its parent |
+| ├─ platform_parent | str  | Parent of the device's platform (NetBox platform hierarchy, NetBox 4.3+), created with the device's manufacturer if missing; trimmed, must include ASCII letters or digits and be at most 100 characters; ignored when its slug equals the platform's (`IOS` for `ios`), e.g. `Fabric Engine` above `Fabric Engine 9.4.0.0`. A config context assigned to the parent platform reaches devices on child platforms only from NetBox 4.5; on 4.3 and 4.4 assign it to the device's own platform |
 | ├─ description | str  | Device description           |
 | ├─ comments   | str  | Device comments               |
 | ├─ tags       | list | Device tags                   |
@@ -242,7 +252,7 @@ Current supported defaults:
 | ├─ comments | str | VRF comments, written to the VRF on every run |
 | ├─ tags | list | VRF tags, added to the VRF's existing tags |
 | vlan       | map  | VLAN-specific defaults        |
-| ├─ group   | str/map  | VLAN group. A bare name attaches every emitted VLAN to an `ipam.vlangroup` scoped to `defaults.site`. The map form takes `name` plus one optional scope: `scope_site`, `scope_site_group`, `scope_region` or `scope_location` (see [VLAN group](#vlan-group) below). In a per-device `override_defaults`, the group replaces the policy value as a whole |
+| ├─ group   | str/map  | VLAN group. A bare name attaches every emitted VLAN to an `ipam.vlangroup` scoped to `defaults.site`; a `netbox_id` target with no site sends it without a scope. The map form takes `name` plus one optional scope: `scope_site`, `scope_site_group`, `scope_region` or `scope_location` (see [VLAN group](#vlan-group) below). In a per-device `override_defaults`, the group replaces the policy value as a whole |
 | ├─ tenant   | str  | VLAN tenant                  |
 | ├─ role   | str  | VLAN role                      |
 | ├─ description | str  | VLAN description          |
@@ -282,9 +292,9 @@ defaults:
 
 ##### VLAN group
 
-> **Set a site and a group.** Diode matches a VLAN that has no group on its VID alone, so such a VLAN never matches VLANs already scoped to a group in NetBox: ingestion duplicates them, and across several sites the same VID collides on a single record where the last writer's name wins. `vlan.group` alone is not enough — with no `defaults.site` the group is scoped to the placeholder site `undefined`, which cannot match your group of the same name under a real site, so you get a second group and the same duplicates. Set both. The agent logs a warning the first time it sends VLANs it cannot match. Note a site on the VLAN itself is not a substitute for the group: it leaves the duplication untouched, and NetBox has deprecated assigning a VLAN directly to a site.
+> **Set a site and a group.** Diode matches a VLAN that has no group on its VID alone, so such a VLAN never matches VLANs already scoped to a group in NetBox: ingestion duplicates them, and across several sites the same VID collides on a single record where the last writer's name wins. `vlan.group` alone is not enough — with no `defaults.site` the group is scoped to the placeholder site `undefined`, or has no scope for a `netbox_id` target, and neither can match your group of the same name under a real site, so you get a second group and the same duplicates. Set both. The agent logs a warning the first time it sends VLANs it cannot match. Note a site on the VLAN itself is not a substitute for the group: it leaves the duplication untouched, and NetBox has deprecated assigning a VLAN directly to a site.
 
-Diode matches a VLAN group on its name and scope, so the group must be scoped the way it is in NetBox. With a bare name the group is scoped to `defaults.site`. When VLANs are shared across several sites, scope the group to the site group, region or location that holds them instead:
+Diode matches a VLAN group on its name and scope, so the group must be scoped the way it is in NetBox. With a bare name the group is scoped to `defaults.site`; a `netbox_id` target with no site sends it without a scope. When VLANs are shared across several sites, scope the group to the site group, region or location that holds them instead:
 
 ```yaml
 defaults:
@@ -301,9 +311,11 @@ defaults:
 | scope_site | str | Scope the group to this site instead of `defaults.site` |
 | scope_site_group | str | Scope the group to a site group |
 | scope_region | str | Scope the group to a region |
-| scope_location | str | Scope the group to a location. Locations are unique per site in NetBox, so `defaults.site` is sent with it |
+| scope_location | str | Scope the group to a location. Locations are unique per site in NetBox, so `defaults.site` is sent with it; a `netbox_id` target with no site sends the group without a scope |
 
 Only one `scope_*` may be set; a map with none behaves like the bare name. Rack and cluster scopes are not supported.
+
+**The group's VID ranges must cover every VLAN discovery sends into it.** NetBox refuses a VLAN whose VID is outside them, and Diode then rejects every interface change that references that VLAN. VLAN 1 is the usual case: most switches report it on many ports, so with ranges starting at 2 those interfaces are never created or updated. Widen the ranges in NetBox.
 
 ### Scope
 The scope defines a list of devices that can be accessed and pulled data. 
@@ -313,11 +325,11 @@ The scope defines a list of devices that can be accessed and pulled data.
 | hostname | string | yes  | Device hostname. It also supports subnets (e.g. 192.168.1.0/28) and IP ranges in the format 192.168.0.1-192.168.0.10 or 192.168.0.1-10.  |
 | username | string | yes  | Device username  |
 | password | string | yes  | Device username's password |
-| driver | string | no  | If defined, connect using the specified NAPALM driver. If not set, all installed drivers are tried (or the `discovery_drivers` list if configured). |
+| driver | string | no  | If defined, connect using the specified NAPALM driver. Facts that show the driver does not fit the device, a hostname holding CLI error output or neither a hostname nor a serial number, fail the run and nothing is ingested, unless no device name is sent (`emit_device_name: false` with a `netbox_id` or `device.asset_tag`). If not set, the standard NAPALM drivers are tried (or the `discovery_drivers` list if configured), in order, until one identifies the device, and a driver picked this way whose facts are later refused is discovered again on the next run. When a driver's login is refused and another driver reads the device's facts with the same credentials, the refused driver is tried once more. This covers drivers that log in over SSH or NETCONF (`ios`, `iosxr`, `iosxr_netconf`, `junos`, `nxos_ssh`, `eos` with `transport: ssh`, and SSH or NETCONF drivers listed in `discovery_drivers`) and `nxos` over NX-API. Drivers that log in over another HTTP API, such as `eos` over eAPI, `paloalto_panos`, `aruba_aoscx`, `aruba_osswitch` and `cisco_asa`, report a refusal as a plain connection error and are not retried. |
 | timeout | integer | no | Seconds the driver waits on the device, 60 by default. Used by most drivers that talk to an API or NETCONF, such as `nxos`, `eos` over eAPI and `junos`, and as the per-command wait by `iosxr`. The other SSH drivers ignore it: see [Timeouts](./optional_args.md#timeouts). |
 | optional_args | map | no  | Arguments for the driver and its SSH connection, such as `ssh_config_file` for jumphosts or `read_timeout_override` for devices that are slow to answer. See [Optional Arguments](./optional_args.md). |
 | override_defaults | map | no | Allows overriding of any defaults for a specific device in the scope. Fields merge with the policy's, except that a VLAN group the override sets, and a tenant or VRF it names differently, replace the policy's as a whole (see [VRF tenant](#vrf-tenant)) |
-| netbox_id | integer | no | NetBox device primary key. When set, the diode plugin matches the device by PK instead of by name. Ignored when hostname is a subnet or IP range. |
+| netbox_id | integer | no | NetBox device primary key. When set, the diode plugin matches the device by PK instead of by name. The device is then sent no site or role the policy does not set, so it keeps its own, and a `location` goes without a site, so it is looked up by its name in any site; the plugin refuses the device if it finds no location of that name or is given a rack. Without a site, a `vlan.group` with no `scope_*`, or with `scope_location`, goes without a scope too, rather than in the placeholder site, so its VLANs stay apart from the ones targets without `netbox_id` send there; a location without its site would be looked up by its name in any site, and cannot be created. Without `netbox_id` the device may be new, so it is sent the placeholder `undefined` for site and role. A configured site or role is sent either way. On a switch stack only the master is matched by `netbox_id`, so the other members still get the placeholder site and role. Ignored when hostname is a subnet or IP range. |
 
 #### Subnet and range expansion
 
@@ -326,6 +338,30 @@ addresses and `10.0.0.0/22` is 1022. A `/31` and a `/32` have no such pair to
 exclude and stay 2 and 1. IPv6 has no broadcast, so only the network address is
 excluded: `fd00::/126` is 3. A range excludes nothing, because someone who
 wrote `0` and `255` meant them, so `10.0.0.0-255` is 256.
+
+A subnet or range also leaves out every address the policy lists as an entry of
+its own (the address written as itself, a `/32` or a one-address range, on the
+same `optional_args.port`; an entry without a `port` does not match one with
+`port: 22`). That device is discovered once, with its own entry's
+credentials, `driver` and `override_defaults`. One entry can therefore sweep a
+mixed range with one account while the devices that need another account,
+driver or role are listed beside it:
+
+```yaml
+scope:
+  - hostname: 192.0.2.0/24        # switches, with the switch account
+    username: ${SWITCH_USER}
+    password: ${SWITCH_PASS}
+  - hostname: 192.0.2.10          # the firewall, left out of the /24
+    driver: paloalto_panos_ssh
+    username: ${FIREWALL_USER}
+    password: ${FIREWALL_PASS}
+    override_defaults:
+      role: Firewall
+```
+
+An entry written as a name is not matched against addresses. Subnets and ranges
+that overlap each other still each reach the addresses they share.
 
 A policy may expand to at most **65536** addresses in total, counted across all
 its scope entries before any expansion happens. The budget spans the policy
@@ -522,11 +558,13 @@ When a driver implements stack-member discovery and the target reports 2+ member
 
 **Emission shape** (in order):
 1. **Master `Device`** — plain (no `vc_position`, no `virtual_chassis` ref). Named from the member-name template (below); by default `<hostname>-<id>`, where `<hostname>` is the management hostname and `<id>` is the master's stack-member id.
-2. **`VirtualChassis`** — named `<hostname>`, with `master` set to the inline matcher block of the master Device.
-3. **N − 1 member `Device` entities** — each carries `vc_position = <member id>` and an inline `virtual_chassis` ref pointing to the same matcher block.
+2. **`VirtualChassis`** — named `<hostname>`, with `master` set to an inline matcher block of the master Device that carries `vc_position = <master's member id>`.
+3. **N − 1 member `Device` entities** — each carries `vc_position = <member id>` and an inline `virtual_chassis` ref pointing to the master's matcher block, without the position.
 4. **Interface / IPAddress entities** — routed to the member device whose id matches the interface name prefix. Logical interfaces with no parseable member id (`Vlan*`, `Loopback*`, `Port-channel*`, etc.) land on the master.
 
 **Member naming.** Every member device name — master and non-master — is rendered from `defaults.stack_member_name_template`. The template supports two placeholders: `{name}` (the stack name, i.e. the management hostname) and `{id}` (the device-reported member id). The default `{name}-{id}` reproduces the historical names (`core-sw-1`, `core-sw-2`), so existing deployments are unaffected. Set a custom template when you pre-create member devices under a different convention — e.g. `{name}-css{id}` to match hand-created `core-sw-css1` / `core-sw-css2` — so discovery **updates** those records instead of creating new ones. NetBox matches a member by `name` + `site` (+ `tenant`) ahead of `virtual_chassis` + `vc_position`, so an aligned name only lands on the pre-created device when its site (and tenant) already match; the template does not offer a zero-based offset, so the device-reported ids must equal your numbering (`css1`/`css2` ↔ ids `1`/`2`). An empty, malformed, or otherwise unusable template is ignored with a `WARNING` and the default is used — a bad config never rejects the policy or aborts discovery.
+
+**Master position.** The master sits at its member id, as every member does: position 0 on a stack numbered from 0 (Huawei iStack, Juniper Virtual Chassis), position 1 on one numbered from 1. NetBox puts a new chassis master at position 1, and the plugin then applies the position the master block carries; without it, member 1 of a stack numbered from 0 would be refused for taking the master's position.
 
 **Master pinning.** The logical master sent to Diode is always the **lowest stack-member id present**, regardless of live role. This is required because the NetBox Diode plugin resolves an existing `VirtualChassis` via its `unique_master` matcher — pinning to the lowest id keeps the master Device stable across StackWise role failovers so re-runs upsert the existing VC instead of creating a new one. The other matcher fields used for VC re-identification (asset_tag, primary_ip4/6, name+site+tenant, and `metadata.source_match`) are carried consistently on both the rich master Device and the inline VC `master` ref so the plugin's matcher cascade resolves through the same record on every cycle.
 
@@ -603,7 +641,7 @@ The tables below show which fields are populated automatically from the device v
 | Name | `get_facts()` → `hostname` | Auto-collected |
 | Model | `get_facts()` → `model` | Auto-collected; overridable via `defaults.device.model` |
 | Manufacturer | `get_facts()` → `vendor` | Auto-collected; overridable via `defaults.device.manufacturer` |
-| Platform | `get_facts()` → `os_version` + driver name | Format: `"<DRIVER> <os_version>"`. Overridable via `defaults.device.platform`. Use `platform_omit_version: true` to use only the driver name |
+| Platform | `get_facts()` → `os_version` + driver name | Format: `"<DRIVER> <os_version>"`, or `defaults.device.platform_name_template`. Overridable via `defaults.device.platform`. Use `platform_omit_version: true` to use only the driver name. `defaults.device.platform_parent` puts it under a parent platform |
 | Serial number | `get_facts()` → `serial_number` | Auto-collected |
 | Status | — | Always set to `"active"` |
 | Site | **Not collected** | Must be set via `defaults.site` |
@@ -634,13 +672,29 @@ The tables below show which fields are populated automatically from the device v
 
 | Field | Source | Notes |
 |-------|--------|-------|
-| Address (with prefix length) | `get_interfaces_ip()` | Auto-collected; IPv4 and IPv6 |
+| Address (with prefix length) | `get_interfaces_ip()` | Auto-collected; IPv4 and IPv6, except IPv6 link-locals (see below) |
 | Assigned interface | — | Automatically linked to the interface |
 | Role | **Not collected** | Must be set via `defaults.ipaddress.role` |
 | VRF | `get_network_instances()` when `options.discover_vrfs: true` | Otherwise set via `defaults.ipaddress.vrf` (a discovered VRF wins over the defaults — see [VRFs](#vrfs)) |
 | Tenant | **Not collected** | Must be set via `defaults.ipaddress.tenant` |
 
 Set `options.emit_ip_addresses: false` to send no IP addresses.
+
+IPv6 link-local addresses (`fe80::/10`, judged on the address whatever its mask) are not sent by default. A link-local address is only unique on its own link: the same address can sit on several interfaces of one device, or on many devices. Diode matches an IP address by its address and VRF, so every interface reporting it would point at one NetBox IP address. IPv4 link-local addresses (`169.254.0.0/16`) are still sent.
+
+Set `emit_ipv6_link_local_addresses: true` to send them anyway:
+
+```yaml
+policies:
+  my-policy:
+    config:
+      options:
+        emit_ipv6_link_local_addresses: true
+```
+
+No prefix is derived from a link-local address either way (see [Prefix](#prefix)), and `emit_ip_addresses: false` still sends no address at all.
+
+Discovery does not delete what it stops sending: link-local addresses that earlier runs sent stay in NetBox until you delete them, for example by filtering IP addresses on the parent prefix `fe80::/10` and the devices this policy discovers.
 
 ### Prefix
 
@@ -653,7 +707,7 @@ Two shapes are **not** derived by default, because they carry no IPAM value and 
 | Host prefixes — IPv4 `/32`, IPv6 `/128` | a `10.0.0.1/32` loopback | The "prefix" only restates the address, duplicating the `IPAddress` entity emitted alongside it. A driver that reports no prefix length defaults to `/32` / `/128`, so this also covers those. | Yes — `emit_host_prefixes: true` |
 | IPv6 link-local — `fe80::/10`, any mask | `fe80::5a86:70f0:a8:e47f/128` | Link-locals are per-link and not globally meaningful, so one prefix per link-local address is pure churn. | No |
 
-The `IPAddress` entity is still emitted in both cases, unless `emit_ip_addresses` is `false`, so the interface and its address stay documented. Only the derived `Prefix` is skipped. IPv4 link-local (`169.254.0.0/16`) and the loopback net (`127.0.0.0/8`) are ordinary networks by mask and are still derived.
+For a host prefix, the `IPAddress` entity is still emitted, unless `emit_ip_addresses` is `false`, so the interface and its address stay documented. Only the derived `Prefix` is skipped. An IPv6 link-local address is not sent by default either; see [IP Address](#ip-address). IPv4 link-local (`169.254.0.0/16`) and the loopback net (`127.0.0.0/8`) are ordinary networks by mask and are still derived.
 
 Set `emit_host_prefixes: true` in the policy options to derive host prefixes again — for example when loopback `/32`s are deliberately tracked as prefixes in NetBox:
 
@@ -743,6 +797,7 @@ Only emitted when the driver implements `get_chassis_members()` and the target r
 |-------|--------|-------|
 | `VirtualChassis.name` | `device.hostname` | The management hostname becomes the VC name |
 | `VirtualChassis.master` | Lowest member id present | Pinned to lowest id (not live role) so the master Device is stable across StackWise role failovers |
+| Master `Device.vc_position` | Master's member id | Sent on the `VirtualChassis` master block, so a stack numbered from 0 keeps its master at 0 |
 | `VirtualChassis.domain` | Driver-supplied (when available) | Optional; only some platforms surface a VC domain id |
 | Member `Device.name` | `stack_member_name_template` | Default `{name}-{id}` → e.g. `core-sw-1`, `core-sw-2`. Configurable — see [Member naming](#switch-stacks--virtual-chassis) |
 | Member `Device.serial` | Per-member from driver | Required — members without a serial are dropped |

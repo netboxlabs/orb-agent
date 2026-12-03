@@ -19,7 +19,7 @@ Usage of snmp-discovery:
   -help
     	show this help
   -host string
-    	server host (default "0.0.0.0")
+    	server host (default "localhost")
   -log-format string
     	log format (default "TEXT")
   -log-level string
@@ -394,6 +394,16 @@ This means subinterfaces **always** receive the "virtual" type, even if:
 - Speed-based detection would assign a different type
 
 
+### VLAN Discovery
+
+SNMP discovery uses Q-BRIDGE-MIB and vendor-specific overlays to discover VLANs and switchport membership.
+
+On Cisco platforms publishing CISCO-VTP-MIB trunk tables, configured allowed VLANs are intersected with active VLANs to determine trunk membership. Ports configured to allow all VLANs (1–4094) use `tagged-all`; native VLANs are assigned only when carried. Missing or empty active membership data does not overwrite existing switchport configuration.
+
+Cisco VTP VLAN names are used for VLANs discovered through qualifying interface membership. A VTP name alone does not create a VLAN entity. With `create_unknown_vlans: false`, interface-referenced VLANs with device-reported names are still emitted, but unnamed VLANs are not created as placeholders. `tagged-all` trunks do not generate individual VLAN entities from their allowed-VLAN bitmaps.
+
+See [Interface ↔ VLAN associations](../../../docs/backends/snmp_discovery/supported_platforms.md#interface--vlan-associations) for platform-specific behavior and limitations.
+
 ### Module / ModuleBay Discovery
 
 Opt-in emission of NetBox `Module` and `ModuleBay` entities on modular chassis, sourced from the standard ENTITY-MIB `entPhysicalTable`. Vendor-neutral — works on any device that populates the MIB (Cisco IOS / IOS-XE / NX-OS, Juniper, Arista, Aruba CX, Nokia SROS, and others).
@@ -443,8 +453,8 @@ devices:
   .1.3.6.1.4.1.9.1.1215: ciscoMwr2941DCA
   .1.3.6.1.4.1.9.1.489: catalyst2955C12
   .1.3.6.1.4.1.9.1.2101: ciscoASR92024TZM
-  .1.3.6.1.4.1.9.1.2874: ciscoCat930048H
-  .1.3.6.1.4.1.9.1.2276: ciscoC6840xle
+  .1.3.6.1.4.1.9.1.2874: Catalyst 9300-48H
+  .1.3.6.1.4.1.9.1.2276: Catalyst 6840-X-LE-40G
 ```
 
 #### Example Device Lookup Files
@@ -620,7 +630,6 @@ on demand, or use orb-test-lab for local testing.
 > | http code     | content-type                      | response                                                            |
 > |---------------|-----------------------------------|---------------------------------------------------------------------|
 > | `200`         | `application/json; charset=UTF-8` | `{ "detail": "policy 'policy_name' was deleted" }`                  |
-> | `400`         | `application/json; charset=UTF-8` | Any other policy deletion error                                     |
 > | `404`         | `application/json; charset=UTF-8` | `{ "detail": "policy 'policy_name' not found" }`                    |
 
 ##### Example cURL
