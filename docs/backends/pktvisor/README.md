@@ -136,7 +136,7 @@ tap and a local one starts new metric series.
 
 The window is a minute long for every policy and cannot be set per policy. For a `netprobe` policy it sets how soon an outage shows. The window in which a target stops answering usually still holds answers, so the first window with none is the next one. A `netprobe` window closes at the policy's first probe, or `pktvisord`'s 30-second heartbeat, after its minute. With the default `interval_msec` of 5000, an outage therefore reaches the collector 60 to 135 seconds after it starts. A shorter `interval_msec` puts more probes in each window but does not show an outage sooner. One of 30000 or more can add up to 50 seconds, because its windows close at the heartbeat.
 
-When a [`pcap_file`](inputs/README.md#pcap_file) capture ends, its open window counts as closed and is pushed once. A capture shorter than a minute therefore still produces metrics, and one with `num_periods: 1` stops pushing once a minute.
+When a [`pcap_file`](inputs/README.md#pcap_file) capture ends, its open window counts as closed and is pushed once. A capture shorter than a minute therefore still produces metrics, and one with `num_periods: 1` stops pushing once a minute, though the [`-resources` policy](handlers/input_resources.md) that `pktvisord` generates for its input still pushes its running totals once a minute. This needs orb-agent 2.18.0: with 2.17.0, `pktvisord` reads the whole file before the policy's handlers are connected, so a `pcap_file` policy counts nothing.
 
 ## Policy structure
 Define pktvisor policies under `orb.policies.pktvisor`. Each entry key becomes the policy name pushed to `pktvisord`, and the agent wraps the body you write in the envelope `pktvisord` expects, so the body is just the four sections below.
