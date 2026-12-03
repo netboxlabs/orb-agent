@@ -8,6 +8,7 @@ import logging
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from google.protobuf.message import Message
 from netboxlabs.diode.sdk.diode.v1 import ingester_pb2 as pb
 from netboxlabs.diode.sdk.ingester import (
     VLAN,
@@ -112,6 +113,45 @@ def _drop_unconfigured_placeholder(value: str | None, *, is_update: bool) -> str
     if is_update and value == UNDEFINED_PLACEHOLDER:
         return None
     return value
+
+
+def _scope_rests_on_placeholder(group: pb.VLANGroup) -> bool:
+    """
+    Report whether a VLAN group is scoped to the placeholder site or a location in it.
+
+    A blank site, or a location with none, rests on no site at all, which the
+    netbox_id checks treat as the placeholder too.
+    """
+    scope = group.WhichOneof("scope")
+    if scope == "scope_site":
+        return group.scope_site.name.strip() in ("", UNDEFINED_PLACEHOLDER)
+    if scope == "scope_location":
+        return group.scope_location.site.name.strip() in ("", UNDEFINED_PLACEHOLDER)
+    return False
+
+
+def _drop_placeholder_vlan_group_scopes(message: Message) -> None:
+    """
+    Clear every VLAN group scope in ``message`` that rests on the placeholder site.
+
+    For a netbox_id target, the device keeps the site it has in NetBox, but a
+    VLAN group with no ``scope_*`` takes ``defaults.site``, the placeholder when
+    the operator set none, and a ``scope_location`` carries it too. Scoped to
+    the placeholder, the group holds the VLANs that targets without netbox_id
+    send there. A location is unique only within its site: sent without it,
+    the plugin looks it up by its name in any site and cannot create it, so the
+    scope is dropped whole. A group rides inside every VLAN reference, so the
+    whole message is walked; map fields carry none here and are skipped.
+    """
+    for field, value in message.ListFields():
+        if field.message_type is None:
+            continue
+        for child in (value,) if isinstance(value, Message) else value:
+            if not isinstance(child, Message):
+                continue
+            if isinstance(child, pb.VLANGroup) and _scope_rests_on_placeholder(child):
+                child.ClearField(child.WhichOneof("scope"))
+            _drop_placeholder_vlan_group_scopes(child)
 
 
 def _resolve_device_name(device_info: dict, options: Options | None) -> str | None:
@@ -902,7 +942,7 @@ def translate_data(data: dict) -> Iterable[Entity]:
         _apply_lag_membership(data, stack_interfaces, options)
         entities.extend(Entity(vrf=vrf) for vrf in discovered_vrfs)
         _emit_vlans_and_stubs(entities, data.get("vlan"), defaults, new_stubs)
-        return entities
+        return _for_netbox_id(entities, netbox_id, defaults)
 
     if device_info:
         device = translate_device(
@@ -967,4 +1007,17 @@ def translate_data(data: dict) -> Iterable[Entity]:
     # interfaces carry no IPs (or no interfaces at all) still land in NetBox.
     entities.extend(Entity(vrf=vrf) for vrf in discovered_vrfs)
     _emit_vlans_and_stubs(entities, data.get("vlan"), defaults, new_stubs)
+    return _for_netbox_id(entities, netbox_id, defaults)
+
+
+def _for_netbox_id(entities: list[Entity], netbox_id: int | None, defaults: Defaults) -> list[Entity]:
+    """
+    Drop the VLAN group scopes a netbox_id target must not send.
+
+    See _drop_placeholder_vlan_group_scopes. Every group comes from
+    ``defaults.vlan.group``, so without one there is nothing to walk.
+    """
+    if netbox_id is not None and defaults.vlan and defaults.vlan.group:
+        for entity in entities:
+            _drop_placeholder_vlan_group_scopes(entity)
     return entities
