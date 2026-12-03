@@ -429,12 +429,12 @@ func TestOneNetboxIDPlacement(t *testing.T) {
 		return "        - host: " + host + "\n          netbox_id: 42\n          override_defaults:\n            position: " +
 			position + "\n            face: front"
 	}
-	_, err := newTestManager(t).ParsePolicies(rackPolicy("        rack: R12",
+	_, err := newTestManager(t).ParsePolicies(rackPolicy("        rack: R12\n        site: DC1",
 		pinned("192.0.2.10", "40")+"\n"+pinned("192.0.2.11", "41")))
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "targets 192.0.2.10 and 192.0.2.11 place netbox_id 42 at different slots")
 
-	_, err = newTestManager(t).ParsePolicies(rackPolicy("        rack: R12",
+	_, err = newTestManager(t).ParsePolicies(rackPolicy("        rack: R12\n        site: DC1",
 		pinned("192.0.2.10", "40")+"\n"+pinned("192.0.2.11", "40")))
 	require.NoError(t, err, "one device at one slot, named twice")
 }
@@ -614,7 +614,7 @@ func TestPlacementTiesOnlyByAMatchedIdentifier(t *testing.T) {
 	require.Contains(t, err.Error(), "place asset_tag A1 at different slots")
 }
 
-// A target without a rack still sends a site and any location, and NetBox
+// A target without a rack still sends its site and any location, and NetBox
 // refuses a device whose rack is in another, so one sharing a racked device
 // must send that target's, or no location.
 func TestUnrackedTargetsKeepARackedDeviceWhereItsRackIs(t *testing.T) {
@@ -661,7 +661,7 @@ func TestAPaddedLocationIsComparedAsSent(t *testing.T) {
 		return "        - host: " + host + "\n          netbox_id: 42\n          override_defaults:\n            location: \"" +
 			location + "\"\n            position: 40\n            face: front"
 	}
-	_, err := newTestManager(t).ParsePolicies(rackPolicy("        rack: R12",
+	_, err := newTestManager(t).ParsePolicies(rackPolicy("        rack: R12\n        site: DC1",
 		pinned("192.0.2.10", "Row 1")+"\n"+pinned("192.0.2.11", " Row 1 ")))
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "place netbox_id 42 at different slots")

@@ -207,9 +207,11 @@ func (b *vlanBuilder) emitted() []diode.Entity {
 // constraint does not enforce uniqueness there. The Diode plugin fills that gap
 // with its own criteria, and because it tests a criterion's condition against
 // the payload as well as the stored rows, which one applies depends on what the
-// agent sends. This backend always sets VLAN.site, so a group-less VLAN from
-// here is matched on (vid, site), not on VID alone as it is in the backends
-// that send no site.
+// agent sends. This backend sets VLAN.site, so a group-less VLAN from here is
+// matched on (vid, site), not on VID alone as it is in the backends that send
+// no site. The exception is a netbox_id target with no site configured, whose
+// VLANs go without one, as its device does: without a group they are matched
+// only among the VLANs that have no site and no group.
 //
 // Either way the VLAN never matches the group-scoped VLANs an operator curated
 // by hand, so ingestion duplicates them. Whether the same VID also collides
