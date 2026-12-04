@@ -1,7 +1,6 @@
 package policy
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -501,14 +500,16 @@ func TestGetPolicyStatuses_MixedState(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// ParsePolicies — unknown key reporting
+// ParsePolicies — unknown key refusal
 // ---------------------------------------------------------------------------
 
-func TestParsePolicies_WarnsOnUnknownKey(t *testing.T) {
-	var buf bytes.Buffer
-	m := NewManager(context.Background(), slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})), Options{})
+// A key the backend does not know refuses the request, naming the key and its
+// line: dropped, it would be a setting that never takes effect while the policy
+// reads running.
+func TestParsePolicies_RefusesAnUnknownKey(t *testing.T) {
+	m := newTestManager()
 
-	_, err := m.ParsePolicies([]byte(`
+	policies, err := m.ParsePolicies([]byte(`
 policies:
   p1:
     config:
@@ -521,8 +522,8 @@ policies:
       targets:
         - host: 192.0.2.1
 `))
-	require.NoError(t, err, "an unrecognized key stays non-fatal")
-	assert.Contains(t, buf.String(), "snmp_timout")
+	require.EqualError(t, err, `unknown policy key: line 6: "snmp_timout" is not a key of config`)
+	assert.Nil(t, policies)
 }
 
 // ---------------------------------------------------------------------------

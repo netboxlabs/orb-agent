@@ -239,7 +239,9 @@ func (m *Manager) ParsePolicies(data []byte) (map[string]config.Policy, error) {
 	if err := dec.Decode(new(struct{})); !errors.Is(err, io.EOF) {
 		return nil, errors.New("the request must hold one YAML document")
 	}
-	config.WarnUnknownPolicyKeys(data, m.logger)
+	if err := config.UnknownPolicyKeys(data); err != nil {
+		return nil, err
+	}
 
 	if len(payload.Policies) == 0 {
 		return nil, errors.New("no policies found in the request")

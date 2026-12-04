@@ -1,20 +1,19 @@
 package config
 
 import (
-	"bytes"
-	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
+// captureWarnings is the refusal UnknownPolicyKeys gives a body, "" for none.
 func captureWarnings(t *testing.T, yamlText string) string {
 	t.Helper()
-	var buf bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	WarnUnknownPolicyKeys([]byte(yamlText), logger)
-	return buf.String()
+	if err := UnknownPolicyKeys([]byte(yamlText)); err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 // A mistyped config key is dropped by the permissive decode, and this backend
@@ -35,7 +34,7 @@ policies:
         - host: 192.0.2.1
 `)
 	require.Contains(t, out, "snmp_timout")
-	assert.NotContains(t, out, "did_you_mean", "a key matching no known block must not get an invented suggestion")
+	assert.NotContains(t, out, "belongs at", "a key matching no known block must not get an invented suggestion")
 }
 
 // Credentials written one level up, directly under scope, are silently dropped
@@ -53,7 +52,7 @@ policies:
         - host: 192.0.2.1
 `)
 	require.Contains(t, out, "community")
-	require.Contains(t, out, "authentication.community", "the warning must name the path the key belongs at")
+	require.Contains(t, out, "it belongs at authentication.community", "the refusal must name the path the key belongs at")
 }
 
 func TestUnknownKeyInsideAuthenticationIsReported(t *testing.T) {
@@ -120,7 +119,7 @@ policies:
       targets:
         - host: 192.0.2.1
 `)
-	assert.Empty(t, out, "a valid policy must not warn")
+	assert.Empty(t, out, "a valid policy must not be refused")
 }
 
 func TestValidPolicyIsSilent(t *testing.T) {
@@ -150,11 +149,11 @@ policies:
             protocol_version: v2c
             community: public
 `)
-	assert.Empty(t, out, "a valid policy must not warn")
+	assert.Empty(t, out, "a valid policy must not be refused")
 }
 
 // attributes is a closed key in scope and in a target, and the keys inside it
-// are operator-chosen, so neither level may warn.
+// are operator-chosen, so neither level may be refused.
 func TestAttributesAreSilent(t *testing.T) {
 	out := captureWarnings(t, `
 policies:
@@ -174,7 +173,7 @@ policies:
             site: dc-east
             rack_units: 2
 `)
-	assert.Empty(t, out, "attributes must not warn in scope or in a target")
+	assert.Empty(t, out, "attributes must not be refused in scope or in a target")
 }
 
 // schedule is a policy field the discovery backends implement and this one does
@@ -205,10 +204,11 @@ func TestMalformedYamlIsLeftToThePermissiveDecode(t *testing.T) {
 	assert.Empty(t, out, "syntax errors are reported by the real decode")
 }
 
-func TestNilLoggerIsSafe(t *testing.T) {
-	assert.NotPanics(t, func() {
-		WarnUnknownPolicyKeys([]byte("policies:\n  p1:\n    config:\n      bogus: 1\n"), nil)
-	})
+// The refusal names each unknown key with its line and its block, in the
+// order the body holds them, so the reason the agent reports points at them.
+func TestRefusalNamesEveryKeyWithItsLine(t *testing.T) {
+	out := captureWarnings(t, "policies:\n  p1:\n    config:\n      bogus: 1\n    scope:\n      targets:\n        - host: 192.0.2.1\n          prt: 1\n")
+	assert.Equal(t, `unknown policy keys: line 4: "bogus" is not a key of config; line 8: "prt" is not a key of a target`, out)
 }
 
 // A misspelled key under scope.traps is dropped like any other unknown key,
@@ -230,5 +230,5 @@ policies:
         accept_unknown: true
 `)
 	require.Contains(t, out, "accept_unknown")
-	assert.NotContains(t, out, "did_you_mean")
+	assert.NotContains(t, out, "belongs at")
 }
