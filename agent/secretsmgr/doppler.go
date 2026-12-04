@@ -150,10 +150,10 @@ func (d *dopplerManager) fetch(body string) (string, error) {
 	}
 
 	if resp.StatusCode == http.StatusNotFound {
-		return "", fmt.Errorf("doppler: secret not found: %s", body)
+		return "", &statusError{status: resp.StatusCode, msg: fmt.Sprintf("doppler: secret not found: %s", body)}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("doppler: get secret %q: HTTP %d: %s", body, resp.StatusCode, dopplerErrorDetail(bodyBytes))
+		return "", &statusError{status: resp.StatusCode, msg: fmt.Sprintf("doppler: get secret %q: HTTP %d: %s", body, resp.StatusCode, dopplerErrorDetail(bodyBytes))}
 	}
 
 	var parsed dopplerSecretResponse

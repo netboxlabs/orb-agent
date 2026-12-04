@@ -3,6 +3,7 @@ module github.com/netboxlabs/orb-agent
 go 1.26.11
 
 require (
+	github.com/DelineaXPM/delinea-common v1.0.0
 	github.com/DelineaXPM/tss-sdk-go/v3 v3.1.0
 	github.com/eclipse/paho.golang v0.23.0
 	github.com/go-cmd/cmd v1.4.3
@@ -43,7 +44,6 @@ require (
 	cloud.google.com/go/monitoring v1.24.3 // indirect
 	cloud.google.com/go/storage v1.61.3 // indirect
 	dario.cat/mergo v1.0.2 // indirect
-	github.com/DelineaXPM/delinea-common v1.0.0 // indirect
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/detectors/gcp v1.33.0 // indirect
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.55.0 // indirect
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.55.0 // indirect

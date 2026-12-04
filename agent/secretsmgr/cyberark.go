@@ -232,17 +232,23 @@ func (c *cyberarkManager) fetch(body string) (string, error) {
 		// A 404 without one most likely comes from the web server because the
 		// url misses the CCP web service, so it is not reported as a missing account.
 		if isCCPError(bodyBytes) {
-			return "", fmt.Errorf("cyberark: account not found: %s (AppID=%s Safe=%s Object=%s): %s",
-				body, ref.appID, ref.safe, ref.object, ccpErrorDetail(bodyBytes))
+			return "", &statusError{status: resp.StatusCode, msg: fmt.Sprintf("cyberark: account not found: %s (AppID=%s Safe=%s Object=%s): %s",
+				body, ref.appID, ref.safe, ref.object, ccpErrorDetail(bodyBytes))}
 		}
-		return "", fmt.Errorf("cyberark: get account %s: HTTP 404 from %s without a CCP error body%s; "+
+		// Not CCP's answer: a web server or a proxy in front of it answered
+		// for it, so the read got no answer about the account.
+		return "", noAnswerError{&statusError{status: resp.StatusCode, msg: fmt.Sprintf("cyberark: get account %s: HTTP 404 from %s without a CCP error body%s; "+
 			"the url likely does not point at the CCP web service: set it to the CCP base URL, "+
 			"or to the full endpoint URL ending in %s when CCP is not installed as AIMWebService",
-			body, redact.Endpoint(c.endpoint.String()), nonHTMLBodySnippet(resp.Header.Get("Content-Type"), bodyBytes), ccpAPIPath)
+			body, redact.Endpoint(c.endpoint.String()), nonHTMLBodySnippet(resp.Header.Get("Content-Type"), bodyBytes), ccpAPIPath)}}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("cyberark: get account %s (AppID=%s Safe=%s Object=%s): HTTP %d: %s",
-			body, ref.appID, ref.safe, ref.object, resp.StatusCode, ccpErrorDetail(bodyBytes))
+		err := &statusError{status: resp.StatusCode, msg: fmt.Sprintf("cyberark: get account %s (AppID=%s Safe=%s Object=%s): HTTP %d: %s",
+			body, ref.appID, ref.safe, ref.object, resp.StatusCode, ccpErrorDetail(bodyBytes))}
+		if ccpCannotReachVault[ccpErrorCode(bodyBytes)] {
+			return "", noAnswerError{err}
+		}
+		return "", err
 	}
 
 	var parsed map[string]any
@@ -276,6 +282,23 @@ func ccpErrorDetail(b []byte) string {
 		return env.ErrorMsg
 	}
 	return strings.TrimSpace(string(b))
+}
+
+// ccpCannotReachVault holds the codes of CCP's 400 answers that say it could
+// not reach its backend or the Vault: the read got no answer about the
+// account, as with a 5xx. CyberArk documents both among GetPassword's 400s.
+var ccpCannotReachVault = map[string]bool{
+	"APPAP007E": true, // Connection to the backend has failed.
+	"APPBC007E": true, // Connection to the Vault has failed.
+}
+
+// ccpErrorCode returns the code of CCP's JSON error envelope in b, or "".
+func ccpErrorCode(b []byte) string {
+	var env ccpErrorEnvelope
+	if json.Unmarshal(b, &env) == nil && ccpErrorCodeRe.MatchString(env.ErrorCode) {
+		return env.ErrorCode
+	}
+	return ""
 }
 
 // ccpErrorCodeRe matches CyberArk error codes such as APPAP004E or AIMWS030E.

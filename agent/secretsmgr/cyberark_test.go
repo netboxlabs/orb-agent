@@ -335,6 +335,19 @@ type fakeCCP struct {
 	missing  map[string]bool
 	calls    atomic.Int32
 	lastReq  atomic.Value // url.Values
+	// outage, when its status is set, is the answer to every request.
+	outage struct {
+		status int
+		body   string
+	}
+}
+
+// answerEveryRequestWith makes every request get status and body, until it
+// is called with status 0.
+func (f *fakeCCP) answerEveryRequestWith(status int, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.outage.status, f.outage.body = status, body
 }
 
 func newFakeCCP() *fakeCCP {
@@ -352,6 +365,11 @@ func newFakeCCPAt(endpointPath string) *fakeCCP {
 
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.outage.status != 0 {
+			w.WriteHeader(f.outage.status)
+			_, _ = w.Write([]byte(f.outage.body))
+			return
+		}
 		if f.missing[key] {
 			http.Error(w, `{"ErrorCode":"APPAP004E","ErrorMsg":"Object not found"}`, http.StatusNotFound)
 			return

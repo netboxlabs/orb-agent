@@ -87,7 +87,7 @@ The Orb Agent resolves the DSV reference and uses the actual secret value when t
 
 If you configure the `schedule` parameter, the Orb Agent periodically re-fetches every secret its policies reference. When a referenced secret value changes, the policies that referenced it are automatically re-applied with the new value.
 
-If a poll fetch fails for a secret, every policy that references it is stopped on its backend and reported failed, whatever the config manager. The agent keeps polling the secret and re-applies those policies once it resolves again; see [Rotation](README.md#rotation).
+If DSV answers that a secret can no longer be read (deleted, a missing, empty or non-string field, refused client credentials), every policy that references it is stopped on its backend and reported failed, whatever the config manager. The agent keeps polling the secret and re-applies those policies once it resolves again. If DSV gives no answer (a network failure, no answer within `timeout`, a 5xx, 408 or 429, for the token or the secret), the policies keep running with the value the agent holds; see [Rotation](README.md#rotation).
 
 If a policy references multiple DSV secrets, a single failed fetch is sticky: that policy is stopped even if another referenced secret merely changed value in the same poll cycle.
 

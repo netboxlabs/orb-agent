@@ -87,6 +87,16 @@ type fakeDopplerServer struct {
 	missing map[string]bool   // key = same; explicitly absent → 404
 	calls   atomic.Int32
 	lastReq atomic.Value // url.Values of the last request
+	// outage, when not 0, is the status every request is answered with.
+	outage int
+}
+
+// answerEveryRequestWith makes every request get status, until it is called
+// with 0.
+func (f *fakeDopplerServer) answerEveryRequestWith(status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.outage = status
 }
 
 func newFakeDopplerServer() *fakeDopplerServer {
@@ -107,6 +117,11 @@ func newFakeDopplerServer() *fakeDopplerServer {
 
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.outage != 0 {
+			w.WriteHeader(f.outage)
+			_, _ = w.Write([]byte(`{"messages":["unavailable"]}`))
+			return
+		}
 		if f.missing[key] {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"messages":["Secret not found"]}`))

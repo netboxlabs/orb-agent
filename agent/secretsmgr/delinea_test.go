@@ -397,7 +397,10 @@ func TestDelineaPolling_FetchFailureSignalsTheError(t *testing.T) {
 	_, err := m.SolvePolicySecrets(config.PolicyPayload{ID: "policy-A", Data: map[string]any{"c": "${delinea://id/1/password}"}})
 	require.NoError(t, err)
 
-	fake.Close() // server now returns errors
+	// Secret Server answers that the secret is gone.
+	fake.mu.Lock()
+	delete(fake.byID, 1)
+	fake.mu.Unlock()
 	m.pollSecrets()
 
 	select {
@@ -407,6 +410,37 @@ func TestDelineaPolling_FetchFailureSignalsTheError(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected callback to fire on fetch failure")
 	}
+	fake.Close()
+}
+
+// A Secret Server that does not answer tells the agent nothing about the
+// secret: the poll keeps the value held, served to the policies, which keep
+// running, and reports nothing.
+func TestDelineaPolling_AServerThatDoesNotAnswerKeepsTheValue(t *testing.T) {
+	t.Parallel()
+	fake := newFakeDelineaServer()
+	fake.putByID(1, fakeDelineaSecret{Items: []fakeDelineaSecretItem{{Slug: "password", ItemValue: "v1"}}})
+
+	m := &delineaManager{preLogger: newTestLogger(), config: config.DelineaManager{ServerURL: fake.URL, Username: "u", Password: "p"}}
+	require.NoError(t, m.Start(context.Background()))
+
+	changed := make(chan map[string]error, 1)
+	m.RegisterUpdatePoliciesCallback(func(ids map[string]error) { changed <- ids })
+
+	_, err := m.SolvePolicySecrets(config.PolicyPayload{ID: "policy-A", Data: map[string]any{"c": "${delinea://id/1/password}"}})
+	require.NoError(t, err)
+
+	fake.Close()
+	m.pollSecrets()
+
+	select {
+	case ids := <-changed:
+		t.Fatalf("no answer stops no policy, got %v", ids)
+	default:
+	}
+	solved, err := m.SolvePolicySecrets(config.PolicyPayload{ID: "policy-B", Data: map[string]any{"c": "${delinea://id/1/password}"}})
+	require.NoError(t, err, "a policy delivered meanwhile is served the value held")
+	assert.Equal(t, map[string]any{"c": "v1"}, solved.Data)
 }
 
 // Two policies resolving the same uncached reference concurrently must both
