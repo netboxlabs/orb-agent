@@ -102,7 +102,8 @@ agent manages. The tap is `fleet_netprobe` or `fleet_flow`. You do not declare i
   `input.config`.
 - The agent sends `pktvisord` a copy of the policy with `input.tap` set to the managed
   tap. Your policy body is not changed.
-- When no policy uses the tap any more, the agent deletes it.
+- When no policy uses the tap any more, the agent deletes it. `pktvisord` itself keeps
+  running, as every backend the agent has started does, until the agent stops.
 - Managed taps are not part of the capabilities the agent sends to Fleet.
 
 A policy names no tap when `input.tap` is absent, null or empty and `input.tap_selector`
