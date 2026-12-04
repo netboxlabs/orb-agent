@@ -973,8 +973,9 @@ func (m *InterfaceMapper) Map(values map[ObjectIDIndex]*ObjectIDValue, mappingEn
 	interfaceEntity := entityRegistry.GetOrCreateEntity(InterfaceEntityType, getIndex(values)).(*diode.Interface)
 
 	fieldFound := false
-	var snmpIfType string            // Store SNMP ifType for final type resolution
-	var ifDescrRaw, ifNameRaw string // ifDescr / ifName; Name resolved post-loop
+	var snmpIfType string // Store SNMP ifType for final type resolution
+	// ifDescr / ifName; Name resolved post-loop
+	ifDescrRaw, ifNameRaw := interfaceNameSources(values, mappingEntry)
 
 	valueKeys := make([]ObjectIDIndex, 0, len(values))
 	for objectID := range values {
@@ -990,13 +991,9 @@ func (m *InterfaceMapper) Map(values map[ObjectIDIndex]*ObjectIDValue, mappingEn
 			if objectID.HasParent(propertyMappingEntry.OID) {
 				m.logger.Debug("mapping value to interface entity with mapper", "object_id", objectID, "value", value)
 				switch propertyMappingEntry.Field {
-				case "name":
-					// Capture ifDescr; Interface.Name is resolved once after
-					// the loop per interface_name_source (resolveInterfaceName).
-					ifDescrRaw = trimSNMPString(value.Value)
-				case "name_alternate":
-					// Capture ifName (ifXTable); see resolveInterfaceName.
-					ifNameRaw = trimSNMPString(value.Value)
+				case "name", "name_alternate":
+					// ifDescr and ifName, read by interfaceNameSources;
+					// Interface.Name is resolved once after the loop.
 				case "description":
 					description := trimSNMPString(value.Value)
 					if description != "" {
@@ -1115,7 +1112,11 @@ func (m *InterfaceMapper) Map(values map[ObjectIDIndex]*ObjectIDValue, mappingEn
 	// Resolve Interface.Name from the two SNMP sources once, after the
 	// property loop, so the choice is explicit and order-independent.
 	// Done before type resolution below, which reads interfaceEntity.Name.
-	if name := resolveInterfaceName(m.nameSource, ifDescrRaw, ifNameRaw); name != "" {
+	name := resolveInterfaceName(m.nameSource, ifDescrRaw, ifNameRaw)
+	if _, repeated := entityRegistry.namedByIfName[getIndex(values)]; repeated {
+		name = ifNameRaw
+	}
+	if name != "" {
 		interfaceEntity.Name = &name
 		fieldFound = true
 		if vid, ok := numericVlanID(getIndex(values), name); ok {

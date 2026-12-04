@@ -109,6 +109,37 @@ ifDescr is empty. `ifAlias` continues to populate the interface
 > alongside the existing ones until the old entries are reconciled or
 > removed. Choose the source before first discovery where practical.
 
+### Interfaces that share a name
+
+NetBox matches an interface on its device and name, so interfaces sent under
+one name become one NetBox interface. Its description is whichever was written
+last, and the addresses of all of them land on it. Some devices give many
+interfaces the same ifDescr, such as `Loopback interface` on every loopback,
+or the port's label where the device reports it in ifDescr.
+
+With `auto`, when two or more interfaces of a target would be sent under one
+name, each of them is named by its ifName instead, provided that:
+- every one of them has an ifName;
+- no other interface of the target is sent under any of those ifNames.
+
+Otherwise they keep the name, and each run logs a warning naming it. With
+`ifname` or `ifdescr` the run only warns. Names that differ only in case are
+not the same name, since NetBox keeps them apart. On a stack, every member's
+interfaces count.
+
+**What changes.**
+- Exclusion patterns, interface type patterns and
+  `vlan_interface_name_prefix` see the ifName.
+- Only the interfaces whose name repeats take their ifName, so a device that
+  reports port labels in ifDescr can send `port12` beside `Uplink to core`.
+  On such a device, set `interface_name_source: ifname`.
+- The name depends on the repeat: a device with one loopback sends
+  `Loopback interface`, and adding a second loopback sends both by ifName.
+
+> ⚠️ **Upgrading renames these interfaces.** The addresses move to the
+> interfaces sent by ifName, and the one NetBox interface they were merged
+> into stays until you delete it.
+
 ### VLAN interfaces named by their VLAN ID
 
 Cisco small-business switches (Catalyst 1200/1300, CBS, SG and SX series), Eltex MES 21xx and 23xx, and some UniFi switches name each VLAN interface by its bare VLAN ID, so VLAN 5's interface reaches NetBox as `5`. Set `defaults.vlan_interface_name_prefix` to send it as the prefix followed by the VLAN ID instead:

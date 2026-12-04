@@ -76,6 +76,10 @@ type EntityRegistry struct {
 	// disputed, so the name did not type them virtual; see
 	// dottedNameDisputed.
 	disputedUnits map[*diode.Interface]struct{}
+
+	// namedByIfName holds the ifIndexes of interfaces named by ifName
+	// because their name repeats on the target; see nameRepeatedInterfaces.
+	namedByIfName map[ObjectIDIndex]struct{}
 }
 
 // NewEntityRegistry creates a new EntityRegistry
@@ -902,6 +906,7 @@ func (m *ObjectIDMapper) MapObjectIDsToEntity(objectIDs ObjectIDValueMap) []diod
 		sortedIndexes = append(sortedIndexes, index)
 	}
 	slices.SortFunc(sortedIndexes, compareOIDsNumerically)
+	rows := make([]mappingRow, 0, len(sortedIndexes))
 	for _, index := range sortedIndexes {
 		value := objectIDIndexMap[index]
 		m.logger.Debug("mapping object ID index", "object_id_index", index, "values", value.Values)
@@ -914,7 +919,13 @@ func (m *ObjectIDMapper) MapObjectIDsToEntity(objectIDs ObjectIDValueMap) []diod
 			}
 			continue
 		}
-		newEntity := entry.MapToEntity(value.Values, m.registry, m.defaults, m.logger)
+		rows = append(rows, mappingRow{index: index, values: value.Values, entry: entry})
+	}
+	// Before any row is mapped, so every step that reads an interface's
+	// name sees the one that is sent.
+	m.nameRepeatedInterfaces(rows)
+	for _, row := range rows {
+		newEntity := row.entry.MapToEntity(row.values, m.registry, m.defaults, m.logger)
 		if newEntity != nil {
 			uniqueEntities[newEntity] = true
 		}
