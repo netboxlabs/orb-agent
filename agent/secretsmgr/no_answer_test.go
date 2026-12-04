@@ -342,3 +342,61 @@ func TestVaultPolling_NoAnswerKeepsRunning(t *testing.T) {
 		gone: func() { kv.answerWith(http.StatusNotFound) },
 	})
 }
+
+// A Vault answer cut short, here by an HTTP/2 stream reset partway through its
+// body, is no answer: Vault's client reports it with the transport's own
+// error, not a status or a missing secret. A 404 that follows is an answer.
+func TestVaultPolling_AnAnswerCutShortKeepsRunning(t *testing.T) {
+	const (
+		answer = iota
+		cutShort
+		notFound
+	)
+	var mode atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path != "/v1/secret/data/app" || mode.Load() == notFound:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"errors":[]}`))
+		case mode.Load() == cutShort:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"data":{"data":`))
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
+		default:
+			_, _ = w.Write([]byte(`{"data":{"data":{"password":"v1"},"metadata":{"version":1,"created_time":"2026-12-01T00:00:00Z","deletion_time":"","destroyed":false}}}`))
+		}
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	cfg := vault.DefaultConfig()
+	cfg.Address = srv.URL
+	cfg.HttpClient = srv.Client()
+	cfg.MaxRetries = 0
+	client, err := vault.NewClient(cfg)
+	require.NoError(t, err)
+	client.SetToken("test-token")
+	vm := newTestVaultManager(context.Background(), newTestLogger(), client, nil)
+
+	mode.Store(cutShort)
+	_, err = vm.fetch("secret/app/password")
+	require.Error(t, err)
+	require.True(t, gotNoAnswer(err), "an answer cut short is no answer: %v", err)
+	mode.Store(answer)
+
+	requireNoAnswerKeepsRunningThenAnswerStops(t, storeOutage{
+		poller:  &vm.pollingBase,
+		resolve: func(id string) (string, error) { return vm.resolveBody("secret/app/password", id) },
+		outage: func(on bool) {
+			if on {
+				mode.Store(cutShort)
+			} else {
+				mode.Store(answer)
+			}
+		},
+		gone: func() { mode.Store(notFound) },
+	})
+}
