@@ -19,19 +19,23 @@ type mappingRow struct {
 	entry  *Entry
 }
 
-// interfaceNameSources returns an interface row's ifDescr and ifName, the two
-// columns its name is chosen from. Where several OIDs feed one column, the
-// smallest wins, as in InterfaceMapper.Map, which reads keys in reverse order.
-func interfaceNameSources(values map[ObjectIDIndex]*ObjectIDValue, entry *Entry) (ifDescr, ifName string) {
-	var descrKey, nameKey ObjectIDIndex
+// interfaceColumns returns an interface row's ifDescr, ifName and ifType, the
+// columns the name it is sent under is chosen from. Where several OIDs feed one
+// column, the smallest wins, as in InterfaceMapper.Map, which reads keys in
+// reverse order.
+func interfaceColumns(values map[ObjectIDIndex]*ObjectIDValue, entry *Entry) (ifDescr, ifName, ifType string) {
+	var descrKey, nameKey, typeKey ObjectIDIndex
 	for objectID, value := range values {
 		for _, e := range entry.MappingEntries {
 			var key *ObjectIDIndex
+			var column *string
 			switch e.Field {
 			case "name":
-				key = &descrKey
+				key, column = &descrKey, &ifDescr
 			case "name_alternate":
-				key = &nameKey
+				key, column = &nameKey, &ifName
+			case "type":
+				key, column = &typeKey, &ifType
 			default:
 				continue
 			}
@@ -43,26 +47,31 @@ func interfaceNameSources(values map[ObjectIDIndex]*ObjectIDValue, entry *Entry)
 				continue
 			}
 			*key = objectID
-			if e.Field == "name" {
-				ifDescr = trimSNMPString(value.Value)
+			if e.Field == "type" {
+				*column = value.Value
 			} else {
-				ifName = trimSNMPString(value.Value)
+				*column = trimSNMPString(value.Value)
 			}
 		}
 	}
-	return ifDescr, ifName
+	return ifDescr, ifName, ifType
 }
 
 // nameRepeatedInterfaces finds, with the auto name source, the interfaces of
 // the target that would be sent under one name, which NetBox would merge into
 // one interface, and names a group by ifName when its ifNames are all set and
-// none is another interface's name. A group whose name an exclusion pattern
-// matches keeps it, so it stays excluded. It runs before a stack is split into
-// member devices, so on a stack every member's interfaces count.
+// none is another interface's name in any case. Names are compared as they are
+// sent, after vlan_interface_name_prefix. A group whose name an exclusion
+// pattern matches keeps it, so it stays excluded. It runs before a stack is
+// split into member devices, so on a stack every member's interfaces count.
 func (m *ObjectIDMapper) nameRepeatedInterfaces(rows []mappingRow) {
 	type candidate struct {
 		index        ObjectIDIndex
 		name, ifName string
+	}
+	prefix := ""
+	if m.defaults != nil {
+		prefix = m.defaults.VlanInterfaceNamePrefix
 	}
 	groups := map[string][]candidate{}
 	for _, row := range rows {
@@ -70,12 +79,14 @@ func (m *ObjectIDMapper) nameRepeatedInterfaces(rows []mappingRow) {
 		if !ok || mapper.nameSource != config.InterfaceNameSourceAuto {
 			continue
 		}
-		ifDescr, ifName := interfaceNameSources(row.values, row.entry)
-		name := resolveInterfaceName(mapper.nameSource, ifDescr, ifName)
+		ifDescr, ifName, ifType := interfaceColumns(row.values, row.entry)
+		name := vlanInterfaceName(row.index, resolveInterfaceName(mapper.nameSource, ifDescr, ifName), ifType, prefix)
 		if name == "" {
 			continue
 		}
-		groups[name] = append(groups[name], candidate{index: row.index, name: name, ifName: ifName})
+		groups[name] = append(groups[name], candidate{
+			index: row.index, name: name, ifName: vlanInterfaceName(row.index, ifName, ifType, prefix),
+		})
 	}
 
 	byIfName := map[string]bool{}
@@ -88,21 +99,22 @@ func (m *ObjectIDMapper) nameRepeatedInterfaces(rows []mappingRow) {
 	}
 	// A group whose ifName meets any other interface's name keeps its own.
 	// Dropping it frees nothing and can block another, so repeat until no
-	// group is dropped.
+	// group is dropped. Names are compared in any case, as VLAN interfaces
+	// are left out on a near-duplicate.
 	for dropped := true; dropped; {
 		dropped = false
 		sent := map[string]int{}
 		for name, group := range groups {
 			for _, c := range group {
 				if byIfName[name] {
-					sent[c.ifName]++
+					sent[strings.ToLower(c.ifName)]++
 				} else {
-					sent[c.name]++
+					sent[strings.ToLower(c.name)]++
 				}
 			}
 		}
 		for name := range byIfName {
-			if slices.ContainsFunc(groups[name], func(c candidate) bool { return sent[c.ifName] > 1 }) {
+			if slices.ContainsFunc(groups[name], func(c candidate) bool { return sent[strings.ToLower(c.ifName)] > 1 }) {
 				delete(byIfName, name)
 				dropped = true
 			}

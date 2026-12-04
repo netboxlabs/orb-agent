@@ -120,13 +120,16 @@ or the port's label where the device reports it in ifDescr.
 With `auto`, when two or more interfaces of a target would be sent under one
 name, each of them is named by its ifName instead, provided that:
 - every one of them has an ifName other than `unknown`;
-- no other interface of the target is sent under any of those ifNames;
+- no other interface of the target has one of those ifNames as its name, even
+  in another case;
 - no exclusion pattern matches the name they share, so interfaces excluded by
   that name stay excluded.
 
-Names that differ only in case are not the same name, since NetBox keeps them
-apart. The names are chosen before a stack is split into member devices, so on
-a stack every member's interfaces count.
+Names are compared as they are sent, after `vlan_interface_name_prefix`.
+Names that differ only in case do not merge, since NetBox keeps them apart.
+The names are chosen before a stack is split into member devices, so on a
+stack every member's interfaces count, and interfaces that share a name on
+different members are named by ifName too.
 
 When interfaces of one device are still sent under one name, for example when
 their ifNames repeat too, when the device gives them neither an ifDescr nor an
@@ -143,9 +146,9 @@ logs a warning naming the device and the name.
   `Loopback interface`, and adding a second loopback sends both by ifName.
 
 > ⚠️ **Upgrading renames these interfaces.** The addresses move to the
-> interfaces sent by ifName, and the one NetBox interface they were merged
-> into stays until you delete it. An interface type pattern written for the
-> shared name no longer matches them.
+> interfaces sent by ifName, and the NetBox interfaces under the old name stay
+> until you delete them. An interface type pattern written for the shared name
+> no longer matches them.
 
 ### VLAN interfaces named by their VLAN ID
 

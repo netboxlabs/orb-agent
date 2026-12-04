@@ -13,7 +13,7 @@ import (
 
 // The names are grouped from the same ifDescr and ifName the interface is
 // mapped from, also when a mapping feeds a column from more than one OID.
-func TestInterfaceNameSources_ReadsWhatMapReads(t *testing.T) {
+func TestInterfaceColumns_ReadsWhatMapReads(t *testing.T) {
 	entry := &Entry{MappingEntries: []Entry{
 		{OID: ".1.3.6.1.4.1.99999.1", Field: "name"},
 		{OID: ".1.3.6.1.2.1.2.2.1.2", Field: "name"},
@@ -26,7 +26,7 @@ func TestInterfaceNameSources_ReadsWhatMapReads(t *testing.T) {
 		".1.3.6.1.2.1.31.1.1.1.1.7": {Index: "7", Value: "name-a"},
 		".1.3.6.1.4.1.99999.2.7":    {Index: "7", Value: "name-b"},
 	}
-	ifDescr, ifName := interfaceNameSources(values, entry)
+	ifDescr, ifName, _ := interfaceColumns(values, entry)
 	require.NotEmpty(t, ifDescr)
 	require.NotEmpty(t, ifName)
 

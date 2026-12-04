@@ -24,6 +24,21 @@ func numericVlanID(index ObjectIDIndex, name string) (int, bool) {
 	return vid, true
 }
 
+// vlanInterfaceName returns the name an interface named name is sent under once
+// vlan_interface_name_prefix applies, or "" when it is left out of the run.
+func vlanInterfaceName(index ObjectIDIndex, name, ifType, prefix string) string {
+	vid, ok := numericVlanID(index, name)
+	switch {
+	case !ok || prefix == "":
+		return name
+	case ifType == ifTypePropVirtual:
+		return prefix + strconv.Itoa(vid)
+	case ifType == "":
+		return ""
+	}
+	return name
+}
+
 // nameVlanInterface applies vlan_interface_name_prefix to an interface named by
 // its bare VLAN ID. It returns false when the interface must be left out of the
 // run: without its ifType it cannot be told apart from a port that happens to
@@ -32,18 +47,17 @@ func numericVlanID(index ObjectIDIndex, name string) (int, bool) {
 func (m *InterfaceMapper) nameVlanInterface(
 	iface *diode.Interface, index ObjectIDIndex, vid int, ifType, prefix string, registry *EntityRegistry,
 ) bool {
-	switch {
-	case ifType == ifTypePropVirtual && prefix == "":
-		registry.unnamedVlanInterfaces++
-	case ifType == ifTypePropVirtual:
-		name := prefix + strconv.Itoa(vid)
-		iface.Name = &name
-		registry.namedVlanInterfaces[iface] = struct{}{}
-	case ifType == "" && prefix != "":
+	switch name := vlanInterfaceName(index, *iface.Name, ifType, prefix); {
+	case name == "":
 		m.logger.Warn("interface: leaving a VLAN interface out of this run; its ifType was not returned",
 			"ifIndex", string(index), "vlan", vid)
 		forgetName(iface)
 		return false
+	case name != *iface.Name:
+		iface.Name = &name
+		registry.namedVlanInterfaces[iface] = struct{}{}
+	case ifType == ifTypePropVirtual:
+		registry.unnamedVlanInterfaces++
 	}
 	return true
 }

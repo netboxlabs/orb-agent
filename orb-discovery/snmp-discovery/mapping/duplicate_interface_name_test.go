@@ -222,6 +222,43 @@ func TestDuplicateInterfaceName_PatternsSeeTheIfName(t *testing.T) {
 	}
 }
 
+// Interfaces are grouped by the name they are sent under, after
+// vlan_interface_name_prefix, so names the prefix tells apart keep theirs.
+func TestDuplicateInterfaceName_GroupsOnThePrefixedName(t *testing.T) {
+	run := mapVlanIfaces(t, config.Defaults{VlanInterfaceNamePrefix: "Vlan"}, config.Options{}, []iface{
+		{100004, "5", "vlan5", "53"},
+		{7, "5", "port7", "6"},
+	}, 0)
+	assert.Equal(t, []string{"5", "Vlan5"}, sortedNames(run))
+	assert.NotContains(t, run.log, "level=WARN")
+}
+
+// An ifName a VLAN interface is sent under once prefixed, in any case, is
+// taken, so the VLAN interface keeps its name and its address.
+func TestDuplicateInterfaceName_PrefixedVlanNameIsTaken(t *testing.T) {
+	for _, ifNames := range [][2]string{{"Vlan5", "Vlan6"}, {"vlan5", "vlan6"}} {
+		run := mapVlanIfaces(t, config.Defaults{VlanInterfaceNamePrefix: "Vlan"}, config.Options{}, []iface{
+			{100004, "5", "5", "53"},
+			{1, "VLAN interface", ifNames[0], "6"},
+			{2, "VLAN interface", ifNames[1], "6"},
+		}, 100004)
+		assert.Equal(t, []string{"VLAN interface", "VLAN interface", "Vlan5"}, sortedNames(run), ifNames[0])
+		require.NotNil(t, run.ip, ifNames[0])
+		assert.Equal(t, "Vlan5", run.ipInterface(), ifNames[0])
+	}
+}
+
+// An ifName is compared as it is sent once prefixed, so a VLAN interface named
+// by ifName does not take another interface's name.
+func TestDuplicateInterfaceName_PrefixedIfNameIsCompared(t *testing.T) {
+	run := mapVlanIfaces(t, config.Defaults{VlanInterfaceNamePrefix: "Vlan"}, config.Options{}, []iface{
+		{100004, "VLAN interface", "5", "53"},
+		{100005, "VLAN interface", "6", "53"},
+		{1, "Vlan5", "port1", "6"},
+	}, 0)
+	assert.Equal(t, []string{"VLAN interface", "VLAN interface", "Vlan5"}, sortedNames(run))
+}
+
 // vlan_interface_name_prefix applies to the ifName.
 func TestDuplicateInterfaceName_VlanInterfacePrefixSeesTheIfName(t *testing.T) {
 	run := mapVlanIfaces(t, config.Defaults{VlanInterfaceNamePrefix: "Vlan"}, config.Options{}, []iface{
