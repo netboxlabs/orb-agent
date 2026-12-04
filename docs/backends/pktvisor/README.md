@@ -21,7 +21,9 @@ Orb writes a temporary pktvisor configuration file each time it starts `pktvisor
 | `expose_api` | bool | no | `false` | Allows a `host` that is not loopback; the admin API has no authentication. |
 | `port` | string | no | free port | Admin API port, written to `visor.config.port` and passed to `pktvisord` with `-p`. Unset, a loopback `host` gets a port free at each start and any other `host` gets `10853`; see [Backend keys](../../configs/agent_yaml.md#backend-keys). |
 | `taps` | map | no | – | Declarative tap definitions copied into `visor.taps`. Each tap sets the data source (`input_type`, `config`, and optional `tags`). Not required: `netprobe` and `flow` policies can run on taps the agent manages. Tap names that start with `fleet_` are refused here. |
-| *other keys* | any | no | – | Added verbatim under `visor.config` (for example `log_level`, crashpad options, or storage paths). |
+| *other keys* | any | no | – | Added verbatim under `visor.config` (for example `verbose`, crashpad options, or storage paths). |
+
+The agent logs each line `pktvisord` writes at the level the line carries; a line without one is logged at info from stdout and at error from stderr. The line `pktvisord` writes for each request it answers with a 2xx status, such as the agent's own health check, is logged at debug. With `verbose: true`, `pktvisord` also writes debug lines, which show when the agent logs at debug.
 
 Pktvisor ships with the Orb agent container image. If you run Orb on a bare host, ensure the `pktvisord` binary is in `$PATH` or adjust your deployment accordingly.
 

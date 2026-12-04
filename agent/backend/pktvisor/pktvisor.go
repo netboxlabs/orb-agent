@@ -252,12 +252,12 @@ func (p *pktvisorBackend) logLineAdapter(ctx context.Context, line string, isStd
 	p.logPktvisorOutput(ctx, line, level)
 }
 
-func (p *pktvisorBackend) logPktvisorOutput(ctx context.Context, line string, level slog.Level) {
+func (p *pktvisorBackend) logPktvisorOutput(ctx context.Context, line string, fallback slog.Level) {
 	if strings.TrimSpace(line) == "" {
 		return
 	}
 
-	msg, attrs := normalizePktvisorLine(line)
+	msg, attrs, level := normalizePktvisorLine(line, fallback)
 	if msg == "" {
 		msg = line
 	}
@@ -265,15 +265,25 @@ func (p *pktvisorBackend) logPktvisorOutput(ctx context.Context, line string, le
 	p.logger.LogAttrs(ctx, level, msg, attrs...)
 }
 
-func normalizePktvisorLine(line string) (string, []slog.Attr) {
+// normalizePktvisorLine strips pktvisord's log prefix and returns the message,
+// its tap or policy attribute and its level: the one the prefix names, else
+// fallback. A request pktvisord answered with a 2xx status, such as the
+// agent's own readiness poll, drops from INFO to DEBUG.
+func normalizePktvisorLine(line string, fallback slog.Level) (string, []slog.Attr, slog.Level) {
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" {
-		return "", nil
+		return "", nil, fallback
 	}
 
-	cleaned := stripPktvisorPrefix(trimmed)
+	cleaned, level, found := stripPktvisorPrefix(trimmed)
+	if !found {
+		level = fallback
+	}
 	if cleaned == "" {
 		cleaned = trimmed
+	}
+	if level == slog.LevelInfo && isSuccessfulPktvisorRequest(cleaned) {
+		level = slog.LevelDebug
 	}
 
 	msg := cleaned
@@ -288,19 +298,53 @@ func normalizePktvisorLine(line string) (string, []slog.Attr) {
 		}
 	}
 
-	return msg, attrs
+	return msg, attrs, level
 }
 
-func stripPktvisorPrefix(line string) string {
+// stripPktvisorPrefix drops the bracketed groups that lead a pktvisord line,
+// [time] [logger] [level], and returns the level the first level group names.
+func stripPktvisorPrefix(line string) (string, slog.Level, bool) {
 	trimmed := strings.TrimSpace(line)
+	var level slog.Level
+	found := false
 	for strings.HasPrefix(trimmed, "[") {
 		closeIdx := strings.Index(trimmed, "]")
 		if closeIdx == -1 {
 			break
 		}
+		if !found {
+			level, found = parsePktvisorLevel(trimmed[1:closeIdx])
+		}
 		trimmed = strings.TrimSpace(trimmed[closeIdx+1:])
 	}
-	return trimmed
+	return trimmed, level, found
+}
+
+// parsePktvisorLevel maps spdlog's level names onto slog's.
+func parsePktvisorLevel(value string) (slog.Level, bool) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "trace":
+		return slog.LevelDebug, true
+	case "critical":
+		return slog.LevelError, true
+	default:
+		return backend.ParseLogfmtLevel(value)
+	}
+}
+
+// isSuccessfulPktvisorRequest reports whether msg is pktvisord's per-request
+// line, "REQUEST: <method> <path> <status>", with a 2xx status.
+func isSuccessfulPktvisorRequest(msg string) bool {
+	rest, ok := strings.CutPrefix(msg, "REQUEST: ")
+	if !ok {
+		return false
+	}
+	fields := strings.Fields(rest)
+	if len(fields) < 3 {
+		return false
+	}
+	status, err := strconv.Atoi(fields[len(fields)-1])
+	return err == nil && status >= 200 && status < 300
 }
 
 func parsePktvisorEntity(line string) (entity, name, rest string, ok bool) {
