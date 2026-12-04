@@ -31,6 +31,9 @@ type pollingBase struct {
 	entries   uint64 // the entries created, numbering each one's gen
 	callback  func(map[string]error)
 	scheduler gocron.Scheduler
+	// unanswered is set while the provider gives polls no answer (gotNoAnswer),
+	// so the outage is logged once when it starts and once when it ends.
+	unanswered bool
 }
 
 // init wires the base into the provider. Must be called from the provider's
@@ -197,11 +200,14 @@ func (b *pollingBase) resolveBody(body, policyID string) (string, error) {
 
 // pollSecrets re-reads every cached reference and reports, by policy ID, the
 // policies to apply again (a nil error) and those a reference of which no
-// longer resolves (the read's error). A reference whose read fails is
-// reported once, when it first fails, and kept, marked failed, so the next
-// polls read it again; the first poll that reads it again reports the
-// policies still failing on it, to apply again. A changed value reports
-// every policy that uses it. A policy's failure is sticky across references.
+// longer resolves (the read's error). A reference whose read the provider
+// answered with a failure is reported once, when it first fails, and kept,
+// marked failed, so the next polls read it again; the first poll that reads
+// it again reports the policies still failing on it, to apply again. A read
+// that got no answer (gotNoAnswer) changes nothing: the reference keeps its
+// value, served to the policies that use it, and is read again by the next
+// poll. A changed value reports every policy that uses it. A policy's failure
+// is sticky across references.
 func (b *pollingBase) pollSecrets() {
 	b.mu.Lock()
 	if len(b.usedVars) == 0 || b.callback == nil {
@@ -229,6 +235,8 @@ func (b *pollingBase) pollSecrets() {
 		changed[id] = nil
 	}
 
+	var answered bool
+	var noAnswer error // the first read of this poll that got no answer
 	for _, body := range bodies {
 		b.mu.Lock()
 		before, ok := b.usedVars[body]
@@ -237,6 +245,13 @@ func (b *pollingBase) pollSecrets() {
 			continue
 		}
 		current, err := b.fetch(body)
+		if gotNoAnswer(err) {
+			if noAnswer == nil {
+				noAnswer = err
+			}
+		} else {
+			answered = true
+		}
 		b.mu.Lock()
 		cached, ok := b.usedVars[body]
 		if !ok || cached.gen != before.gen {
@@ -256,6 +271,13 @@ func (b *pollingBase) pollSecrets() {
 				// flight, as a re-delivery does: that read stands.
 				b.mu.Unlock()
 				b.logger.Debug("Secret resolved by a policy while the poll's read failed", "scheme", b.scheme, "ref", body, "error", err)
+				continue
+			}
+			if gotNoAnswer(err) {
+				// The provider gave no answer about the secret: the value
+				// held stays, served to its policies, which keep running.
+				b.mu.Unlock()
+				b.logger.Debug("Secret store gave no answer; the value held is kept", "scheme", b.scheme, "ref", body, "error", err)
 				continue
 			}
 			// Every policy that uses it is told, and fails on it until it
@@ -297,9 +319,32 @@ func (b *pollingBase) pollSecrets() {
 		}
 	}
 
+	b.logOutage(answered, noAnswer)
+
 	if len(changed) > 0 {
 		b.logger.Info("Calling update callback for changed secrets", "scheme", b.scheme, "policyCount", len(changed))
 		cb(changed)
+	}
+}
+
+// logOutage logs, once, a poll whose reads the provider gave no answer to,
+// and, once, the first poll after it whose reads were all answered.
+func (b *pollingBase) logOutage(answered bool, noAnswer error) {
+	b.mu.Lock()
+	started := noAnswer != nil && !b.unanswered
+	ended := noAnswer == nil && answered && b.unanswered
+	switch {
+	case started:
+		b.unanswered = true
+	case ended:
+		b.unanswered = false
+	}
+	b.mu.Unlock()
+	switch {
+	case started:
+		b.logger.Error("Secret store does not answer; policies keep the secret values they hold until it does", "scheme", b.scheme, "error", noAnswer)
+	case ended:
+		b.logger.Info("Secret store answers again", "scheme", b.scheme)
 	}
 }
 

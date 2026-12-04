@@ -87,6 +87,16 @@ type fakeDopplerServer struct {
 	missing map[string]bool   // key = same; explicitly absent → 404
 	calls   atomic.Int32
 	lastReq atomic.Value // url.Values of the last request
+	// outage, when not 0, is the status every request is answered with.
+	outage int
+}
+
+// answerEveryRequestWith makes every request get status, until it is called
+// with 0.
+func (f *fakeDopplerServer) answerEveryRequestWith(status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.outage = status
 }
 
 func newFakeDopplerServer() *fakeDopplerServer {
@@ -107,6 +117,11 @@ func newFakeDopplerServer() *fakeDopplerServer {
 
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.outage != 0 {
+			w.WriteHeader(f.outage)
+			_, _ = w.Write([]byte(`{"messages":["unavailable"]}`))
+			return
+		}
 		if f.missing[key] {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"messages":["Secret not found"]}`))
@@ -167,6 +182,33 @@ func TestDopplerFetch_FullyQualifiedBody(t *testing.T) {
 	require.Equal(t, "orb", q.Get("project"))
 	require.Equal(t, "prd", q.Get("config"))
 	require.Equal(t, "API_KEY", q.Get("name"))
+}
+
+func TestDopplerFetch_AbortedHTTP2ResponseIsNoAnswer(t *testing.T) {
+	var usedHTTP2 atomic.Bool
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		usedHTTP2.Store(r.ProtoMajor == 2)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"value":`))
+		w.(http.Flusher).Flush()
+		panic("abort HTTP/2 response")
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	d := &dopplerManager{
+		preLogger: newTestLogger(),
+		config:    config.DopplerManager{Token: "dp.st.faketoken", APIHost: srv.URL},
+	}
+	require.NoError(t, d.Start(context.Background()))
+	d.httpClient = srv.Client()
+
+	_, err := d.fetch("orb/prd/API_KEY")
+	require.Error(t, err)
+	require.True(t, gotNoAnswer(err), "an aborted response body must not stop policies holding cached credentials")
+	require.True(t, usedHTTP2.Load(), "the server must abort an HTTP/2 response")
 }
 
 func TestDopplerFetch_ShortBodyUsesDefaults(t *testing.T) {

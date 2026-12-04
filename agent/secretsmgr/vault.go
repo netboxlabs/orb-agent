@@ -412,6 +412,17 @@ func cannotLoginAgain(auth authMethod) string {
 	return ""
 }
 
+// vaultGaveNoAnswer reports whether a failed read carries no answer from
+// Vault about the secret: neither a status (*vault.ResponseError, which
+// gotNoAnswer judges) nor a missing secret. Such a read failed in the client,
+// before or while it read Vault's answer: a request it could not send or
+// complete, or a body cut short, as by an HTTP/2 stream reset, which the
+// client reports with the transport's own error rather than a *url.Error.
+func vaultGaveNoAnswer(err error) bool {
+	var respErr *vault.ResponseError
+	return !errors.As(err, &respErr) && !errors.Is(err, vault.ErrSecretNotFound)
+}
+
 // isForbidden reports whether err is Vault's 403.
 func isForbidden(err error) bool {
 	var respErr *vault.ResponseError
@@ -532,7 +543,11 @@ func (v *vaultManager) fetch(body string) (string, error) {
 		secret, err = v.client.KVv2(ref.mount).Get(v.ctx, ref.path)
 	}
 	if err != nil {
-		return "", fmt.Errorf("failed to get secret path %s (%s): %w", body, resolved, err)
+		err = fmt.Errorf("failed to get secret path %s (%s): %w", body, resolved, err)
+		if vaultGaveNoAnswer(err) {
+			return "", noAnswerError{err}
+		}
+		return "", err
 	}
 	if secret == nil || secret.Data == nil {
 		return "", fmt.Errorf("secret not found: %s (%s)", body, resolved)

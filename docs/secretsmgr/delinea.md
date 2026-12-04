@@ -124,7 +124,7 @@ The Orb Agent will resolve the Delinea reference and use the actual secret value
 
 If you configure the `schedule` parameter, the Orb Agent will periodically re-fetch every secret its policies reference. When a referenced secret value changes, the policies that referenced it are automatically re-applied with the new value.
 
-If a poll fetch fails for a secret, every policy that references it is stopped on its backend and reported failed, whatever the config manager. The agent keeps polling the secret and re-applies those policies once it resolves again; see [Rotation](README.md#rotation).
+If the server answers that a secret can no longer be read (deleted, a missing or empty field, a refused sign-in or access), every policy that references it is stopped on its backend and reported failed, whatever the config manager. The agent keeps polling the secret and re-applies those policies once it resolves again. If the server gives no answer (`transport error`, `timed out`, a 5xx, 408 or 429), the policies keep running with the value the agent holds; see [Rotation](README.md#rotation).
 
 If a policy references multiple Delinea secrets, a single failed fetch is sticky: that policy is stopped even if another referenced secret merely changed value in the same poll cycle.
 
