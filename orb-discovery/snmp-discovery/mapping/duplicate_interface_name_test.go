@@ -101,6 +101,12 @@ func TestDuplicateInterfaceName_KeptWhenIfNameCannotTellThemApart(t *testing.T) 
 			{101, "Loopback interface", "lo1", "24"},
 			{102, "lo1", "lo-other", "24"},
 		},
+		// A name that is not valid UTF-8 keeps the whole target from being
+		// ingested.
+		"an ifName is not valid UTF-8": {
+			{100, "Loopback interface", "lo0", "24"},
+			{101, "Loopback interface", "lo\xe91", "24"},
+		},
 	}
 	for name, ifaces := range cases {
 		t.Run(name, func(t *testing.T) {

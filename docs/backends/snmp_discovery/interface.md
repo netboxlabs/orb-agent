@@ -119,12 +119,13 @@ or the port's label where the device reports it in ifDescr.
 
 With `auto`, when two or more interfaces of a target would be sent under one
 name, each of them is named by its ifName instead, provided that:
-- every one of them has an ifName other than `unknown`;
+- every one of them has an ifName that is valid UTF-8 and is not `unknown`;
 - no other interface of the target has one of those ifNames as its name, even
   in another case;
 - no exclusion pattern matches the name they share, so interfaces excluded by
   that name stay excluded.
 
+When the ifNames of two such sets meet, both keep their shared names.
 Names are compared as they are sent, after `vlan_interface_name_prefix`.
 Names that differ only in case do not merge, since NetBox keeps them apart.
 The names are chosen before a stack is split into member devices, so on a

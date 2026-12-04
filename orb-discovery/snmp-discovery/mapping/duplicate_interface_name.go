@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/netboxlabs/diode-sdk-go/diode"
 
@@ -89,17 +90,19 @@ func (m *ObjectIDMapper) nameRepeatedInterfaces(rows []mappingRow) {
 		})
 	}
 
+	// A name that is not valid UTF-8 would keep the target from being ingested.
 	byIfName := map[string]bool{}
 	for name, group := range groups {
 		if len(group) > 1 && !m.excludedName(name) && !slices.ContainsFunc(group, func(c candidate) bool {
-			return c.ifName == "" || c.ifName == DefaultInterfaceName
+			return c.ifName == "" || c.ifName == DefaultInterfaceName || !utf8.ValidString(c.ifName)
 		}) {
 			byIfName[name] = true
 		}
 	}
-	// A group whose ifName meets any other interface's name keeps its own.
-	// Dropping it frees nothing and can block another, so repeat until no
-	// group is dropped. Names are compared in any case, as VLAN interfaces
+	// A group whose ifName meets any other interface's name keeps its own,
+	// and so does every group that meets one in the same pass, whatever the
+	// order. A group that keeps its name can block another, so repeat until
+	// no group is dropped. Names are compared in any case, as VLAN interfaces
 	// are left out on a near-duplicate.
 	for dropped := true; dropped; {
 		dropped = false
