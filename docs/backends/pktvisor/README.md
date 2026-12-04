@@ -124,7 +124,9 @@ for the details, including `::`. The policy fails to apply, and its error ends w
 `unable to bind flow UDP server on <bind>:<port>: address already in use`. So an edit that
 changes the config or the tap of a flow policy that shares its listener with another policy,
 and still overlaps that listener, fails the same way. The old version has already been removed
-by then, so the policy runs nothing until the edit is fixed; see [Edits](#edits).
+by then, so the policy runs nothing until the edit is fixed; see [Edits](#edits). A refused
+policy is not applied again on its own once the other listener goes away; see
+[Policies that are refused](#policies-that-are-refused).
 
 `pktvisord` puts the tap name in its handler names, so moving a policy between a managed
 tap and a local one starts new metric series.
@@ -324,6 +326,13 @@ The agent refuses a policy with a bad name, with attributes it will not send (se
 [Checks before the policy is applied](#checks-before-the-policy-is-applied)), or one that names no
 tap and has an input type other than `netprobe` or `flow`. It still starts `pktvisord` on demand first, as it
 already does for a name with a slash.
+
+A policy that `pktvisord` refuses because its `flow` or `dnstap` listener overlaps one already
+running (`address already in use`) stays `failed_to_apply` after that listener goes away, for
+example when the policy holding the port is removed. The agent doesn't apply it again on its
+own, and its reason still names the port, which can be free by then. Edit the policy, or send it
+again, once the port is free. When several refused policies want the same port, the first one
+sent again gets it.
 
 If `pktvisord` takes longer than the 10 second apply timeout to accept a policy on a
 managed tap, the agent keeps that tap until it next starts `pktvisord`, even after the
