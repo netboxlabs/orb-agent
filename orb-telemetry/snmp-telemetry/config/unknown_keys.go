@@ -3,7 +3,7 @@ package config
 import (
 	"bytes"
 	"errors"
-	"log/slog"
+	"fmt"
 	"reflect"
 	"regexp"
 	"strings"
@@ -14,68 +14,88 @@ import (
 // yaml.v3 ignores unrecognized keys, so a key written at the wrong nesting
 // level decodes without complaint and is then dropped: the setting silently
 // never takes effect, and nothing downstream can tell that apart from the
-// option being absent. WarnUnknownPolicyKeys keeps the permissive decode and
-// reports those keys instead.
+// option being absent. UnknownPolicyKeys finds those keys, and ParsePolicies
+// refuses a policy that carries one, so the agent reports it failed with the
+// key and its line rather than running it without the setting.
 
-// unknownFieldRe pulls the key and the type out of a yaml.TypeError entry,
-// which reads: `line 5: field snmp_timout not found in type config.PolicyConfig`.
-// The key capture allows whitespace: `metrics interval: 60` is a valid YAML
-// mapping key, and skipping it would hide the very mistake this warning exists
-// to surface.
-var unknownFieldRe = regexp.MustCompile(`field (.+) not found in type (\S+)$`)
+// unknownFieldRe pulls the line, the key and the type out of a yaml.TypeError
+// entry, which reads: `line 5: field snmp_timout not found in type
+// config.PolicyConfig`. The key capture allows whitespace: `metrics interval:
+// 60` is a valid YAML mapping key, and skipping it would hide the very mistake
+// this check exists to catch.
+var unknownFieldRe = regexp.MustCompile(`(?s)^(?:line (\d+): )?field (.*) not found in type (\S+)$`)
 
-// narrowedTypes are the blocks whose keys are a closed, documented set. The
-// policy map carries operator-chosen names with no set to check against, so
-// reporting those would fire on correct files and train operators to ignore
-// the warning.
-var narrowedTypes = map[string]bool{
-	"config.Policy":         true,
-	"config.PolicyConfig":   true,
-	"config.Scope":          true,
-	"config.Target":         true,
-	"config.Authentication": true,
-	"config.Traps":          true,
+// narrowedTypes are the blocks whose keys are a closed, documented set, by the
+// name a refusal gives the block. The policy map carries operator-chosen names
+// with no set to check against, so checking those would refuse correct files.
+var narrowedTypes = map[string]string{
+	"config.Policy":         "the policy",
+	"config.PolicyConfig":   "config",
+	"config.Scope":          "scope",
+	"config.Target":         "a target",
+	"config.Authentication": "authentication",
+	"config.Traps":          "traps",
 }
 
 // credentialParents are the blocks that hold an authentication block one level
-// down. A credential written directly under one of them is dropped, and the
-// poll then fails the same way a wrong community string does.
+// down. A credential written directly under one of them would be dropped, and
+// the poll would then fail the same way a wrong community string does.
 var credentialParents = map[string]bool{
 	"config.Scope":  true,
 	"config.Target": true,
 }
 
-// WarnUnknownPolicyKeys logs one warning per unrecognized key in a policy's
-// config, scope, target or authentication block, naming the path the key
-// belongs at when it is a field of the authentication block one level down.
-//
-// Decoding happens a second time purely to collect the report; the error is
-// never returned, so an unrecognized key stays non-fatal.
-func WarnUnknownPolicyKeys(data []byte, logger *slog.Logger) {
-	if logger == nil {
-		return
-	}
+// UnknownPolicyKeys returns an error naming every key, and its line, that a
+// policy's config, scope, target, authentication or traps block does not know,
+// and the path a credential written one level too high belongs at; nil when
+// there is none. The body is decoded a second time, strictly, only to find
+// them; a syntax error is left to the permissive decode, which reports it.
+func UnknownPolicyKeys(data []byte) error {
 	var throwaway Policies
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	var typeErr *yaml.TypeError
 	if err := dec.Decode(&throwaway); err == nil || !errors.As(err, &typeErr) {
-		// No unknown fields, or a syntax error the permissive decode reports.
-		return
+		return nil
 	}
 	authKeys := yamlFieldNames(reflect.TypeFor[Authentication]())
+	var found []string
 	for _, entry := range typeErr.Errors {
 		match := unknownFieldRe.FindStringSubmatch(entry)
-		if match == nil || !narrowedTypes[match[2]] {
+		if match == nil {
 			continue
 		}
-		key := match[1]
-		if credentialParents[match[2]] && authKeys[key] {
-			logger.Warn("ignoring unrecognized policy key",
-				"key", key, "did_you_mean", "authentication."+key, "detail", entry)
+		block, ok := narrowedTypes[match[3]]
+		if !ok {
 			continue
 		}
-		logger.Warn("ignoring unrecognized policy key", "key", key, "detail", entry)
+		line, key := match[1], match[2]
+		desc := describeUnknownKey(line, key, block)
+		if credentialParents[match[3]] && authKeys[key] {
+			desc += ", it belongs at authentication." + key
+		}
+		found = append(found, desc)
+	}
+	return unknownKeysError(found)
+}
+
+// describeUnknownKey is one unknown key as a refusal names it.
+func describeUnknownKey(line, key, block string) string {
+	if line == "" {
+		return fmt.Sprintf("%q is not a key of %s", key, block)
+	}
+	return fmt.Sprintf("line %s: %q is not a key of %s", line, key, block)
+}
+
+// unknownKeysError joins the unknown keys found into one error, nil for none.
+func unknownKeysError(found []string) error {
+	switch len(found) {
+	case 0:
+		return nil
+	case 1:
+		return errors.New("unknown policy key: " + found[0])
+	default:
+		return errors.New("unknown policy keys: " + strings.Join(found, "; "))
 	}
 }
 

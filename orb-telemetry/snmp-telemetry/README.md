@@ -458,6 +458,14 @@ Credentials go under `authentication`. Set it at the scope level as a
 fallback for every target, on individual targets, or both; a target with its
 own `authentication` block uses it instead of the scope-level one.
 
+A key the backend does not know in `config`, `scope`, a target,
+`authentication` or `traps` refuses the request: `POST /api/v1/policies`
+answers 400, naming each such key and its line (`unknown policy key: line 6:
+"snmp_timout" is not a key of config`), and starts none of its policies. A
+credential written directly under `scope` or a target is named with the path
+it belongs at (`it belongs at authentication.community`). Policy names and the
+keys inside `attributes` are free.
+
 ```yaml
 policies:
   snmp_metrics_1:
