@@ -22,7 +22,7 @@ import (
 // config.PolicyConfig`. The key capture allows whitespace: `metrics interval:
 // 60` is a valid YAML mapping key, and skipping it would hide the very mistake
 // this check exists to catch.
-var unknownFieldRe = regexp.MustCompile(`^(?:line (\d+): )?field (.+) not found in type (\S+)$`)
+var unknownFieldRe = regexp.MustCompile(`(?s)^(?:line (\d+): )?field (.*) not found in type (\S+)$`)
 
 // narrowedTypes are the blocks whose keys are a closed, documented set, by the
 // name a refusal gives the block. The policy map carries operator-chosen names
