@@ -119,13 +119,19 @@ or the port's label where the device reports it in ifDescr.
 
 With `auto`, when two or more interfaces of a target would be sent under one
 name, each of them is named by its ifName instead, provided that:
-- every one of them has an ifName;
-- no other interface of the target is sent under any of those ifNames.
+- every one of them has an ifName other than `unknown`;
+- no other interface of the target is sent under any of those ifNames;
+- no exclusion pattern matches the name they share, so interfaces excluded by
+  that name stay excluded.
 
-Otherwise they keep the name, and each run logs a warning naming it. With
-`ifname` or `ifdescr` the run only warns. Names that differ only in case are
-not the same name, since NetBox keeps them apart. On a stack, every member's
-interfaces count.
+Names that differ only in case are not the same name, since NetBox keeps them
+apart. The names are chosen before a stack is split into member devices, so on
+a stack every member's interfaces count.
+
+When interfaces of one device are still sent under one name, for example when
+their ifNames repeat too, when the device gives them neither an ifDescr nor an
+ifName so each is sent as `unknown`, or with `ifname` or `ifdescr`, each run
+logs a warning naming the device and the name.
 
 **What changes.**
 - Exclusion patterns, interface type patterns and
@@ -138,7 +144,8 @@ interfaces count.
 
 > ⚠️ **Upgrading renames these interfaces.** The addresses move to the
 > interfaces sent by ifName, and the one NetBox interface they were merged
-> into stays until you delete it.
+> into stays until you delete it. An interface type pattern written for the
+> shared name no longer matches them.
 
 ### VLAN interfaces named by their VLAN ID
 
@@ -163,7 +170,7 @@ scope:
 - its ifType is `propVirtual` (53);
 - the name this backend would otherwise send, after `interface_name_source`, is exactly the VID.
 
-Every other interface keeps its name. Some switches of the same family (SGE2010, Dell PowerConnect 2824, Alcatel OmniStack LS) report the VID only in ifName and `vlan` in ifDescr. On those, set `interface_name_source: ifname` as well. A Linksys LGS318P also carries its management address on an interface `1` at ifIndex 300000, which is not a VLAN interface and keeps its name.
+Every other interface keeps its name. Some switches of the same family (SGE2010, Dell PowerConnect 2824, Alcatel OmniStack LS) report the VID only in ifName and `vlan` in ifDescr. On those, set `interface_name_source: ifname` as well: `auto` takes the ifName only while two or more VLAN interfaces share `vlan` (see [Interfaces that share a name](#interfaces-that-share-a-name)), so a switch with one VLAN interface would send `vlan`. A Linksys LGS318P also carries its management address on an interface `1` at ifIndex 300000, which is not a VLAN interface and keeps its name.
 
 **Choosing the prefix.** Match what NetBox already holds for the device, including case and spaces, since the name is NetBox's match key:
 - The NetBox device-type library names the VLAN 1 interface `Vlan1` on the Catalyst 1300 and most CBS types, and `vlan 1` or `vlan1` on SG-series types. Check the type you use.

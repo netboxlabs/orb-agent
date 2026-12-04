@@ -1091,6 +1091,9 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 	entitiesForTarget = mapping.TranslateAsStack(entitiesForTarget, oids, ifIndexByIface,
 		r.assetTagClaimer(fmt.Sprintf("%s:%d", targetHost, target.Port), log),
 		targetDefaults.StackMemberNameTemplate, r.modelPin(targetDefaults, sysOID), log)
+	// After the stack split, so interfaces that share a name on different
+	// members are not reported.
+	mapping.ReportMergedInterfaces(entitiesForTarget, log)
 
 	// Module / module bay emission. Opt-in via options.discover_modules
 	// (default = off -> zero behaviour change). Reuses the chassis-path

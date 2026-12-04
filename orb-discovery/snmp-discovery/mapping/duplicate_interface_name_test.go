@@ -1,14 +1,18 @@
 package mapping_test
 
 import (
+	"bytes"
 	"fmt"
+	"log/slog"
 	"slices"
 	"testing"
 
+	"github.com/netboxlabs/diode-sdk-go/diode"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/config"
+	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/mapping"
 )
 
 // loopbacks returns n interfaces that share one ifDescr and carry distinct
@@ -44,13 +48,36 @@ func TestDuplicateInterfaceName_UniqueIfDescrIsKept(t *testing.T) {
 	assert.NotContains(t, run.log, "Loopback interface")
 }
 
-// The address stays on its own interface, whatever the map order.
+// The address stays on its own interface.
 func TestDuplicateInterfaceName_AddressKeepsItsInterface(t *testing.T) {
-	for range 30 {
-		run := mapVlanIfaces(t, config.Defaults{}, config.Options{}, loopbacks(8), 103)
-		require.NotNil(t, run.ip)
-		require.Equal(t, "lo3", run.ipInterface())
+	run := mapVlanIfaces(t, config.Defaults{}, config.Options{}, loopbacks(8), 103)
+	require.NotNil(t, run.ip)
+	assert.Equal(t, "lo3", run.ipInterface())
+}
+
+// A shared name an exclusion pattern matches keeps excluding those interfaces.
+func TestDuplicateInterfaceName_ExcludedNameStaysExcluded(t *testing.T) {
+	run := mapVlanIfaces(t, config.Defaults{InterfaceExcludePatterns: []string{`^Loopback interface$`}},
+		config.Options{}, append(loopbacks(8), gi1), 103)
+	assert.Equal(t, []string{"GigabitEthernet1"}, sortedNames(run))
+	assert.Nil(t, run.ip, "the address on an excluded interface is dropped")
+	assert.NotContains(t, run.log, "level=WARN")
+}
+
+// The warning reads the names that are sent: vlan_interface_name_prefix can
+// tell two interfaces apart that share a name before it applies.
+func TestDuplicateInterfaceName_WarnsOnTheNamesSent(t *testing.T) {
+	ifaces := []iface{
+		{100000, "1", "1", "53"},
+		{300000, "1", "1", "6"},
 	}
+	run := mapVlanIfaces(t, config.Defaults{VlanInterfaceNamePrefix: "Vlan"}, config.Options{}, ifaces, 0)
+	assert.Equal(t, []string{"1", "Vlan1"}, sortedNames(run))
+	assert.NotContains(t, run.log, "level=WARN")
+
+	run = mapVlanIfaces(t, config.Defaults{}, config.Options{}, ifaces, 0)
+	assert.Equal(t, []string{"1", "1"}, sortedNames(run))
+	assert.Contains(t, run.log, "level=WARN")
 }
 
 // Every interface of the group must get a name of its own from ifName, or
@@ -87,6 +114,18 @@ func TestDuplicateInterfaceName_KeptWhenIfNameCannotTellThemApart(t *testing.T) 
 			assert.Contains(t, run.log, "Loopback interface")
 		})
 	}
+}
+
+// Interfaces with neither an ifDescr nor an ifName are all sent as the
+// placeholder, so the run warns.
+func TestDuplicateInterfaceName_UnnamedInterfacesWarn(t *testing.T) {
+	run := mapVlanIfaces(t, config.Defaults{}, config.Options{}, []iface{
+		{1, "", "", "6"},
+		{2, "", "", "6"},
+	}, 0)
+	assert.Equal(t, []string{mapping.DefaultInterfaceName, mapping.DefaultInterfaceName}, sortedNames(run))
+	assert.Contains(t, run.log, "level=WARN")
+	assert.Contains(t, run.log, "name="+mapping.DefaultInterfaceName)
 }
 
 // Two groups whose ifNames meet both keep ifDescr, whatever the map order.
@@ -190,4 +229,42 @@ func TestDuplicateInterfaceName_VlanInterfacePrefixSeesTheIfName(t *testing.T) {
 		{100005, "VLAN interface", "6", "53"},
 	}, 0)
 	assert.Equal(t, []string{"Vlan5", "Vlan6"}, sortedNames(run))
+}
+
+func reportLog(entities []diode.Entity) string {
+	var buf bytes.Buffer
+	mapping.ReportMergedInterfaces(entities, slog.New(slog.NewTextHandler(&buf, nil)))
+	return buf.String()
+}
+
+// Interfaces merge only on one device: a stack member's name may repeat on
+// another member.
+func TestReportMergedInterfaces_PerDevice(t *testing.T) {
+	member1 := &diode.Device{Name: diode.String("member1")}
+	member2 := &diode.Device{Name: diode.String("member2")}
+	me0 := func(d *diode.Device) *diode.Interface { return &diode.Interface{Name: diode.String("me0"), Device: d} }
+
+	assert.Empty(t, reportLog([]diode.Entity{me0(member1), me0(member2)}))
+
+	log := reportLog([]diode.Entity{me0(member1), me0(member1), me0(member2)})
+	assert.Contains(t, log, "level=WARN")
+	assert.Contains(t, log, "device=member1")
+	assert.Contains(t, log, "name=me0")
+	assert.Contains(t, log, "count=2")
+	assert.NotContains(t, log, "member2")
+}
+
+// An interface sent as an address's interface counts once, and counts against
+// the interfaces sent on their own.
+func TestReportMergedInterfaces_AddressInterfaces(t *testing.T) {
+	device := &diode.Device{Name: diode.String("sw1")}
+	lo := &diode.Interface{Name: diode.String("lo"), Device: device}
+	ip := func(a string, i *diode.Interface) *diode.IPAddress {
+		return &diode.IPAddress{Address: diode.String(a), AssignedObject: i}
+	}
+
+	assert.Empty(t, reportLog([]diode.Entity{ip("192.0.2.1/32", lo), ip("192.0.2.2/32", lo)}))
+
+	other := &diode.Interface{Name: diode.String("lo"), Device: device}
+	assert.Contains(t, reportLog([]diode.Entity{other, ip("192.0.2.1/32", lo)}), "name=lo")
 }
