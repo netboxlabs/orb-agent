@@ -146,7 +146,7 @@ func (d *dopplerManager) fetch(body string) (string, error) {
 
 	bodyBytes, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", fmt.Errorf("doppler: read response for %q: %w", body, err)
+		return "", noAnswerError{fmt.Errorf("doppler: read response for %q: %w", body, err)}
 	}
 
 	if resp.StatusCode == http.StatusNotFound {

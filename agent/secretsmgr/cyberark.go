@@ -224,7 +224,7 @@ func (c *cyberarkManager) fetch(body string) (string, error) {
 
 	bodyBytes, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", fmt.Errorf("cyberark: read response for %s: %w", body, err)
+		return "", noAnswerError{fmt.Errorf("cyberark: read response for %s: %w", body, err)}
 	}
 
 	if resp.StatusCode == http.StatusNotFound {

@@ -184,6 +184,33 @@ func TestDopplerFetch_FullyQualifiedBody(t *testing.T) {
 	require.Equal(t, "API_KEY", q.Get("name"))
 }
 
+func TestDopplerFetch_AbortedHTTP2ResponseIsNoAnswer(t *testing.T) {
+	var usedHTTP2 atomic.Bool
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		usedHTTP2.Store(r.ProtoMajor == 2)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"value":`))
+		w.(http.Flusher).Flush()
+		panic("abort HTTP/2 response")
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	d := &dopplerManager{
+		preLogger: newTestLogger(),
+		config:    config.DopplerManager{Token: "dp.st.faketoken", APIHost: srv.URL},
+	}
+	require.NoError(t, d.Start(context.Background()))
+	d.httpClient = srv.Client()
+
+	_, err := d.fetch("orb/prd/API_KEY")
+	require.Error(t, err)
+	require.True(t, gotNoAnswer(err), "an aborted response body must not stop policies holding cached credentials")
+	require.True(t, usedHTTP2.Load(), "the server must abort an HTTP/2 response")
+}
+
 func TestDopplerFetch_ShortBodyUsesDefaults(t *testing.T) {
 	fake := newFakeDopplerServer()
 	defer fake.Close()

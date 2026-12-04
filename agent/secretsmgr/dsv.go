@@ -251,9 +251,9 @@ func (d *dsvManager) do(ctx context.Context, req *http.Request) ([]byte, error) 
 	answer, err := io.ReadAll(resp.Body)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, fmt.Errorf("no answer within %s: %w", d.timeout, err)
+			return nil, noAnswerError{fmt.Errorf("no answer within %s: %w", d.timeout, err)}
 		}
-		return nil, err
+		return nil, noAnswerError{err}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, &dsvHTTPError{
