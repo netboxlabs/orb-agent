@@ -689,7 +689,8 @@ const (
 
 // InterfaceNameSource* are the accepted values for
 // options.interface_name_source. Auto (the default) keeps the legacy
-// ifDescr-preferred heuristic.
+// ifDescr-preferred heuristic, and names interfaces that would share one
+// name by ifName.
 const (
 	InterfaceNameSourceAuto    = "auto"
 	InterfaceNameSourceIfName  = "ifname"
