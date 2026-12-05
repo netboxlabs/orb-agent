@@ -278,13 +278,8 @@ func getEthernetInterfaceType(speed *int64) string {
 	return ""
 }
 
-// ResolveInterfaceType determines interface type using 6-tier priority system:
-// 0. Subinterface detection (highest priority - structural)
-// 1. User-defined patterns
-// 2. SNMP ifType mapping
-// 3. Built-in patterns
-// 4. Speed-based detection (for Ethernet)
-// 5. Default fallback
+// ResolveInterfaceType resolves structural names, user overrides, ifType,
+// Ethernet speed and built-in fallbacks without device inventory.
 //
 // ifName is the interface's IF-MIB ifName, which can dispute a dot in an
 // interfaceName taken from ifDescr. Empty when the walk carries none.
@@ -297,7 +292,18 @@ func ResolveInterfaceType(
 	patternMatcher *PatternMatcher,
 	userPatternCount int,
 ) string {
-	// Tier 0: Subinterface detection (highest priority - structural)
+	return resolveInterfaceType(interfaceName, ifName, ifType, speed, defaultInterfaceType, patternMatcher, userPatternCount, "")
+}
+
+func resolveInterfaceType(
+	interfaceName, ifName, ifType string,
+	speed *int64,
+	defaultInterfaceType string,
+	patternMatcher *PatternMatcher,
+	userPatternCount int,
+	physicalType string,
+) string {
+	// Structural subinterface detection takes precedence.
 	// A dot-separated child is a subinterface and is virtual whatever its
 	// ifType: platforms commonly publish a unit with the ifType of the port
 	// it runs on. ifName is the device's own name for the interface and
@@ -324,26 +330,30 @@ func ResolveInterfaceType(
 		}
 	}
 
-	// Tier 1: User-defined patterns (highest priority for non-subinterfaces)
+	// Honor user-defined patterns for non-subinterfaces.
 	if patternMatcher != nil && userPatternCount > 0 {
 		if matchedType := patternMatcher.MatchInterfaceType(interfaceName, userPatternCount); matchedType != "" {
 			return matchedType
 		}
 	}
 
-	// Tier 2: SNMP ifType mapping (protocol-specific intelligence)
+	if netboxType, found := InterfaceTypeMap[ifType]; found {
+		return netboxType
+	}
+
 	if isEthernetInterfaceType(ifType) {
+		// Keep channelized interfaces on the existing resolution path.
+		if physicalType != "" && !strings.Contains(interfaceName, ":") && !strings.Contains(ifName, ":") {
+			return physicalType
+		}
 		if speed != nil && *speed > 0 {
 			if eType := getEthernetInterfaceType(speed); eType != "" {
 				return eType
 			}
 		}
 	}
-	if netboxType, found := InterfaceTypeMap[ifType]; found {
-		return netboxType
-	}
 
-	// Tier 3: Built-in patterns (vendor defaults)
+	// Built-in patterns provide a fallback.
 	if patternMatcher != nil {
 		// Match only built-in patterns by passing empty string to check all patterns after user patterns
 		allPatterns := patternMatcher.compiledPatterns
@@ -355,9 +365,6 @@ func ResolveInterfaceType(
 		}
 	}
 
-	// Tier 4: Speed-based detection (already checked in Tier 2 for Ethernet)
-
-	// Tier 5: Default fallback
 	if defaultInterfaceType != "" {
 		return defaultInterfaceType
 	}

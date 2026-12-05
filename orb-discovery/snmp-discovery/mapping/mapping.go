@@ -65,6 +65,8 @@ type EntityRegistry struct {
 	ipSource           map[*diode.IPAddress]string
 	prefixRank         map[*diode.IPAddress]int
 	verifiedInterfaces map[*diode.Interface]struct{}
+	physicalPortTypes  map[ObjectIDIndex]string
+	catalyst4948E      bool
 
 	// namedVlanInterfaces holds the interfaces vlan_interface_name_prefix
 	// renamed, and unnamedVlanInterfaces counts those it would have renamed
@@ -895,6 +897,9 @@ func NewObjectIDIndexDetails(index string) *ObjectIDIndexDetails {
 
 // MapObjectIDsToEntity maps ObjectIDs to entities
 func (m *ObjectIDMapper) MapObjectIDsToEntity(objectIDs ObjectIDValueMap) []diode.Entity {
+	// Resolve hardware during interface mapping, before any references copy its type.
+	m.registry.physicalPortTypes = physicalPortTypesByIfIndex(objectIDs)
+	m.registry.catalyst4948E = strings.TrimPrefix(sysObjectID(objectIDs), ".") == catalyst4948ESysObjectID
 	objectIDIndexMap := m.groupByObjectIDIndex(objectIDs)
 	uniqueEntities := make(map[diode.Entity]bool)
 	sortedIndexes := make([]ObjectIDIndex, 0, len(objectIDIndexMap))
@@ -1910,7 +1915,7 @@ func (m *Config) VendorObjectIDs(vendor string) map[string]int {
 // is disabled. Walking them would be wasted SNMP work: each is
 // consumed exclusively by an option-gated post-pass.
 //
-//   - chassis_module: ENTITY-MIB entPhysicalDescr / entPhysicalVendorType,
+//   - chassis_module: ENTITY-MIB entPhysicalVendorType,
 //     consumed by the module / module bay post-pass. Off by default;
 //     enabled at mode linecards or full.
 //   - vrf: VRF MIB columns consumed exclusively by the runner-level

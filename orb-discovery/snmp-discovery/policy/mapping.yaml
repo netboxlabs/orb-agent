@@ -137,8 +137,9 @@ entries:
     identifier_size: 2
     description: "ENTITY-MIB entPhysicalTable (chassis physical inventory for stack detection)"
     mapping_entries:
+      # Also used by interface classification when module discovery is off.
       - oid: ".1.3.6.1.2.1.47.1.1.1.1.2"   # entPhysicalDescr
-        entity: "chassis_module"
+        entity: "chassis_inventory"
         field: "descr"
       - oid: ".1.3.6.1.2.1.47.1.1.1.1.3"   # entPhysicalVendorType
         entity: "chassis_module"

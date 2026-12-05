@@ -2052,15 +2052,8 @@ func TestConfig_VendorPartitioning(t *testing.T) {
 	}
 }
 
-// TestGenericObjectIDs_ChassisModuleColumnsGatedByDiscoverModules asserts that
-// the two ENTITY-MIB columns consumed exclusively by module / module bay
-// discovery (entPhysicalDescr and entPhysicalVendorType, child entries with
-// entity "chassis_module") are skipped from the generic walk OID set when
-// options.discover_modules is off (the default). They must be present when
-// the mode is "linecards" or "full". Pure walk-optimization gating: the
-// downstream TranslateModulesWithAlias path already short-circuits on
-// mode=off, so this purely removes unnecessary SNMP traffic on large
-// modular chassis.
+// The physical description is shared with interface classification, while
+// entPhysicalVendorType is only needed when module discovery is enabled.
 func TestGenericObjectIDs_ChassisModuleColumnsGatedByDiscoverModules(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
@@ -2076,7 +2069,7 @@ func TestGenericObjectIDs_ChassisModuleColumnsGatedByDiscoverModules(t *testing.
 		{
 			OID: parentOID, Entity: "chassis_inventory", Field: "_id", IdentifierSize: 2,
 			MappingEntries: []config.MappingEntry{
-				{OID: descrOID, Entity: "chassis_module", Field: "descr"},
+				{OID: descrOID, Entity: "chassis_inventory", Field: "descr"},
 				{OID: vendorTypeOID, Entity: "chassis_module", Field: "vendor_type"},
 				{OID: ".1.3.6.1.2.1.47.1.1.1.1.5", Entity: "chassis_inventory", Field: "class"},
 				{OID: ".1.3.6.1.2.1.47.1.1.1.1.11", Entity: "chassis_inventory", Field: "serialNumber"},
@@ -2090,12 +2083,12 @@ func TestGenericObjectIDs_ChassisModuleColumnsGatedByDiscoverModules(t *testing.
 		wantIncluded bool
 	}{
 		{
-			name:         "default (unset) -> off, columns absent",
+			name:         "default (unset) -> off, vendor type absent",
 			opts:         config.Options{},
 			wantIncluded: false,
 		},
 		{
-			name: "explicit off, columns absent",
+			name: "explicit off, vendor type absent",
 			opts: func() config.Options {
 				v := config.DiscoverModulesOff
 				return config.Options{DiscoverModules: &v}
@@ -2127,22 +2120,11 @@ func TestGenericObjectIDs_ChassisModuleColumnsGatedByDiscoverModules(t *testing.
 				t.Fatalf("NewConfig: %v", err)
 			}
 			gen := cfg.GenericObjectIDs()
-			_, hasDescr := gen[descrOID]
-			_, hasVendorType := gen[vendorTypeOID]
-			if tc.wantIncluded {
-				if !hasDescr {
-					t.Errorf("expected %s in generic OIDs", descrOID)
-				}
-				if !hasVendorType {
-					t.Errorf("expected %s in generic OIDs", vendorTypeOID)
-				}
-			} else {
-				if hasDescr {
-					t.Errorf("unexpected %s in generic OIDs (mode=off should skip)", descrOID)
-				}
-				if hasVendorType {
-					t.Errorf("unexpected %s in generic OIDs (mode=off should skip)", vendorTypeOID)
-				}
+			if _, ok := gen[descrOID]; !ok {
+				t.Errorf("expected %s in generic OIDs in all modes", descrOID)
+			}
+			if _, ok := gen[vendorTypeOID]; ok != tc.wantIncluded {
+				t.Errorf("vendor type column %s inclusion = %v, want %v", vendorTypeOID, ok, tc.wantIncluded)
 			}
 			// Sibling chassis_inventory columns must remain regardless of mode.
 			if _, ok := gen[".1.3.6.1.2.1.47.1.1.1.1.5"]; !ok {
