@@ -1142,7 +1142,7 @@ func (m *InterfaceMapper) Map(values map[ObjectIDIndex]*ObjectIDValue, mappingEn
 			defaultType = defaults.Interface.Type
 		}
 
-		interfaceType := ResolveInterfaceType(
+		interfaceType := resolveInterfaceType(
 			interfaceName,
 			ifNameRaw,
 			snmpIfType,
@@ -1150,6 +1150,7 @@ func (m *InterfaceMapper) Map(values map[ObjectIDIndex]*ObjectIDValue, mappingEn
 			defaultType,
 			m.patternMatcher,
 			m.userPatternCount,
+			entityRegistry.physicalInterfaceType(getIndex(values), interfaceName, ifNameRaw),
 		)
 		interfaceEntity.Type = &interfaceType
 		if dottedNameDisputed(interfaceName, ifNameRaw, snmpIfType) {
