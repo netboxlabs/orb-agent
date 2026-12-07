@@ -1,10 +1,10 @@
 package config
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"regexp"
+	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -16,65 +16,134 @@ import (
 // never takes effect, and nothing downstream can tell that apart from the
 // option being absent. UnknownPolicyKeys finds those keys, and ParsePolicies
 // refuses a policy that carries one, so the agent reports it failed with the
-// key and its line rather than running it without the setting.
-
-// unknownFieldRe pulls the line, the key and the type out of a yaml.TypeError
-// entry, which reads: `line 5: field metrics_intervall not found in type
-// config.PolicyConfig`. The key capture allows whitespace: `metrics interval:
-// 60` is a valid YAML mapping key, and skipping it would hide the very mistake
-// this check exists to catch.
-var unknownFieldRe = regexp.MustCompile(`(?s)^(?:line (\d+): )?field (.*) not found in type (\S+)$`)
+// key and where it is rather than running it without the setting.
+//
+// A key is named by its path in the policy, such as
+// scope.targets[0].authentication, never by a line. The agent sends a policy
+// re-encoded from the copy it holds, nested under policies.<name> and with
+// its keys sorted, so a line of the body this backend receives is no line of
+// the YAML the operator wrote, while the path is the same in both.
 
 // narrowedTypes are the blocks whose keys are a closed, documented set, by the
 // name a refusal gives the block. The policy map carries operator-chosen names
 // with no set to check against, so checking those would refuse correct files.
-var narrowedTypes = map[string]string{
-	"config.Policy":       "the policy",
-	"config.PolicyConfig": "config",
-	"config.Scope":        "scope",
-	"config.Target":       "a target",
-	"config.TLSConfig":    "tls",
+var narrowedTypes = map[reflect.Type]string{
+	reflect.TypeFor[Policy]():       "the policy",
+	reflect.TypeFor[PolicyConfig](): "config",
+	reflect.TypeFor[Scope]():        "scope",
+	reflect.TypeFor[Target]():       "a target",
+	reflect.TypeFor[TLSConfig]():    "tls",
 }
 
-// UnknownPolicyKeys returns an error naming every key, and its line, that a
-// policy's config, scope, target or tls block does not know; nil when there is
-// none. The body is decoded a second time, strictly, only to find them; a
-// syntax error is left to the permissive decode, which reports it.
+// UnknownPolicyKeys returns an error naming every key, by its path, that a
+// policy's config, scope, target or tls block does not know; nil when there
+// is none. A path starts at the policy when the body holds one
+// policy, as the agent always sends, and at the top of the body otherwise. A
+// body that does not parse is left to the permissive decode, which reports it.
 func UnknownPolicyKeys(data []byte) error {
-	var throwaway Policies
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-	var typeErr *yaml.TypeError
-	if err := dec.Decode(&throwaway); err == nil || !errors.As(err, &typeErr) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil || len(doc.Content) == 0 {
 		return nil
 	}
-	var found []string
-	for _, entry := range typeErr.Errors {
-		match := unknownFieldRe.FindStringSubmatch(entry)
-		if match == nil {
-			continue
-		}
-		block, ok := narrowedTypes[match[3]]
-		if !ok {
-			continue
-		}
-		found = append(found, describeUnknownKey(match[1], match[2], block))
+	root := resolveAlias(doc.Content[0])
+	if root.Kind != yaml.MappingNode {
+		return nil
 	}
-	return unknownKeysError(found)
+	w := &keyWalker{named: make(map[*yaml.Node]bool), walked: make(map[walkStep]bool)}
+	for _, top := range mappingPairs(root) {
+		if top.key.Value != "policies" {
+			continue
+		}
+		policies := resolveAlias(top.value)
+		if policies.Kind != yaml.MappingNode {
+			continue
+		}
+		pairs := mappingPairs(policies)
+		for _, p := range pairs {
+			path := ""
+			if len(pairs) > 1 {
+				path = "policies." + p.key.Value
+			}
+			w.walk(p.value, reflect.TypeFor[Policy](), path)
+		}
+	}
+	return unknownKeysError(w.found)
 }
 
-// describeUnknownKey is one unknown key as a refusal names it.
-func describeUnknownKey(line, key, block string) string {
-	if line == "" {
-		return fmt.Sprintf("%q is not a key of %s", key, block)
+// keyWalker walks a policy body beside the types it decodes into.
+type keyWalker struct {
+	found []string
+	// named holds the key nodes already named: a key inside an anchored block
+	// is reached once for the anchor and once more for each alias, and is
+	// named once, where it first appears.
+	named map[*yaml.Node]bool
+	// walked holds each node already walked as a type, so an alias is not
+	// walked again and a block that refers to itself ends the walk.
+	walked map[walkStep]bool
+}
+
+type walkStep struct {
+	node *yaml.Node
+	typ  reflect.Type
+}
+
+func (w *keyWalker) walk(n *yaml.Node, t reflect.Type, path string) {
+	n = resolveAlias(n)
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
 	}
-	return fmt.Sprintf("line %s: %q is not a key of %s", line, key, block)
+	step := walkStep{n, t}
+	if w.walked[step] {
+		return
+	}
+	w.walked[step] = true
+	switch t.Kind() {
+	case reflect.Struct:
+		if n.Kind != yaml.MappingNode {
+			return
+		}
+		block, narrowed := narrowedTypes[t]
+		fields := yamlFields(t)
+		for _, p := range mappingPairs(n) {
+			if p.key.Kind != yaml.ScalarNode {
+				continue
+			}
+			key := p.key.Value
+			if ft, ok := fields[key]; ok {
+				w.walk(p.value, ft, joinPath(path, key))
+				continue
+			}
+			if !narrowed || w.named[p.key] {
+				continue
+			}
+			w.named[p.key] = true
+			w.found = append(w.found, describeUnknownKey(path, key, block))
+		}
+	case reflect.Slice, reflect.Array:
+		if n.Kind != yaml.SequenceNode {
+			return
+		}
+		for i, item := range n.Content {
+			w.walk(item, t.Elem(), fmt.Sprintf("%s[%d]", path, i))
+		}
+	case reflect.Map:
+		if n.Kind != yaml.MappingNode {
+			return
+		}
+		for _, p := range mappingPairs(n) {
+			w.walk(p.value, t.Elem(), joinPath(path, p.key.Value))
+		}
+	}
+}
+
+// describeUnknownKey is one unknown key as a refusal names it: its path, the
+// key and its block.
+func describeUnknownKey(path, key, block string) string {
+	return fmt.Sprintf("%s: %q is not a key of %s", joinPath(path, key), key, block)
 }
 
 // unknownKeysError joins the unknown keys found into one error, nil for none.
-// yaml.v3 reports a key inside an anchored block once for each alias of the
-// block, all at the anchor's line, so each is named once, where it first
-// appears.
+// A key given both in a block and in a mapping merged into it is named once.
 func unknownKeysError(found []string) error {
 	seen := make(map[string]bool, len(found))
 	found = slices.DeleteFunc(found, func(desc string) bool {
@@ -90,4 +159,90 @@ func unknownKeysError(found []string) error {
 	default:
 		return errors.New("unknown policy keys: " + strings.Join(found, "; "))
 	}
+}
+
+type mappingPair struct {
+	key, value *yaml.Node
+}
+
+// mappingPairs returns a mapping's keys and values, followed by those of the
+// mappings it merges in through `<<`, as yaml.v3 decodes them. A merge that
+// leads back to a mapping already being read is not read again.
+func mappingPairs(n *yaml.Node) []mappingPair {
+	return appendMappingPairs(nil, n, make(map[*yaml.Node]bool))
+}
+
+func appendMappingPairs(out []mappingPair, n *yaml.Node, reading map[*yaml.Node]bool) []mappingPair {
+	if n.Kind != yaml.MappingNode || reading[n] {
+		return out
+	}
+	reading[n] = true
+	var merged []*yaml.Node
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		if k.Kind == yaml.ScalarNode && k.ShortTag() == "!!merge" {
+			v = resolveAlias(v)
+			if v.Kind == yaml.SequenceNode {
+				for _, m := range v.Content {
+					merged = append(merged, resolveAlias(m))
+				}
+			} else {
+				merged = append(merged, v)
+			}
+			continue
+		}
+		out = append(out, mappingPair{k, v})
+	}
+	for _, m := range merged {
+		out = appendMappingPairs(out, m, reading)
+	}
+	return out
+}
+
+// resolveAlias follows an alias to the node it names.
+func resolveAlias(n *yaml.Node) *yaml.Node {
+	for n.Kind == yaml.AliasNode && n.Alias != nil {
+		n = n.Alias
+	}
+	return n
+}
+
+// joinPath appends a key to a path.
+func joinPath(path, key string) string {
+	if path == "" {
+		return key
+	}
+	return path + "." + key
+}
+
+// yamlFields returns the type each key of a struct decodes into, by the key,
+// as yaml.v3 names them: the field's yaml tag, or its name in lower case
+// when the tag gives none, with an inline struct's keys taken as its own.
+func yamlFields(t reflect.Type) map[string]reflect.Type {
+	fields := make(map[string]reflect.Type)
+	for field := range t.Fields() {
+		if !field.IsExported() {
+			continue
+		}
+		tag := field.Tag.Get("yaml")
+		if tag == "-" {
+			continue
+		}
+		name, opts, _ := strings.Cut(tag, ",")
+		if slices.Contains(strings.Split(opts, ","), "inline") {
+			inner := field.Type
+			for inner.Kind() == reflect.Pointer {
+				inner = inner.Elem()
+			}
+			if inner.Kind() == reflect.Struct {
+				maps.Copy(fields, yamlFields(inner))
+			}
+			continue
+		}
+		if name == "" {
+			name = strings.ToLower(field.Name)
+		}
+		fields[name] = field.Type
+	}
+	return fields
 }

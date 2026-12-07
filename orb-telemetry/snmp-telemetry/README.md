@@ -460,10 +460,12 @@ own `authentication` block uses it instead of the scope-level one.
 
 A key the backend does not know in `config`, `scope`, a target,
 `authentication` or `traps` refuses the request: `POST /api/v1/policies`
-answers 400, naming each such key and its line (`unknown policy key: line 6:
-"snmp_timout" is not a key of config`), and starts none of its policies. A
-credential written directly under `scope` or a target is named with the path
-it belongs at (`it belongs at authentication.community`). Policy names and the
+answers 400, naming each such key by its path in the policy (`unknown policy
+key: config.snmp_timout: "snmp_timout" is not a key of config`), and starts
+none of its policies. A path starts at the policy when the body holds one
+policy, and at `policies.<name>` when it holds several. A credential written
+directly under `scope` or a target is named with the path it belongs at (`it
+belongs at scope.targets[0].authentication.community`). Policy names and the
 keys inside `attributes` are free.
 
 ```yaml
