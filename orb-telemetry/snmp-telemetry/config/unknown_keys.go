@@ -159,8 +159,8 @@ func describeUnknownKey(path, key, block string, credentialParent bool) string {
 	return desc
 }
 
-// unknownKeysError joins the unknown keys found into one error, nil for none.
-// A key given both in a block and in a mapping merged into it is named once.
+// unknownKeysError joins the unknown keys found into one error, nil for none,
+// each named once.
 func unknownKeysError(found []string) error {
 	seen := make(map[string]bool, len(found))
 	found = slices.DeleteFunc(found, func(desc string) bool {
@@ -183,10 +183,22 @@ type mappingPair struct {
 }
 
 // mappingPairs returns a mapping's keys and values, followed by those of the
-// mappings it merges in through `<<`, as yaml.v3 decodes them. A merge that
-// leads back to a mapping already being read is not read again.
+// mappings it merges in through `<<`, as yaml.v3 decodes them: a key written
+// as an alias is the key it names, and a key the mapping gives itself, or an
+// earlier merge gives it, hides the same key from a later merge, which the
+// decode never reads. A merge that leads back to a mapping already being read
+// is not read again.
 func mappingPairs(n *yaml.Node) []mappingPair {
-	return appendMappingPairs(nil, n, make(map[*yaml.Node]bool))
+	pairs := appendMappingPairs(nil, n, make(map[*yaml.Node]bool))
+	seen := make(map[string]bool, len(pairs))
+	return slices.DeleteFunc(pairs, func(p mappingPair) bool {
+		if p.key.Kind != yaml.ScalarNode {
+			return false
+		}
+		hidden := seen[p.key.Value]
+		seen[p.key.Value] = true
+		return hidden
+	})
 }
 
 func appendMappingPairs(out []mappingPair, n *yaml.Node, reading map[*yaml.Node]bool) []mappingPair {
@@ -196,7 +208,7 @@ func appendMappingPairs(out []mappingPair, n *yaml.Node, reading map[*yaml.Node]
 	reading[n] = true
 	var merged []*yaml.Node
 	for i := 0; i+1 < len(n.Content); i += 2 {
-		k, v := n.Content[i], n.Content[i+1]
+		k, v := resolveAlias(n.Content[i]), n.Content[i+1]
 		if k.Kind == yaml.ScalarNode && k.ShortTag() == "!!merge" {
 			v = resolveAlias(v)
 			if v.Kind == yaml.SequenceNode {

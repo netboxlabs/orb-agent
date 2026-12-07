@@ -255,6 +255,28 @@ policies:
 	assert.Equal(t, `unknown policy key: scope.targets[0].prt: "prt" is not a key of a target`, out)
 }
 
+// A key written as an alias is the key it names, so it is checked like any
+// other: here the alias names "prt" under a target.
+func TestAKeyWrittenAsAnAliasIsChecked(t *testing.T) {
+	out := captureWarnings(t, "policies:\n  p1:\n    config:\n      metrics_interval: 60\n    scope:\n      attributes:\n        marker: &key prt\n      targets:\n        - host: 192.0.2.1\n          *key : 1161\n")
+	assert.Equal(t, `unknown policy key: scope.targets[0].prt: "prt" is not a key of a target`, out)
+}
+
+// A block the policy gives itself hides the same block from a mapping it
+// merges, which the decode never reads, so a key only that merged block holds
+// is not refused.
+func TestAKeyOnlyInAMergedBlockThePolicyOverridesIsNotRefused(t *testing.T) {
+	out := captureWarnings(t, "policies:\n  p1:\n    <<: {config: {bogus: 1}}\n    config:\n      metrics_interval: 60\n    scope:\n      targets:\n        - host: 192.0.2.1\n")
+	assert.Empty(t, out, "the merged config is never decoded, so its keys must not refuse the policy")
+}
+
+// A merged key the block does not override is decoded, so an unknown one is
+// still refused.
+func TestAnUnknownKeyMergedIntoABlockIsRefused(t *testing.T) {
+	out := captureWarnings(t, "policies:\n  p1:\n    config:\n      <<: {metrics_interval: 5, bogus: 1}\n      metrics_interval: 60\n    scope:\n      targets:\n        - host: 192.0.2.1\n")
+	assert.Equal(t, `unknown policy key: config.bogus: "bogus" is not a key of config`, out)
+}
+
 // The refusal names each unknown key with its path and its block, so the
 // reason the agent reports points at them.
 func TestRefusalNamesEveryKeyWithItsPath(t *testing.T) {
