@@ -204,6 +204,14 @@ func TestMalformedYamlIsLeftToThePermissiveDecode(t *testing.T) {
 	assert.Empty(t, out, "syntax errors are reported by the real decode")
 }
 
+// A key inside an anchored block is reported by yaml.v3 once for the anchor
+// and once more for each alias, all at the anchor's line, even with another
+// unknown key reported between them; the refusal names it once.
+func TestAKeyInAnAliasedBlockIsNamedOnce(t *testing.T) {
+	out := captureWarnings(t, "policies:\n  p1:\n    config: &cfg\n      metrics_interval: 30\n      metrics_intervall: 60\n    scope:\n      targets:\n        - host: 192.0.2.1\n          prt: 1\n  p2:\n    config: *cfg\n    scope:\n      targets:\n        - host: 192.0.2.2\n")
+	assert.Equal(t, `unknown policy keys: line 5: "metrics_intervall" is not a key of config; line 9: "prt" is not a key of a target`, out)
+}
+
 // The refusal names each unknown key with its line and its block, in the
 // order the body holds them, so the reason the agent reports points at them.
 func TestRefusalNamesEveryKeyWithItsLine(t *testing.T) {

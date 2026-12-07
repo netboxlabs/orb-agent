@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -88,7 +89,16 @@ func describeUnknownKey(line, key, block string) string {
 }
 
 // unknownKeysError joins the unknown keys found into one error, nil for none.
+// yaml.v3 reports a key inside an anchored block once for each alias of the
+// block, all at the anchor's line, so each is named once, where it first
+// appears.
 func unknownKeysError(found []string) error {
+	seen := make(map[string]bool, len(found))
+	found = slices.DeleteFunc(found, func(desc string) bool {
+		dup := seen[desc]
+		seen[desc] = true
+		return dup
+	})
 	switch len(found) {
 	case 0:
 		return nil
