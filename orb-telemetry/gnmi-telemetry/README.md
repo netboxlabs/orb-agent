@@ -228,6 +228,12 @@ A policy names the targets to subscribe to and the credentials to reach them
 with. Everything under `scope` is inherited by every target, and any target may
 override a field with its own value.
 
+A key the backend does not know in `config`, `scope`, a target or `tls`
+refuses the request: `POST /api/v1/policies` answers 400, naming each such key
+and its line (`unknown policy key: line 9: "authentication" is not a key of a
+target`), and starts none of its policies. Policy names and the keys inside
+`attributes` are free.
+
 ```yaml
 policies:
   core:
