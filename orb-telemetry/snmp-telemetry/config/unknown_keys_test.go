@@ -262,6 +262,26 @@ func TestAKeyWrittenAsAnAliasIsChecked(t *testing.T) {
 	assert.Equal(t, `unknown policy key: scope.targets[0].prt: "prt" is not a key of a target`, out)
 }
 
+// A !!binary key is the text it encodes, as the decode reads it: a known key
+// written that way is accepted, an unknown one is named by its text, and a
+// policies wrapper written that way is still checked.
+func TestABinaryKeyIsTheTextItEncodes(t *testing.T) {
+	accepted := captureWarnings(t, "policies:\n  p1:\n    config:\n      metrics_interval: 60\n    scope:\n      targets:\n        - !!binary aG9zdA==: 192.0.2.1\n")
+	assert.Empty(t, accepted, "!!binary aG9zdA== is host")
+
+	named := captureWarnings(t, "policies:\n  p1:\n    config:\n      metrics_interval: 60\n      !!binary Ym9ndXM=: 1\n    scope:\n      targets:\n        - host: 192.0.2.1\n")
+	assert.Equal(t, `unknown policy key: config.bogus: "bogus" is not a key of config`, named)
+
+	wrapped := captureWarnings(t, "!!binary cG9saWNpZXM=:\n  p1:\n    config:\n      metrics_interval: 60\n      bogus: 1\n    scope:\n      targets:\n        - host: 192.0.2.1\n")
+	assert.Equal(t, `unknown policy key: config.bogus: "bogus" is not a key of config`, wrapped)
+}
+
+// The decode skips a null key, so it is not refused either.
+func TestANullKeyIsSkippedAsTheDecodeSkipsIt(t *testing.T) {
+	out := captureWarnings(t, "policies:\n  p1:\n    config:\n      metrics_interval: 60\n      ~: 1\n    scope:\n      targets:\n        - host: 192.0.2.1\n")
+	assert.Empty(t, out)
+}
+
 // A block the policy gives itself hides the same block from a mapping it
 // merges, which the decode never reads, so a key only that merged block holds
 // is not refused.

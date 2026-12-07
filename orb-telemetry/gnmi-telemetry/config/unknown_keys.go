@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"maps"
@@ -51,7 +52,7 @@ func UnknownPolicyKeys(data []byte) error {
 	}
 	w := &keyWalker{named: make(map[*yaml.Node]bool), walked: make(map[walkStep]bool)}
 	for _, top := range mappingPairs(root) {
-		if top.key.Value != "policies" {
+		if top.name != "policies" {
 			continue
 		}
 		policies := resolveAlias(top.value)
@@ -62,7 +63,7 @@ func UnknownPolicyKeys(data []byte) error {
 		for _, p := range pairs {
 			path := ""
 			if len(pairs) > 1 {
-				path = "policies." + p.key.Value
+				path = "policies." + p.name
 			}
 			w.walk(p.value, reflect.TypeFor[Policy](), path)
 		}
@@ -108,7 +109,7 @@ func (w *keyWalker) walk(n *yaml.Node, t reflect.Type, path string) {
 			if p.key.Kind != yaml.ScalarNode {
 				continue
 			}
-			key := p.key.Value
+			key := p.name
 			if ft, ok := fields[key]; ok {
 				w.walk(p.value, ft, joinPath(path, key))
 				continue
@@ -131,7 +132,7 @@ func (w *keyWalker) walk(n *yaml.Node, t reflect.Type, path string) {
 			return
 		}
 		for _, p := range mappingPairs(n) {
-			w.walk(p.value, t.Elem(), joinPath(path, p.key.Value))
+			w.walk(p.value, t.Elem(), joinPath(path, p.name))
 		}
 	}
 }
@@ -163,11 +164,14 @@ func unknownKeysError(found []string) error {
 
 type mappingPair struct {
 	key, value *yaml.Node
+	// name is the key as the decode reads it.
+	name string
 }
 
 // mappingPairs returns a mapping's keys and values, followed by those of the
 // mappings it merges in through `<<`, as yaml.v3 decodes them: a key written
-// as an alias is the key it names, and a key the mapping gives itself, or an
+// as an alias is the key it names, a !!binary key is the text it encodes, a
+// null key is skipped, and a key the mapping gives itself, or an
 // earlier merge gives it, hides the same key from a later merge, which the
 // decode never reads. A merge that leads back to a mapping already being read
 // is not read again.
@@ -178,8 +182,8 @@ func mappingPairs(n *yaml.Node) []mappingPair {
 		if p.key.Kind != yaml.ScalarNode {
 			return false
 		}
-		hidden := seen[p.key.Value]
-		seen[p.key.Value] = true
+		hidden := seen[p.name]
+		seen[p.name] = true
 		return hidden
 	})
 }
@@ -192,6 +196,9 @@ func appendMappingPairs(out []mappingPair, n *yaml.Node, reading map[*yaml.Node]
 	var merged []*yaml.Node
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, v := resolveAlias(n.Content[i]), n.Content[i+1]
+		if k.Kind == yaml.ScalarNode && k.ShortTag() == "!!null" {
+			continue
+		}
 		if k.Kind == yaml.ScalarNode && k.ShortTag() == "!!merge" {
 			v = resolveAlias(v)
 			if v.Kind == yaml.SequenceNode {
@@ -203,12 +210,26 @@ func appendMappingPairs(out []mappingPair, n *yaml.Node, reading map[*yaml.Node]
 			}
 			continue
 		}
-		out = append(out, mappingPair{k, v})
+		out = append(out, mappingPair{k, v, keyName(k)})
 	}
 	for _, m := range merged {
 		out = appendMappingPairs(out, m, reading)
 	}
 	return out
+}
+
+// keyName is a scalar key as yaml.v3 decodes it into a string: a !!binary
+// key is the text it encodes. A key that does not decode is left as written;
+// the permissive decode reports it.
+func keyName(k *yaml.Node) string {
+	if k.Kind != yaml.ScalarNode || k.ShortTag() != "!!binary" {
+		return k.Value
+	}
+	decoded, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(k.Value), ""))
+	if err != nil {
+		return k.Value
+	}
+	return string(decoded)
 }
 
 // resolveAlias follows an alias to the node it names.
