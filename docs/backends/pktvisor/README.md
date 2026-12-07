@@ -128,8 +128,8 @@ for the details, including `::`. The policy fails to apply, and its error ends w
 changes the config or the tap of a flow policy that shares its listener with another policy,
 and still overlaps that listener, fails the same way. The old version has already been removed
 by then, so the policy runs nothing until the edit is fixed; see [Edits](#edits). A refused
-policy is not applied again on its own once the other listener goes away; see
-[Policies that are refused](#policies-that-are-refused).
+policy is not applied again on its own once the other listener goes away, except when the
+agent restarts `pktvisord`; see [Policies that are refused](#policies-that-are-refused).
 
 `pktvisord` puts the tap name in its handler names, so moving a policy between a managed
 tap and a local one starts new metric series.
@@ -336,6 +336,13 @@ example when the policy holding the port is removed. The agent doesn't apply it 
 own, and its reason still names the port, which can be free by then. Edit the policy, or send it
 again, once the port is free. When several refused policies want the same port, the first one
 sent again gets it.
+
+A `pktvisord` restart is the exception. When the agent restarts `pktvisord`, after it stops
+answering or to run an upgraded binary, it applies every pktvisor policy again, the refused ones
+included, in no fixed order. So when two policies want the same port, either one can hold it
+after the restart: the policy that was running can end up `failed_to_apply` with the
+`address already in use` reason, with the refused one running in its place. To keep a port with
+one policy, don't apply flow or dnstap policies whose listeners overlap to the same agent.
 
 If `pktvisord` takes longer than the 10 second apply timeout to accept a policy on a
 managed tap, the agent keeps that tap until it next starts `pktvisord`, even after the
