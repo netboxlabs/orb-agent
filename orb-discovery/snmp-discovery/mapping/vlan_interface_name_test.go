@@ -90,7 +90,9 @@ func mapVlanIfaces(t *testing.T, defaults config.Defaults, opts config.Options, 
 	cfg, err := mapping.NewConfig(vlanIfaceEntries(), logger, &FakeManufacturers{}, &FakeDeviceLookup{}, &defaults, opts)
 	require.NoError(t, err)
 	var run vlanRun
-	for _, e := range mapping.NewObjectIDMapper(cfg, logger, &defaults, "").MapObjectIDsToEntity(objectIDs) {
+	entities := mapping.NewObjectIDMapper(cfg, logger, &defaults, "").MapObjectIDsToEntity(objectIDs)
+	mapping.ReportMergedInterfaces(entities, logger)
+	for _, e := range entities {
 		switch v := e.(type) {
 		case *diode.Interface:
 			run.ifaces = append(run.ifaces, v)
