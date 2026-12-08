@@ -712,3 +712,49 @@ func TestOpticDiscovery_UnnameableCagelessOpticNeverTakesTheLinecardBay(t *testi
 	}
 	assert.Len(t, seen, 2, "two optics, two distinct bays")
 }
+
+// TestIsNestedOptic pins the evidence that makes a nested part with no optic
+// prefix a transceiver: its own vendor type in an optic group, or its own cage
+// typed or named as a transceiver cage. Boundaries matter: a group number is a
+// whole sub-identifier, and the arcs are Cisco's alone.
+func TestIsNestedOptic(t *testing.T) {
+	const cev = "1.3.6.1.4.1.9.12.3.1."
+	cases := []struct {
+		name    string
+		r       row
+		bay     row
+		ownCage bool
+		want    bool
+	}{
+		{"own optic group", row{VendorType: cev + "9.76.5"}, row{}, false, true},
+		{"own optic group with leading dot", row{VendorType: "." + cev + "9.76.5"}, row{}, false, true},
+		{"own optic group with nothing after it", row{VendorType: cev + "9.76"}, row{}, false, true},
+		{"own optic group, last in the set", row{VendorType: cev + "9.154.1"}, row{}, false, true},
+		{"own non-optic group", row{VendorType: cev + "9.2.608"}, row{}, false, false},
+		{"own group is a longer number", row{VendorType: cev + "9.760.1"}, row{}, false, false},
+		{"same suffix under another enterprise", row{VendorType: "1.3.6.1.4.1.99.12.3.1.9.76.1"}, row{}, false, false},
+		{"blank vendor type", row{}, row{}, false, false},
+		{"placeholder vendor type", row{VendorType: "0.0"}, row{}, false, false},
+		{"own vendor type is a cage type", row{VendorType: cev + "5.115"}, row{}, false, false},
+		{"cage type", row{}, row{VendorType: cev + "5.115"}, true, true},
+		{"cage type with leading dot", row{}, row{VendorType: "." + cev + "5.423"}, true, true},
+		{"cage type, first of the range", row{}, row{VendorType: cev + "5.356"}, true, true},
+		{"cage type, last of the range", row{}, row{VendorType: cev + "5.367"}, true, true},
+		{"cage type below the range", row{}, row{VendorType: cev + "5.355"}, true, false},
+		{"cage type above the range", row{}, row{VendorType: cev + "5.368"}, true, false},
+		{"cage type is a longer number", row{}, row{VendorType: cev + "5.1150"}, true, false},
+		{"cage type not an optic cage", row{}, row{VendorType: cev + "5.116"}, true, false},
+		{"cage type, bay not its own cage", row{}, row{VendorType: cev + "5.115"}, false, false},
+		{"cage name, bay not its own cage", row{}, row{Name: "subslot 0/0 transceiver container 8"}, false, false},
+		{"cage name", row{}, row{Name: "subslot 0/0 transceiver container 8"}, true, true},
+		{"cage name in other case", row{}, row{Name: "Transceiver Container 1"}, true, true},
+		{"cage name as a longer word", row{}, row{Name: "transceiver containers"}, true, false},
+		{"optic name is not a cage name", row{}, row{Name: "subslot 0/0 transceiver 8"}, true, false},
+		{"other cage wording", row{}, row{Name: "Xcvr container 1"}, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, isNestedOptic(tc.r, tc.bay, tc.ownCage))
+		})
+	}
+}

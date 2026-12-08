@@ -170,6 +170,79 @@ func isOpticSubEntity(r row, byIdx map[string]row) bool {
 	return ok && isOpticPID(parent.Model, parent.VendorType)
 }
 
+// Cisco vendor-type arcs (CISCO-ENTITY-VENDORTYPE-OID-MIB) that identify an
+// optic without its part number: optic groups under cevModule, and optic cages
+// under cevContainer. Without a leading dot, ending in a dot.
+const (
+	cevModuleArc    = "1.3.6.1.4.1.9.12.3.1.9."
+	cevContainerArc = "1.3.6.1.4.1.9.12.3.1.5."
+)
+
+// ciscoOpticModuleGroups are the cevModule groups of transceivers: GBIC, SFP,
+// X2, SFP+, direct-attach cable, CFP, QSFP+, CPAK, CFP2, QSFP28, SFP25,
+// QSFP-DD, SFP50 and QSFP56.
+var ciscoOpticModuleGroups = map[int]struct{}{
+	16: {}, 51: {}, 60: {}, 76: {}, 77: {}, 84: {}, 93: {}, 101: {},
+	113: {}, 117: {}, 118: {}, 122: {}, 139: {}, 149: {}, 154: {},
+}
+
+// ciscoOpticCageTypes are the cevContainer types of transceiver cages: SFP,
+// transceiver, XFP, CFP, QSFP, QSFP-DD and the QSFP28 variants 356 to 367.
+var ciscoOpticCageTypes = func() map[int]struct{} {
+	m := map[int]struct{}{115: {}, 171: {}, 198: {}, 265: {}, 390: {}, 423: {}}
+	for n := 356; n <= 367; n++ {
+		m[n] = struct{}{}
+	}
+	return m
+}()
+
+// transceiverCageNameRe matches a cage named for what it holds, as in
+// "subslot 0/0 transceiver container 8".
+var transceiverCageNameRe = regexp.MustCompile(`(?i)\btransceiver container\b`)
+
+// ciscoVendorTypeGroup returns the sub-identifier that follows arc in
+// vendorType, which may carry a leading dot. It reports false when vendorType
+// is not under arc or that sub-identifier is not a number.
+func ciscoVendorTypeGroup(vendorType, arc string) (int, bool) {
+	rest, ok := strings.CutPrefix(strings.TrimPrefix(strings.TrimSpace(vendorType), "."), arc)
+	if !ok {
+		return 0, false
+	}
+	head, _, _ := strings.Cut(rest, ".")
+	n, err := strconv.Atoi(head)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+// isNestedOptic reports whether a module row nested in another module is a
+// transceiver even though its part number carries no optic prefix: its own
+// vendor type is an optic group, or its own cage is a transceiver cage by
+// vendor type or by name. ownCage is true only when bay is a container inside
+// the enclosing module rather than that module's own slot, so a linecard's
+// slot never vouches for what the linecard holds.
+//
+// Only nested rows qualify. Every such row is otherwise dropped, so this adds
+// optics without changing anything already emitted; a top-level row keeps the
+// type its part number gives it.
+func isNestedOptic(r, bay row, ownCage bool) bool {
+	if n, ok := ciscoVendorTypeGroup(r.VendorType, cevModuleArc); ok {
+		if _, optic := ciscoOpticModuleGroups[n]; optic {
+			return true
+		}
+	}
+	if !ownCage {
+		return false
+	}
+	if n, ok := ciscoVendorTypeGroup(bay.VendorType, cevContainerArc); ok {
+		if _, cage := ciscoOpticCageTypes[n]; cage {
+			return true
+		}
+	}
+	return transceiverCageNameRe.MatchString(bay.Name)
+}
+
 // opticDescrIfaceRe matches a transceiver row's descr where the vendor names
 // the interface the optic serves. Anchored on purpose: the same platform
 // publishes "Lane 0 for Xcvr for Ethernet1" beneath each optic, and an
