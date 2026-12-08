@@ -166,34 +166,42 @@ type mappingPair struct {
 	key, value *yaml.Node
 	// name is the key as the decode reads it.
 	name string
+	// merged is set on a key a `<<` merge brings in.
+	merged bool
 }
 
 // mappingPairs returns a mapping's keys and values, followed by those of the
 // mappings it merges in through `<<`, as yaml.v3 decodes them: a key written
 // as an alias is the key it names, a !!binary key is the text it encodes, a
-// null key is skipped, and a key the mapping gives itself, or an
+// null key is skipped, every key the mapping gives itself is kept (a repeated
+// one too, which the decode refuses), and a key the mapping gives itself, or an
 // earlier merge gives it, hides the same key from a later merge, which the
 // decode never reads. A merge that leads back to a mapping already being read
 // is not read again.
 func mappingPairs(n *yaml.Node) []mappingPair {
-	pairs := appendMappingPairs(nil, n, make(map[*yaml.Node]bool))
-	seen := make(map[string]bool, len(pairs))
+	pairs := appendMappingPairs(nil, n, make(map[*yaml.Node]bool), false)
+	given := make(map[string]bool, len(pairs))
+	for _, p := range pairs {
+		if !p.merged && p.key.Kind == yaml.ScalarNode {
+			given[p.name] = true
+		}
+	}
 	return slices.DeleteFunc(pairs, func(p mappingPair) bool {
-		if p.key.Kind != yaml.ScalarNode {
+		if !p.merged || p.key.Kind != yaml.ScalarNode {
 			return false
 		}
-		hidden := seen[p.name]
-		seen[p.name] = true
+		hidden := given[p.name]
+		given[p.name] = true
 		return hidden
 	})
 }
 
-func appendMappingPairs(out []mappingPair, n *yaml.Node, reading map[*yaml.Node]bool) []mappingPair {
+func appendMappingPairs(out []mappingPair, n *yaml.Node, reading map[*yaml.Node]bool, merged bool) []mappingPair {
 	if n.Kind != yaml.MappingNode || reading[n] {
 		return out
 	}
 	reading[n] = true
-	var merged []*yaml.Node
+	var merges []*yaml.Node
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, v := resolveAlias(n.Content[i]), n.Content[i+1]
 		if k.Kind == yaml.ScalarNode && k.ShortTag() == "!!null" {
@@ -203,17 +211,17 @@ func appendMappingPairs(out []mappingPair, n *yaml.Node, reading map[*yaml.Node]
 			v = resolveAlias(v)
 			if v.Kind == yaml.SequenceNode {
 				for _, m := range v.Content {
-					merged = append(merged, resolveAlias(m))
+					merges = append(merges, resolveAlias(m))
 				}
 			} else {
-				merged = append(merged, v)
+				merges = append(merges, v)
 			}
 			continue
 		}
-		out = append(out, mappingPair{k, v, keyName(k)})
+		out = append(out, mappingPair{k, v, keyName(k), merged})
 	}
-	for _, m := range merged {
-		out = appendMappingPairs(out, m, reading)
+	for _, m := range merges {
+		out = appendMappingPairs(out, m, reading, true)
 	}
 	return out
 }

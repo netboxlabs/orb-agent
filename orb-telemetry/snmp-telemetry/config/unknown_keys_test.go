@@ -282,6 +282,13 @@ func TestANullKeyIsSkippedAsTheDecodeSkipsIt(t *testing.T) {
 	assert.Empty(t, out)
 }
 
+// Every key a mapping gives itself is checked, a repeated one too: the decode
+// refuses the repeat, and the check does not rely on it having run first.
+func TestEveryKeyAMappingGivesItselfIsChecked(t *testing.T) {
+	out := captureWarnings(t, "policies:\n  p1:\n    config:\n      metrics_interval: 60\n    config:\n      bogus: 1\n    scope:\n      targets:\n        - host: 192.0.2.1\n")
+	assert.Equal(t, `unknown policy key: config.bogus: "bogus" is not a key of config`, out)
+}
+
 // A block the policy gives itself hides the same block from a mapping it
 // merges, which the decode never reads, so a key only that merged block holds
 // is not refused.
