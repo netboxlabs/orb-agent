@@ -332,7 +332,8 @@ func effectivePID(model, vendorType string) string {
 // in the containment tree. hasModuleParent is true when an ancestor in
 // the entPhysicalTable chain is itself class=9. Effective PID prefers
 // trimmed Model and falls back to trimmed VendorType when Model is
-// blank.
+// blank. extractModuleInventory can still make a nested linecard or
+// unknown row a transceiver from its vendor type or its cage.
 func classifyModule(model, vendorType string, hasModuleParent bool) ModuleType {
 	pid := strings.TrimSpace(model)
 	if pid == "" {
@@ -674,6 +675,15 @@ func extractModuleInventory(oids ObjectIDValueMap, logger *slog.Logger) ModuleIn
 			VendorType:   r.VendorType,
 			Type:         classifyModule(r.Model, r.VendorType, parentModuleIdx != ""),
 			ParentEntIdx: parentModuleIdx,
+		}
+		// A nested part whose part number names no optic is still one when the
+		// device says so (see isNestedOptic). Only nested rows: they are not
+		// emitted otherwise, so nothing already sent changes type. A
+		// synthesized bay is the row itself, never its cage.
+		if parentModuleIdx != "" &&
+			(entry.Type == ModuleTypeLinecard || entry.Type == ModuleTypeUnknown) &&
+			isNestedOptic(r, byIdx[bayIdx], !synthesizedBay && bayBelowModule(bayIdx, parentModuleIdx)) {
+			entry.Type = ModuleTypeTransceiver
 		}
 		// Kept in the inventory so the container holding it still counts as
 		// occupied rather than an empty bay. Never emitted.

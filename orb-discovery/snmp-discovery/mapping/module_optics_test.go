@@ -12,6 +12,8 @@ import (
 	"github.com/netboxlabs/diode-sdk-go/diode"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/config"
 )
 
 func testOpticLogger() *slog.Logger {
@@ -757,4 +759,215 @@ func TestIsNestedOptic(t *testing.T) {
 			assert.Equal(t, tc.want, isNestedOptic(tc.r, tc.bay, tc.ownCage))
 		})
 	}
+}
+
+// inventoryEntry returns the module or sub-module entry for an EntIndex.
+func inventoryEntry(t *testing.T, inv ModuleInventory, idx string) ModuleEntry {
+	t.Helper()
+	for _, m := range inv.Modules {
+		if m.EntIndex == idx {
+			return m
+		}
+	}
+	for _, subs := range inv.SubModules {
+		for _, m := range subs {
+			if m.EntIndex == idx {
+				return m
+			}
+		}
+	}
+	require.Failf(t, "no inventory entry", "EntIndex %s", idx)
+	return ModuleEntry{}
+}
+
+// translatedModules runs the translator and splits its output into bays and
+// modules.
+func translatedModules(oids ObjectIDValueMap, mode func() *config.Options, aliasMap map[string]string) ([]*diode.ModuleBay, []*diode.Module, map[string]*diode.Module) {
+	dev := &diode.Device{Name: strPtr("test-router")}
+	entities, ifaceMap := TranslateModulesWithAlias(oids, nil, map[int]*diode.Device{0: dev}, mode(), nil, testOpticLogger(), aliasMap, nil)
+	var bays []*diode.ModuleBay
+	var mods []*diode.Module
+	for _, e := range entities {
+		switch v := e.(type) {
+		case *diode.ModuleBay:
+			bays = append(bays, v)
+		case *diode.Module:
+			mods = append(mods, v)
+		}
+	}
+	return bays, mods, ifaceMap
+}
+
+// moduleBySerial returns the emitted module carrying serial, or nil.
+func moduleBySerial(mods []*diode.Module, serial string) *diode.Module {
+	for _, m := range mods {
+		if m.Serial != nil && *m.Serial == serial {
+			return m
+		}
+	}
+	return nil
+}
+
+// moduleModels lists the type model of every emitted module.
+func moduleModels(mods []*diode.Module) []string {
+	var out []string
+	for _, m := range mods {
+		if m.ModuleType != nil && m.ModuleType.Model != nil {
+			out = append(out, *m.ModuleType.Model)
+		}
+	}
+	return out
+}
+
+// bayNamesOf lists the name of every emitted bay.
+func bayNamesOf(bays []*diode.ModuleBay) []string {
+	var out []string
+	for _, b := range bays {
+		if b.Name != nil {
+			out = append(out, *b.Name)
+		}
+	}
+	return out
+}
+
+// TestNestedOptic_CageTypeSendsOpticAndLinksInterface: an optic whose part
+// number has no optic prefix, in a cage typed as an optic cage, is sent in a
+// bay named for the cage, and its port links to it rather than to the module
+// holding the cage.
+func TestNestedOptic_CageTypeSendsOpticAndLinksInterface(t *testing.T) {
+	bays, mods, ifaceMap := translatedModules(buildOIDs(cagedUnlistedOpticFixture()), modeFull, map[string]string{"473": "10008"})
+
+	optic := moduleBySerial(mods, "SYNOPT0472")
+	require.NotNil(t, optic, "the optic must be sent")
+	require.NotNil(t, optic.ModuleType)
+	require.NotNil(t, optic.ModuleType.Model)
+	assert.Equal(t, "SYN-LX-1G", *optic.ModuleType.Model)
+
+	names := bayNamesOf(bays)
+	assert.Contains(t, names, "subslot 0/0 cage 8")
+	count := 0
+	for _, n := range names {
+		if n == "subslot 0/0 cage 8" {
+			count++
+		}
+	}
+	assert.Equal(t, 1, count, "the cage is sent once, holding the optic, not also as an empty bay")
+
+	require.Contains(t, ifaceMap, "10008")
+	require.NotNil(t, ifaceMap["10008"].Serial)
+	assert.Equal(t, "SYNOPT0472", *ifaceMap["10008"].Serial)
+}
+
+// TestNestedOptic_CageNameAloneSendsOptic: a cage named a transceiver
+// container is enough, even when neither the cage nor the optic reports a
+// vendor type and the optic reports no model.
+func TestNestedOptic_CageNameAloneSendsOptic(t *testing.T) {
+	oids := buildOIDs(namedCageUnlistedOpticFixture())
+	inv := extractModuleInventory(oids, testOpticLogger())
+	assert.Equal(t, ModuleTypeTransceiver, inventoryEntry(t, inv, "472").Type)
+
+	bays, mods, _ := translatedModules(oids, modeFull, nil)
+	assert.Contains(t, bayNamesOf(bays), "subslot 0/0 transceiver container 8")
+	assert.Contains(t, moduleModels(mods), "Unknown", "an optic with no model or vendor type is typed Unknown")
+}
+
+// TestNestedOptic_OwnVendorTypeSendsOptic: an optic directly under a
+// linecard, with no cage, is recognised by its own vendor type and named for
+// the interface it serves.
+func TestNestedOptic_OwnVendorTypeSendsOptic(t *testing.T) {
+	bays, mods, _ := translatedModules(buildOIDs(ownVendorTypeOpticFixture()), modeFull, nil)
+	require.NotNil(t, moduleBySerial(mods, "SYNOPT0025"), "the optic must be sent")
+	assert.Contains(t, bayNamesOf(bays), "Ethernet1/25")
+}
+
+// TestNestedOptic_NonOpticStaysDropped: a nested part with no optic evidence
+// keeps its linecard type and is not sent.
+func TestNestedOptic_NonOpticStaysDropped(t *testing.T) {
+	oids := buildOIDs(nestedNonOpticFixture())
+	inv := extractModuleInventory(oids, testOpticLogger())
+	assert.Equal(t, ModuleTypeLinecard, inventoryEntry(t, inv, "31").Type)
+
+	_, mods, _ := translatedModules(oids, modeFull, nil)
+	assert.NotContains(t, moduleModels(mods), "SYN-PORT-MOD")
+}
+
+// TestNestedOptic_LinecardsModeUnchanged: linecards mode sends the module
+// holding the cage and nothing nested in it.
+func TestNestedOptic_LinecardsModeUnchanged(t *testing.T) {
+	_, mods, _ := translatedModules(buildOIDs(cagedUnlistedOpticFixture()), modeLinecards, nil)
+	assert.Equal(t, []string{".1.3.6.1.4.1.9.12.3.1.9.2.608"}, moduleModels(mods))
+	assert.Nil(t, moduleBySerial(mods, "SYNOPT0472"))
+}
+
+// TestNestedOptic_TopLevelRowInOpticCageUnchanged: the evidence is for nested
+// rows only. A top-level row in an optic cage keeps the type its part number
+// gives it, even with an optic group vendor type, and linecards mode still
+// sends it.
+func TestNestedOptic_TopLevelRowInOpticCageUnchanged(t *testing.T) {
+	oids := buildOIDs([]fixtureRow{
+		{"1", "0", "3", "1", "Chassis", "SYNCH0005", "SYN-CHASSIS", "Synthetic chassis", ""},
+		{"40", "1", "5", "1", "", "", "", "SFP cage", "1.3.6.1.4.1.9.12.3.1.5.115"},
+		{"41", "40", "9", "1", "", "", "NA", "", ".1.3.6.1.4.1.9.12.3.1.9.76.1"},
+	})
+	inv := extractModuleInventory(oids, testOpticLogger())
+	assert.Equal(t, ModuleTypeLinecard, inventoryEntry(t, inv, "41").Type)
+
+	_, mods, _ := translatedModules(oids, modeLinecards, nil)
+	assert.Contains(t, moduleModels(mods), "NA")
+}
+
+// TestNestedOptic_LaneRowsUnderRecognisedOpticStayDropped: a per-lane row
+// beneath a recognised optic has the optic's cage above it, not a cage of its
+// own, so it stays dropped.
+func TestNestedOptic_LaneRowsUnderRecognisedOpticStayDropped(t *testing.T) {
+	rows := append(cagedUnlistedOpticFixture(),
+		fixtureRow{"474", "472", "9", "1", "", "", "", "Lane 0", "0.0"})
+	oids := buildOIDs(rows)
+	inv := extractModuleInventory(oids, testOpticLogger())
+	assert.NotEqual(t, ModuleTypeTransceiver, inventoryEntry(t, inv, "474").Type)
+
+	bays, mods, _ := translatedModules(oids, modeFull, nil)
+	assert.NotContains(t, moduleModels(mods), "0.0")
+	assert.NotContains(t, bayNamesOf(bays), "474")
+}
+
+// TestNestedOptic_PartIsNeverItsOwnCage: with no container above it, a part's
+// bay is synthesized from the part itself, and that never counts as a cage.
+func TestNestedOptic_PartIsNeverItsOwnCage(t *testing.T) {
+	oids := buildOIDs([]fixtureRow{
+		{"1", "0", "3", "1", "Chassis", "SYNCH0006", "SYN-CHASSIS", "Synthetic chassis", ""},
+		{"50", "1", "9", "1", "Fixed module", "SYNFM0050", "SYN-FIXED", "Fixed module", ""},
+		{"51", "50", "9", "1", "x transceiver container 1", "SYNPT0051", "SYN-PART", "Part", "1.3.6.1.4.1.9.12.3.1.5.115"},
+	})
+	inv := extractModuleInventory(oids, testOpticLogger())
+	assert.NotEqual(t, ModuleTypeTransceiver, inventoryEntry(t, inv, "51").Type)
+}
+
+// TestNestedOptic_BuiltInStillWins: a row shaped like a switch's own built-in
+// ports stays built-in even inside an optic cage.
+func TestNestedOptic_BuiltInStillWins(t *testing.T) {
+	rows := cagedUnlistedOpticFixture()
+	for i := range rows {
+		if rows[i].EntIndex == "472" {
+			rows[i].Model, rows[i].Serial, rows[i].Descr = "", "", "Fixed Module 0"
+		}
+	}
+	oids := buildOIDs(rows)
+	oids[oidSysObjectIDScalar] = Value{Value: ".1.3.6.1.4.1.9.1.9999"}
+	inv := extractModuleInventory(oids, testOpticLogger())
+	assert.Equal(t, ModuleTypeBuiltIn, inventoryEntry(t, inv, "472").Type)
+}
+
+// TestNestedOptic_PowerSupplyKeepsItsType: only linecard and unknown rows are
+// upgraded. A nested power supply in a cage typed as an optic cage stays a
+// power supply.
+func TestNestedOptic_PowerSupplyKeepsItsType(t *testing.T) {
+	rows := cagedUnlistedOpticFixture()
+	for i := range rows {
+		if rows[i].EntIndex == "472" {
+			rows[i].Model = "PWR-SYN-1"
+		}
+	}
+	inv := extractModuleInventory(buildOIDs(rows), testOpticLogger())
+	assert.Equal(t, ModuleTypePSU, inventoryEntry(t, inv, "472").Type)
 }
