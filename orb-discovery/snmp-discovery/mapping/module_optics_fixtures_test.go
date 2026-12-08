@@ -299,3 +299,55 @@ func unnameableCagelessOpticFixture() []fixtureRow {
 		{"301", "201", "10", "2", "port", "SYNOPT022", "SFP-10G-LR", "SFP-10G-LR", ""},
 	}
 }
+
+// cagedUnlistedOpticFixture is synthetic. A fixed module holds a Cisco SFP
+// cage, and the cage holds an optic whose part number carries no optic
+// prefix, then the port the optic serves. The cage's vendor type is the
+// only thing that says the part is a transceiver.
+func cagedUnlistedOpticFixture() []fixtureRow {
+	return []fixtureRow{
+		{"1", "0", "3", "1", "Chassis", "SYNCH0001", "SYN-CHASSIS", "Synthetic chassis", ""},
+		{"300", "1", "9", "1", "subslot 0/0", "", "", "Synthetic 12-port module", ".1.3.6.1.4.1.9.12.3.1.9.2.608"},
+		{"471", "300", "5", "8", "subslot 0/0 cage 8", "", "", "Cage", ".1.3.6.1.4.1.9.12.3.1.5.115"},
+		{"472", "471", "9", "1", "subslot 0/0 transceiver 8", "SYNOPT0472", "SYN-LX-1G", "1000BASE-LX SFP", ""},
+		{"473", "472", "10", "1", "GigabitEthernet0/0/8", "", "", "Port", ""},
+	}
+}
+
+// namedCageUnlistedOpticFixture is synthetic: the same shape, but the cage
+// reports no vendor type and the optic reports no model, serial or vendor
+// type. Only the cage's name says what it holds.
+func namedCageUnlistedOpticFixture() []fixtureRow {
+	return []fixtureRow{
+		{"1", "0", "3", "1", "Chassis", "SYNCH0002", "SYN-CHASSIS", "Synthetic chassis", ""},
+		{"300", "1", "9", "1", "subslot 0/0", "", "", "Synthetic 12-port module", ".1.3.6.1.4.1.9.12.3.1.9.2.608"},
+		{"471", "300", "5", "8", "subslot 0/0 transceiver container 8", "", "", "Transceiver container", ""},
+		{"472", "471", "9", "1", "subslot 0/0 transceiver 8", "", "", "10G AOC1M", ""},
+		{"473", "472", "10", "1", "TenGigabitEthernet0/0/8", "", "", "Port", ""},
+	}
+}
+
+// ownVendorTypeOpticFixture is synthetic. An optic with a part number the
+// prefix list does not know sits directly under a linecard, with no cage;
+// its own vendor type is a Cisco SFP+ group.
+func ownVendorTypeOpticFixture() []fixtureRow {
+	return []fixtureRow{
+		{"1", "0", "3", "1", "Chassis", "SYNCH0003", "SYN-CHASSIS", "Synthetic chassis", ""},
+		{"10", "1", "5", "1", "LinecardSlot-1", "", "", "Linecard slot", ""},
+		{"20", "10", "9", "1", "Linecard-1", "SYNLC0020", "SYN-LC-48", "48-port linecard", ""},
+		{"25", "20", "9", "25", "Ethernet1/25", "SYNOPT0025", "SYN-3RD-10G", "10G optic", "1.3.6.1.4.1.9.12.3.1.9.76.3"},
+	}
+}
+
+// nestedNonOpticFixture is synthetic. A port module sits in a bay inside a
+// linecard; neither the bay nor the module is typed as an optic, so the
+// port module stays a linecard-class part.
+func nestedNonOpticFixture() []fixtureRow {
+	return []fixtureRow{
+		{"1", "0", "3", "1", "Chassis", "SYNCH0004", "SYN-CHASSIS", "Synthetic chassis", ""},
+		{"10", "1", "5", "1", "Slot 1", "", "", "Linecard slot", ""},
+		{"20", "10", "9", "1", "Linecard 1", "SYNLC0021", "SYN-LC-8", "8-port linecard", ""},
+		{"30", "20", "5", "1", "Port module bay 1", "", "", "Port module bay", "1.3.6.1.4.1.9.12.3.1.5.1"},
+		{"31", "30", "9", "1", "Port module 1", "SYNPM0031", "SYN-PORT-MOD", "Port module", "1.3.6.1.4.1.9.12.3.1.9.2.700"},
+	}
+}

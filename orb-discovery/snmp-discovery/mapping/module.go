@@ -170,6 +170,80 @@ func isOpticSubEntity(r row, byIdx map[string]row) bool {
 	return ok && isOpticPID(parent.Model, parent.VendorType)
 }
 
+// Cisco vendor-type arcs (CISCO-ENTITY-VENDORTYPE-OID-MIB) that identify an
+// optic without its part number: optic groups under cevModule, and optic cages
+// under cevContainer. Without a leading dot, ending in a dot.
+const (
+	cevModuleArc    = "1.3.6.1.4.1.9.12.3.1.9."
+	cevContainerArc = "1.3.6.1.4.1.9.12.3.1.5."
+)
+
+// ciscoOpticModuleGroups are the cevModule groups of transceivers: GBIC, SFP,
+// X2, SFP+, 10G and 40G direct-attach cable, CFP, QSFP+, CPAK, CXP, CFP2,
+// QSFP28, SFP25, CXP 270G, QSFP-DD, SFP50 and QSFP56.
+var ciscoOpticModuleGroups = map[int]struct{}{
+	16: {}, 51: {}, 60: {}, 76: {}, 77: {}, 84: {}, 93: {}, 101: {}, 102: {},
+	106: {}, 113: {}, 117: {}, 118: {}, 122: {}, 134: {}, 139: {}, 149: {}, 154: {},
+}
+
+// ciscoOpticCageTypes are the cevContainer types of transceiver cages: SFP,
+// GBIC, transceiver, XFP, CFP, CXP, CPAK, NCS4K SFP, QSFP, QSFP-DD, and the
+// QSFP28 SR, CR, LR, AOC and CWDM cages with their third-party counterparts.
+// Listed one by one: the numbers between them are power, fan and other bays.
+var ciscoOpticCageTypes = map[int]struct{}{
+	115: {}, 142: {}, 171: {}, 198: {}, 265: {}, 288: {}, 289: {}, 330: {},
+	356: {}, 357: {}, 358: {}, 365: {}, 367: {},
+	368: {}, 369: {}, 370: {}, 371: {}, 372: {},
+	390: {}, 423: {},
+}
+
+// transceiverCageNameRe matches a cage named for what it holds, as in
+// "subslot 0/0 transceiver container 8".
+var transceiverCageNameRe = regexp.MustCompile(`(?i)\btransceiver container\b`)
+
+// ciscoVendorTypeGroup returns the sub-identifier that follows arc in
+// vendorType, which may carry a leading dot. It reports false when vendorType
+// is not under arc or that sub-identifier is not a number.
+func ciscoVendorTypeGroup(vendorType, arc string) (int, bool) {
+	rest, ok := strings.CutPrefix(strings.TrimPrefix(strings.TrimSpace(vendorType), "."), arc)
+	if !ok {
+		return 0, false
+	}
+	head, _, _ := strings.Cut(rest, ".")
+	n, err := strconv.Atoi(head)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+// isNestedOptic reports whether a module row nested in another module is a
+// transceiver even though its part number carries no optic prefix: its own
+// vendor type is an optic group, or its own cage is a transceiver cage by
+// vendor type or by name. ownCage is true only when bay is a container inside
+// the enclosing module rather than that module's own slot, so a linecard's
+// slot never vouches for what the linecard holds.
+//
+// Only nested rows qualify. Every such row is otherwise dropped, so this adds
+// optics rather than retyping a module emitted today; a top-level row keeps
+// the type its part number gives it.
+func isNestedOptic(r, bay row, ownCage bool) bool {
+	if n, ok := ciscoVendorTypeGroup(r.VendorType, cevModuleArc); ok {
+		if _, optic := ciscoOpticModuleGroups[n]; optic {
+			return true
+		}
+	}
+	if !ownCage {
+		return false
+	}
+	if n, ok := ciscoVendorTypeGroup(bay.VendorType, cevContainerArc); ok {
+		if _, cage := ciscoOpticCageTypes[n]; cage {
+			return true
+		}
+	}
+	return transceiverCageNameRe.MatchString(bay.Name)
+}
+
 // opticDescrIfaceRe matches a transceiver row's descr where the vendor names
 // the interface the optic serves. Anchored on purpose: the same platform
 // publishes "Lane 0 for Xcvr for Ethernet1" beneath each optic, and an
@@ -259,7 +333,8 @@ func effectivePID(model, vendorType string) string {
 // in the containment tree. hasModuleParent is true when an ancestor in
 // the entPhysicalTable chain is itself class=9. Effective PID prefers
 // trimmed Model and falls back to trimmed VendorType when Model is
-// blank.
+// blank. extractModuleInventory can still make a nested linecard or
+// unknown row a transceiver from its vendor type or its cage.
 func classifyModule(model, vendorType string, hasModuleParent bool) ModuleType {
 	pid := strings.TrimSpace(model)
 	if pid == "" {
@@ -601,6 +676,15 @@ func extractModuleInventory(oids ObjectIDValueMap, logger *slog.Logger) ModuleIn
 			VendorType:   r.VendorType,
 			Type:         classifyModule(r.Model, r.VendorType, parentModuleIdx != ""),
 			ParentEntIdx: parentModuleIdx,
+		}
+		// A nested part whose part number names no optic is still one when the
+		// device says so (see isNestedOptic). Only nested rows: they are not
+		// emitted otherwise, so nothing already sent changes type. A
+		// synthesized bay is the row itself, never its cage.
+		if parentModuleIdx != "" &&
+			(entry.Type == ModuleTypeLinecard || entry.Type == ModuleTypeUnknown) &&
+			isNestedOptic(r, byIdx[bayIdx], !synthesizedBay && bayBelowModule(bayIdx, parentModuleIdx)) {
+			entry.Type = ModuleTypeTransceiver
 		}
 		// Kept in the inventory so the container holding it still counts as
 		// occupied rather than an empty bay. Never emitted.
