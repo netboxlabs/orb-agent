@@ -732,6 +732,9 @@ func TestIsNestedOptic(t *testing.T) {
 		{"own optic group with leading dot", row{VendorType: "." + cev + "9.76.5"}, row{}, false, true},
 		{"own optic group with nothing after it", row{VendorType: cev + "9.76"}, row{}, false, true},
 		{"own optic group, last in the set", row{VendorType: cev + "9.154.1"}, row{}, false, true},
+		{"own 40G direct-attach cable group", row{VendorType: cev + "9.102.1"}, row{}, false, true},
+		{"own CXP group", row{VendorType: cev + "9.106.1"}, row{}, false, true},
+		{"own CXP 270G group", row{VendorType: cev + "9.134.1"}, row{}, false, true},
 		{"own non-optic group", row{VendorType: cev + "9.2.608"}, row{}, false, false},
 		{"own group is a longer number", row{VendorType: cev + "9.760.1"}, row{}, false, false},
 		{"same suffix under another enterprise", row{VendorType: "1.3.6.1.4.1.99.12.3.1.9.76.1"}, row{}, false, false},
@@ -740,10 +743,21 @@ func TestIsNestedOptic(t *testing.T) {
 		{"own vendor type is a cage type", row{VendorType: cev + "5.115"}, row{}, false, false},
 		{"cage type", row{}, row{VendorType: cev + "5.115"}, true, true},
 		{"cage type with leading dot", row{}, row{VendorType: "." + cev + "5.423"}, true, true},
-		{"cage type, first of the range", row{}, row{VendorType: cev + "5.356"}, true, true},
-		{"cage type, last of the range", row{}, row{VendorType: cev + "5.367"}, true, true},
-		{"cage type below the range", row{}, row{VendorType: cev + "5.355"}, true, false},
-		{"cage type above the range", row{}, row{VendorType: cev + "5.368"}, true, false},
+		{"QSFP28 SR cage", row{}, row{VendorType: cev + "5.356"}, true, true},
+		{"QSFP28 CWDM cage", row{}, row{VendorType: cev + "5.367"}, true, true},
+		{"third-party QSFP28 SR cage", row{}, row{VendorType: cev + "5.368"}, true, true},
+		{"third-party QSFP28 CWDM cage", row{}, row{VendorType: cev + "5.372"}, true, true},
+		{"GBIC cage", row{}, row{VendorType: cev + "5.142"}, true, true},
+		{"CXP cage", row{}, row{VendorType: cev + "5.288"}, true, true},
+		{"CPAK cage", row{}, row{VendorType: cev + "5.289"}, true, true},
+		{"SFP cage of another platform", row{}, row{VendorType: cev + "5.330"}, true, true},
+		{"fan tray slot", row{}, row{VendorType: cev + "5.355"}, true, false},
+		{"logical fabric", row{}, row{VendorType: cev + "5.359"}, true, false},
+		{"undefined container type", row{}, row{VendorType: cev + "5.360"}, true, false},
+		{"power supply bay", row{}, row{VendorType: cev + "5.361"}, true, false},
+		{"fan bay", row{}, row{VendorType: cev + "5.362"}, true, false},
+		{"power shelf slot", row{}, row{VendorType: cev + "5.366"}, true, false},
+		{"route processor slot", row{}, row{VendorType: cev + "5.373"}, true, false},
 		{"cage type is a longer number", row{}, row{VendorType: cev + "5.1150"}, true, false},
 		{"cage type not an optic cage", row{}, row{VendorType: cev + "5.116"}, true, false},
 		{"cage type, bay not its own cage", row{}, row{VendorType: cev + "5.115"}, false, false},
@@ -970,4 +984,21 @@ func TestNestedOptic_PowerSupplyKeepsItsType(t *testing.T) {
 	}
 	inv := extractModuleInventory(buildOIDs(rows), testOpticLogger())
 	assert.Equal(t, ModuleTypePSU, inventoryEntry(t, inv, "472").Type)
+}
+
+// TestNestedOptic_PowerSupplyBayIsNotACage: a container typed as a power
+// supply bay is not an optic cage, so a part in it whose model names no
+// power supply stays a linecard and is not sent as a transceiver.
+func TestNestedOptic_PowerSupplyBayIsNotACage(t *testing.T) {
+	oids := buildOIDs([]fixtureRow{
+		{"1", "0", "3", "1", "Chassis", "SYNCH0007", "SYN-CHASSIS", "Synthetic chassis", ""},
+		{"60", "1", "9", "1", "Module 1", "SYNMD0060", "SYN-MOD", "Module", ""},
+		{"61", "60", "5", "1", "Bay 1", "", "", "Bay", "1.3.6.1.4.1.9.12.3.1.5.361"},
+		{"62", "61", "9", "1", "Supply 1", "SYNPS0062", "SYN-PS-AC", "Supply", ""},
+	})
+	inv := extractModuleInventory(oids, testOpticLogger())
+	assert.Equal(t, ModuleTypeLinecard, inventoryEntry(t, inv, "62").Type)
+
+	_, mods, _ := translatedModules(oids, modeFull, nil)
+	assert.Nil(t, moduleBySerial(mods, "SYNPS0062"))
 }

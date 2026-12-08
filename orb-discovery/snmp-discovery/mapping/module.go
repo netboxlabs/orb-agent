@@ -179,22 +179,23 @@ const (
 )
 
 // ciscoOpticModuleGroups are the cevModule groups of transceivers: GBIC, SFP,
-// X2, SFP+, direct-attach cable, CFP, QSFP+, CPAK, CFP2, QSFP28, SFP25,
-// QSFP-DD, SFP50 and QSFP56.
+// X2, SFP+, 10G and 40G direct-attach cable, CFP, QSFP+, CPAK, CXP, CFP2,
+// QSFP28, SFP25, CXP 270G, QSFP-DD, SFP50 and QSFP56.
 var ciscoOpticModuleGroups = map[int]struct{}{
-	16: {}, 51: {}, 60: {}, 76: {}, 77: {}, 84: {}, 93: {}, 101: {},
-	113: {}, 117: {}, 118: {}, 122: {}, 139: {}, 149: {}, 154: {},
+	16: {}, 51: {}, 60: {}, 76: {}, 77: {}, 84: {}, 93: {}, 101: {}, 102: {},
+	106: {}, 113: {}, 117: {}, 118: {}, 122: {}, 134: {}, 139: {}, 149: {}, 154: {},
 }
 
 // ciscoOpticCageTypes are the cevContainer types of transceiver cages: SFP,
-// transceiver, XFP, CFP, QSFP, QSFP-DD and the QSFP28 variants 356 to 367.
-var ciscoOpticCageTypes = func() map[int]struct{} {
-	m := map[int]struct{}{115: {}, 171: {}, 198: {}, 265: {}, 390: {}, 423: {}}
-	for n := 356; n <= 367; n++ {
-		m[n] = struct{}{}
-	}
-	return m
-}()
+// GBIC, transceiver, XFP, CFP, CXP, CPAK, NCS4K SFP, QSFP, QSFP-DD, and the
+// QSFP28 SR, CR, LR, AOC and CWDM cages with their third-party counterparts.
+// Listed one by one: the numbers between them are power, fan and other bays.
+var ciscoOpticCageTypes = map[int]struct{}{
+	115: {}, 142: {}, 171: {}, 198: {}, 265: {}, 288: {}, 289: {}, 330: {},
+	356: {}, 357: {}, 358: {}, 365: {}, 367: {},
+	368: {}, 369: {}, 370: {}, 371: {}, 372: {},
+	390: {}, 423: {},
+}
 
 // transceiverCageNameRe matches a cage named for what it holds, as in
 // "subslot 0/0 transceiver container 8".
@@ -224,8 +225,8 @@ func ciscoVendorTypeGroup(vendorType, arc string) (int, bool) {
 // slot never vouches for what the linecard holds.
 //
 // Only nested rows qualify. Every such row is otherwise dropped, so this adds
-// optics without changing anything already emitted; a top-level row keeps the
-// type its part number gives it.
+// optics rather than retyping a module emitted today; a top-level row keeps
+// the type its part number gives it.
 func isNestedOptic(r, bay row, ownCage bool) bool {
 	if n, ok := ciscoVendorTypeGroup(r.VendorType, cevModuleArc); ok {
 		if _, optic := ciscoOpticModuleGroups[n]; optic {
