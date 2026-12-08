@@ -791,7 +791,7 @@ func TestGetCapabilities(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // A key the backend does not know refuses the request, naming the key and its
-// line: dropped, it would be a setting that never takes effect while the policy
+// path: dropped, it would be a setting that never takes effect while the policy
 // reads running. A body written for the SNMP backend is the common case.
 func TestParsePolicies_RefusesAnUnknownKey(t *testing.T) {
 	m := newTestManager()
@@ -808,7 +808,7 @@ policies:
             protocol_version: v2c
             community: public
 `))
-	require.EqualError(t, err, `unknown policy key: line 9: "authentication" is not a key of a target`)
+	require.EqualError(t, err, `unknown policy key: scope.targets[0].authentication: "authentication" is not a key of a target`)
 	assert.Nil(t, policies)
 }
 

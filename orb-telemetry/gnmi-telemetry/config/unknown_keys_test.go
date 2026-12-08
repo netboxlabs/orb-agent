@@ -1,10 +1,12 @@
 package config
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
 )
 
 // captureWarnings is the refusal UnknownPolicyKeys gives a body, "" for none.
@@ -189,17 +191,130 @@ func TestMalformedYamlIsLeftToThePermissiveDecode(t *testing.T) {
 	assert.Empty(t, out, "syntax errors are reported by the real decode")
 }
 
-// A key inside an anchored block is reported by yaml.v3 once for the anchor
-// and once more for each alias, all at the anchor's line, even with another
-// unknown key reported between them; the refusal names it once.
+// A key inside an anchored block is reached once for the anchor and once more
+// for each alias, even with another unknown key found between them; the
+// refusal names it once, where it first appears. With more than one policy in
+// the body, a path starts at the top of the body, so it says which policy.
 func TestAKeyInAnAliasedBlockIsNamedOnce(t *testing.T) {
 	out := captureWarnings(t, "policies:\n  p1:\n    config: &cfg\n      metrics_interval: 30\n      metrics_intervall: 60\n    scope:\n      targets:\n        - host: 192.0.2.1\n          prt: 1\n  p2:\n    config: *cfg\n    scope:\n      targets:\n        - host: 192.0.2.2\n")
-	assert.Equal(t, `unknown policy keys: line 5: "metrics_intervall" is not a key of config; line 9: "prt" is not a key of a target`, out)
+	assert.Equal(t, `unknown policy keys: policies.p1.config.metrics_intervall: "metrics_intervall" is not a key of config; policies.p1.scope.targets[0].prt: "prt" is not a key of a target`, out)
 }
 
-// The refusal names each unknown key with its line and its block, in the
-// order the body holds them, so the reason the agent reports points at them.
-func TestRefusalNamesEveryKeyWithItsLine(t *testing.T) {
+// A key in a mapping merged into several targets is named once, at the first
+// target that merges it.
+func TestAKeyInAMergedMappingIsNamedOnce(t *testing.T) {
+	out := captureWarnings(t, `
+policies:
+  p1:
+    config:
+      metrics_interval: 30
+    scope:
+      targets:
+        - &base
+          host: 192.0.2.1
+          prt: 57400
+        - <<: *base
+          host: 192.0.2.2
+`)
+	assert.Equal(t, `unknown policy key: scope.targets[0].prt: "prt" is not a key of a target`, out)
+}
+
+// A key written as an alias is the key it names, so it is checked like any
+// other: here the alias names "prt" under a target.
+func TestAKeyWrittenAsAnAliasIsChecked(t *testing.T) {
+	out := captureWarnings(t, "policies:\n  p1:\n    config:\n      metrics_interval: 30\n    scope:\n      attributes:\n        marker: &key prt\n      targets:\n        - host: 192.0.2.1\n          *key : 57400\n")
+	assert.Equal(t, `unknown policy key: scope.targets[0].prt: "prt" is not a key of a target`, out)
+}
+
+// A !!binary key is the text it encodes, as the decode reads it: a known key
+// written that way is accepted, an unknown one is named by its text, and a
+// policies wrapper written that way is still checked.
+func TestABinaryKeyIsTheTextItEncodes(t *testing.T) {
+	accepted := captureWarnings(t, "policies:\n  p1:\n    config:\n      metrics_interval: 30\n    scope:\n      targets:\n        - !!binary aG9zdA==: 192.0.2.1\n")
+	assert.Empty(t, accepted, "!!binary aG9zdA== is host")
+
+	named := captureWarnings(t, "policies:\n  p1:\n    config:\n      metrics_interval: 30\n      !!binary Ym9ndXM=: 1\n    scope:\n      targets:\n        - host: 192.0.2.1\n")
+	assert.Equal(t, `unknown policy key: config.bogus: "bogus" is not a key of config`, named)
+
+	wrapped := captureWarnings(t, "!!binary cG9saWNpZXM=:\n  p1:\n    config:\n      metrics_interval: 30\n      bogus: 1\n    scope:\n      targets:\n        - host: 192.0.2.1\n")
+	assert.Equal(t, `unknown policy key: config.bogus: "bogus" is not a key of config`, wrapped)
+}
+
+// The decode skips a null key, so it is not refused either.
+func TestANullKeyIsSkippedAsTheDecodeSkipsIt(t *testing.T) {
+	out := captureWarnings(t, "policies:\n  p1:\n    config:\n      metrics_interval: 30\n      ~: 1\n    scope:\n      targets:\n        - host: 192.0.2.1\n")
+	assert.Empty(t, out)
+}
+
+// Every key a mapping gives itself is checked, a repeated one too: the decode
+// refuses the repeat, and the check does not rely on it having run first.
+func TestEveryKeyAMappingGivesItselfIsChecked(t *testing.T) {
+	out := captureWarnings(t, "policies:\n  p1:\n    config:\n      metrics_interval: 30\n    config:\n      bogus: 1\n    scope:\n      targets:\n        - host: 192.0.2.1\n")
+	assert.Equal(t, `unknown policy key: config.bogus: "bogus" is not a key of config`, out)
+}
+
+// A block the policy gives itself hides the same block from a mapping it
+// merges, which the decode never reads, so a key only that merged block holds
+// is not refused.
+func TestAKeyOnlyInAMergedBlockThePolicyOverridesIsNotRefused(t *testing.T) {
+	out := captureWarnings(t, "policies:\n  p1:\n    <<: {config: {bogus: 1}}\n    config:\n      metrics_interval: 30\n    scope:\n      targets:\n        - host: 192.0.2.1\n")
+	assert.Empty(t, out, "the merged config is never decoded, so its keys must not refuse the policy")
+}
+
+// A merged key the block does not override is decoded, so an unknown one is
+// still refused.
+func TestAnUnknownKeyMergedIntoABlockIsRefused(t *testing.T) {
+	out := captureWarnings(t, "policies:\n  p1:\n    config:\n      <<: {metrics_interval: 5, bogus: 1}\n      metrics_interval: 30\n    scope:\n      targets:\n        - host: 192.0.2.1\n")
+	assert.Equal(t, `unknown policy key: config.bogus: "bogus" is not a key of config`, out)
+}
+
+// The refusal names each unknown key with its path and its block, so the
+// reason the agent reports points at them.
+func TestRefusalNamesEveryKeyWithItsPath(t *testing.T) {
 	out := captureWarnings(t, "policies:\n  p1:\n    config:\n      bogus: 1\n    scope:\n      targets:\n        - host: 192.0.2.1\n          prt: 1\n")
-	assert.Equal(t, `unknown policy keys: line 4: "bogus" is not a key of config; line 8: "prt" is not a key of a target`, out)
+	assert.Equal(t, `unknown policy keys: config.bogus: "bogus" is not a key of config; scope.targets[0].prt: "prt" is not a key of a target`, out)
+}
+
+// The agent sends a policy re-encoded from the copy it holds: nested under
+// policies.<name>, with its keys sorted. The lines of that body are not the
+// operator's, so a refusal names paths, which are the same in both bodies.
+func TestARefusalNamesTheSamePathsInTheBodyTheAgentSends(t *testing.T) {
+	written := `scope:
+  targets:
+    - host: 192.0.2.1
+      tls:
+        skip_verfy: true
+  metrics_interval: 30
+config:
+  metrics_interval: 30
+`
+	var body map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(written), &body))
+	sent, err := yaml.Marshal(map[string]any{"policies": map[string]any{"p1": body}})
+	require.NoError(t, err)
+
+	got := captureWarnings(t, string(sent))
+	assert.Equal(t, `unknown policy keys: scope.metrics_interval: "metrics_interval" is not a key of scope; scope.targets[0].tls.skip_verfy: "skip_verfy" is not a key of tls`, got)
+	assert.ElementsMatch(t, strings.Split(strings.TrimPrefix(got, "unknown policy keys: "), "; "),
+		strings.Split(strings.TrimPrefix(captureWarnings(t, "policies:\n  p1:\n"+indent(written, "    ")), "unknown policy keys: "), "; "),
+		"the same keys at the same paths, whatever order the body holds them in")
+}
+
+// A block that refers to itself ends the walk rather than looping.
+func TestABlockThatRefersToItselfEndsTheWalk(t *testing.T) {
+	out := captureWarnings(t, "policies:\n  p1:\n    config: &cfg\n      metrics_interval: 30\n      again: *cfg\n")
+	if out != "" {
+		assert.Equal(t, `unknown policy key: config.again: "again" is not a key of config`, out)
+	}
+}
+
+// indent puts prefix before every line of text.
+func indent(text, prefix string) string {
+	lines := strings.SplitAfter(text, "\n")
+	for i, line := range lines {
+		if line != "" {
+			lines[i] = prefix + line
+		}
+	}
+	return strings.Join(lines, "")
 }
