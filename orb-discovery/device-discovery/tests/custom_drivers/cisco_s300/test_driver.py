@@ -110,6 +110,12 @@ _MIXED_STACK_INVENTORY = _inventory("mixed_stack")
 
 _UNIFORM_STACK_INVENTORY = _inventory("uniform_stack")
 
+# Comma-separated fields, as Cisco's Sx350X / CBS350 CLI guide also prints them:
+# the comma right after the PID, and after a space.
+_COMMAS_INVENTORY = _inventory("commas")
+
+_COMMAS_SPACED_INVENTORY = _inventory("commas_spaced")
+
 
 @pytest.mark.parametrize(
     ("inventory", "description", "expected"),
@@ -125,13 +131,33 @@ _UNIFORM_STACK_INVENTORY = _inventory("uniform_stack")
         (_MIXED_STACK_INVENTORY, "SG350X-24 24-Port Gigabit Stackable Managed Switch", "SG350X-24-K9"),
         (_UNIFORM_STACK_INVENTORY, "Unknown", "SG550X-48P-K9"),
         (_SG300_INVENTORY, "Unknown", "SRW2008-K9"),
+        (
+            _COMMAS_INVENTORY,
+            "Catalyst 1300 Series Managed Switch, 8-port GE, Full PoE, 2x1G Combo (C1300-8FP-2G)",
+            "C1300-8FP-2G",
+        ),
+        (_COMMAS_SPACED_INVENTORY, "SG350X-24 24-Port Gigabit Stackable Managed Switch", "SG350X-24-K9"),
     ],
     ids=["sg300-legacy-pid", "unquoted", "c1300-commas", "sfp-rows-first", "mixed-stack-unit-show-system-describes",
-         "uniform-stack", "single-unit-no-description"],
+         "uniform-stack", "single-unit-no-description", "comma-separated-fields", "comma-separated-fields-spaced"],
 )
 def test_chassis_part_number_is_the_described_unit_pid(inventory, description, expected):
     """The PID of the unit show system describes, or of the only unit, never an optic's."""
     assert _s300_chassis_part_number(inventory, description) == expected
+
+
+@pytest.mark.parametrize("inventory", [_COMMAS_INVENTORY, _COMMAS_SPACED_INVENTORY], ids=["pid-comma", "pid-space-comma"])
+def test_inventory_entries_drop_field_separators(inventory):
+    """Commas between fields are separators; a comma inside a quoted description is kept."""
+    from custom_napalm.cisco_s300 import _s300_inventory_entries
+
+    entries = _s300_inventory_entries(inventory)
+    assert [name for name, _descr, _pid in entries] in (["1", "GigabitEthernet9"], ["1", "2"])
+    assert all("," not in pid and " " not in pid for _name, _descr, pid in entries)
+    assert entries[0][1] in (
+        "Catalyst 1300 Series Managed Switch, 8-port GE, Full PoE, 2x1G Combo (C1300-8FP-2G)",
+        "SG350X-48P 48-Port Gigabit PoE Stackable Managed Switch",
+    )
 
 
 def test_chassis_part_number_refuses_a_mixed_stack_it_cannot_place():

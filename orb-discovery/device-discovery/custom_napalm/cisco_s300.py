@@ -49,9 +49,12 @@ def _sanitize_config(text: str) -> str:
 
 
 # show inventory entries: a NAME/DESCR line, then a PID/VID/SN line. Quotes are
-# optional and columns are space-padded (no commas, unlike IOS).
-_INV_NAME_RE = re.compile(r'^\s*NAME:\s*(?:"(?P<qname>[^"]*)"|(?P<name>\S+))\s+DESCR:\s*(?:"(?P<qdescr>[^"]*)"|(?P<descr>.*?))\s*$')
-_INV_PID_RE = re.compile(r"^\s*PID:\s*(?P<pid>\S*)\s+VID:")
+# optional, and fields are separated by spaces or by a comma (as IOS prints them).
+_INV_SEP = r"(?:\s*,\s*|\s+)"
+_INV_NAME_RE = re.compile(
+    rf'^\s*NAME:\s*(?:"(?P<qname>[^"]*)"|(?P<name>[^\s,]+)){_INV_SEP}DESCR:\s*(?:"(?P<qdescr>[^"]*)"|(?P<descr>.*?))\s*$'
+)
+_INV_PID_RE = re.compile(rf"^\s*PID:\s*(?P<pid>[^\s,]*){_INV_SEP}VID:")
 
 
 def _s300_inventory_entries(output: str) -> list[tuple[str, str, str]]:
