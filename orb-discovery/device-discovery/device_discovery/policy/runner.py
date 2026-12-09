@@ -540,8 +540,9 @@ class PolicyRunner:
         if not callable(get_chassis_part_number):
             return
         hint = (
-            "To discover it anyway, pin its model with override_defaults.device.model, "
-            "or set options.device_model_source: reported for the whole policy "
+            "To discover it anyway, pin its model with override_defaults.device.model "
+            "on a scope entry of its own for this address, or set "
+            "options.device_model_source: reported for the whole policy "
             "(its other devices then send their reported model too)."
         )
         try:

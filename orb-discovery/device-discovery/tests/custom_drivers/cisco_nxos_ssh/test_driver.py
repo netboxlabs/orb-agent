@@ -218,8 +218,9 @@ def test_chassis_part_number_none_when_the_chassis_pid_is_blank(tmp_path):
     [
         "% Permission denied for the role\n",
         "SB: Permission denied. ... drbg_instantiate failed\n% Permission denied for the role\n",
+        "SB: Permission denied. ... drbg_instantiate failed\n  \n\n% Permission denied for the role\n",
     ],
-    ids=["denied", "denied-after-sb-preamble"],
+    ids=["denied", "denied-after-sb-preamble", "denied-after-blank-lines"],
 )
 def test_chassis_part_number_none_when_the_role_is_denied(tmp_path, reply, caplog, monkeypatch):
     """A denial is the same every run (the account's role), so the reported model is kept, warned once per host."""

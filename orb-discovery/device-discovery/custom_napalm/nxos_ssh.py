@@ -574,7 +574,9 @@ _PREAMBLE_SAMPLE_CHARS = 200
 # Hosts whose role may not run ``show inventory``: warned once, then logged at DEBUG.
 _inventory_refusal_warned: set[str] = set()
 # The CLI's answer to a command the account's role may not run, e.g. "% Permission denied for the role".
-_ROLE_DENIED_RE = re.compile(r"^\s*%.*\b(?:permission denied|not authori[sz]ed|authori[sz]ation failed)", re.I | re.M)
+_ROLE_DENIED_RE = re.compile(
+    r"^[ \t]*(%.*\b(?:permission denied|not authori[sz]ed|authori[sz]ation failed).*)$", re.I | re.M
+)
 
 
 def _json_document(reply: str, command: str, host: str) -> str:
@@ -687,7 +689,7 @@ class NXOSSSHDriver(NapalmNXOSSSHDriver):
             logger.log(
                 level,
                 "%s: show inventory denied (%s); sending the reported model",
-                self.hostname, output[denied.start():].splitlines()[0].strip()[:_PREAMBLE_SAMPLE_CHARS],
+                self.hostname, denied.group(1).strip()[:_PREAMBLE_SAMPLE_CHARS],
             )
             return None
         raise ValueError("show inventory returned no rows")

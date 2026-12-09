@@ -567,10 +567,11 @@ The part number is not sent in these cases:
 
 - A non-empty `defaults.device.model`, in the policy or in a target's `override_defaults`, wins, and the inventory is not read.
 - An inventory that lists no chassis part number, or a CLI that denies the command to the account's role (`% Permission denied for the role`), sends the model the driver reports. A denial is logged once per device.
-- An inventory that cannot be read fails that device's discovery with a warning, rather than sending the reported model for one run and moving the device to another device type and back. To discover it anyway, pin the target's model with `override_defaults.device.model`, or set `device_model_source: reported` for the policy.
+- An inventory that cannot be read fails that device's discovery with a warning, rather than sending the reported model for one run and moving the device to another device type and back. To discover it anyway, pin its model with `override_defaults.device.model` on a scope entry of its own for that address (on a subnet or range entry the override applies to every address in it), or set `device_model_source: reported` for the policy.
 
 Upgrading from a release without this option:
 
+- Upgrade the Diode plugin to 1.18.0 or later first, or set `device_model_source: reported` until it is. An older plugin binds nothing by part number, so devices whose driver reads one get a device type named after it, and that type's model match keeps winning over the catalog type after the plugin is upgraded.
 - On their first run, devices whose driver reads a part number move to the device type that carries it, or to a new device type named after it. Whatever NetBox assigns by device type, such as config contexts, then follows the new type.
 - A device that two policies or agents discover, one sending the part number and one not (a policy with `reported`, or an agent not yet upgraded), moves between the two device types on alternate runs. Give both the same setting, and upgrade agents that share devices together.
 - To keep a device type you curated, set its part number to the chassis part number before upgrading. Devices then bind to it, as long as no other device type of that manufacturer has that part number or has it as its model.
