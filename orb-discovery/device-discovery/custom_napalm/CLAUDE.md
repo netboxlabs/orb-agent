@@ -56,9 +56,6 @@ platform supports the concept — see [`get_interfaces_vlans`](#optional-method-
 (switchport/VLAN associations), [`get_interfaces_vlan_id`](#optional-method-get_interfaces_vlan_id)
 (L3 interface → VLAN ID for prefix VLANs) and [`get_network_instances`](#optional-method-get_network_instances)
 (VRF discovery; implement on every platform with an L3 VRF concept).
-[`get_chassis_part_number`](#optional-method-get_chassis_part_number) (the chassis
-part number sent as the device type model) is different: implement it only once a
-survey of the platform shows it reports the orderable part number.
 
 | Method | Return type | Empty return |
 |--------|-------------|--------------|
@@ -347,35 +344,39 @@ drivers without it are silently skipped and fall back to the SVI-name rule.
 shape, and compares against `expected_result.json` when present. Reference
 implementations: `mikrotik_routeros`, `brocade_fastiron`, `junos`.
 
-## Optional method: `get_chassis_part_number`
+## The `get_facts` model
 
-A driver MAY implement `get_chassis_part_number() -> str | None` to report the
-chassis's orderable part number (Cisco's PID, e.g. `N9K-C93180YC-FX`). Under the
-default `device_model_source: part_number` policy option the runner calls it right
-after `get_facts()`, before any other getter, and sends the answer as the device type
-model, so the Diode plugin can bind the device to a NetBox device type whose part
-number it is (NDX and the community device-type library store the PID there). The
-runner does not call it with `reported`, or when `defaults.device.model` pins the
-model.
+`get_facts()["model"]` becomes the device type model, and the Diode plugin binds it
+to a NetBox device type whose model it is or, from plugin 1.18.0, whose part number
+it is. Report the string catalog device types (the community device-type library
+and NDX) carry as their model or part number, and check real captures against both
+before changing what a driver reports.
 
-- **Return** the part number exactly as the vendor prints it on the order. Never an
-  assembly or board number, a hardware revision or a marketing name: those are not
-  what a catalog stores as the part number, and the model would only change for
-  nothing. Implement it only after checking captures from the platform; if the
-  platform reports no orderable part number, do not implement it.
-- **Return `None`** when the answer is the same every run and holds no part number:
-  the inventory was read and lists no chassis part number, or the CLI denied the
-  command to the account's role. The reported model is sent instead. Warn once per
-  host for a denial, as `nxos_ssh` does.
-- **Raise `ValueError`** when the reply is empty, nothing in it parses, or it is an
-  error other than a permission denial. The runner fails that device's run with a
-  one-line warning naming the escapes, rather than sending the reported model for one
-  run and moving the device to another device type.
-- **Let other errors propagate.** Transport errors and bugs are reported as they are
-  from any other getter: a bug keeps its traceback.
+When the platform reports a description that no catalog type carries
+(`Nexus9000 C93180YC-FX Chassis`) and its inventory carries the chassis's orderable
+part number (`N9K-C93180YC-FX`), report the part number through
+`custom_napalm._part_number.model_from_part_number(driver, host, reported, read)`.
+Your `read` callable:
 
-**Tests**: cover the part number, the `None` cases and the raise cases in the
-driver's `test_driver.py`. Reference implementations: `nxos`, `nxos_ssh`.
+- **Returns** the part number from the chassis row of the device's own inventory,
+  exactly as the vendor prints it on the order.
+- **Returns `None`** when the inventory lists no chassis part number. The reported
+  model is kept.
+- **Raises `ValueError`** with a short reason when the reply is empty, nothing in it
+  parses, the command is unsupported, or the account's role may not run it. The
+  reported model is kept, with a warning once per host. A reply that cannot be read
+  is the same every run, so the model does not move between device types.
+- **Lets other errors propagate.** Transport errors and bugs are reported as they are
+  from any other getter.
+
+Never report an assembly, board or FRU number (Junos `750-xxxxxx`, Nokia
+`3HE…AARA01`, Huawei BOM codes), and never switch a driver whose reported model
+already binds: its devices would lose their device type. List the driver in
+`docs/backends/device_discovery/supported_platforms.md#chassis-part-number`.
+
+**Tests**: the part number, the `None` case, each `ValueError` case and a
+propagating error, in the driver's `test_driver.py`. Reference implementations:
+`nxos`, `nxos_ssh`, `aruba_aoscx`.
 
 ## Optional method: `get_network_instances`
 

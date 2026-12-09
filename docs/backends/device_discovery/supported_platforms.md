@@ -365,13 +365,14 @@ Drivers that implement the optional `get_interfaces_vlan_id()` getter report the
 
 ## Chassis part number
 
-Drivers that implement the optional `get_chassis_part_number()` getter report the chassis part number, which is sent as the device type model under the default `device_model_source: part_number` policy option. Diode can then bind the device to a NetBox device type whose part number it is. See the [device discovery README](./README.md#device-type-model-from-the-chassis-part-number) for the conditions and upgrade notes.
+These drivers report the chassis's orderable part number as the `get_facts()` model, because the model the platform reports matches no catalog device type. Diode can then bind the device to the NetBox device type that carries that part number. When the part number cannot be read, the driver reports the platform's model and warns once per device. See the [device discovery README](./README.md#device-type-model-and-the-chassis-part-number) for the conditions and upgrade notes.
 
-| Driver | Status |
+| Driver | Part number source |
 |--------|--------|
-| `nxos` | Supported (Cisco NX-OS via NX-API) — the PID of the `Chassis` row of `show inventory`, for example `N9K-C93180YC-FX` where `get_facts()` reports `Nexus9000 C93180YC-FX Chassis`. One extra command per poll. |
-| `nxos_ssh` | Supported (Cisco NX-OS via SSH) — the same `Chassis` row, parsed with ntc-templates. One extra command per poll. A role that may not run `show inventory` keeps the reported model. |
-| other drivers | Send the model `get_facts()` reports. Drivers whose model is already the part number, such as `ios`, need nothing more. |
+| `nxos` | Cisco NX-OS via NX-API: the PID of the `Chassis` row of `show inventory`, for example `N9K-C93180YC-FX` where `show version` reports `Nexus9000 C93180YC-FX Chassis`. One extra command per poll. |
+| `nxos_ssh` | Cisco NX-OS via SSH: the same `Chassis` row, parsed with ntc-templates. One extra command per poll. |
+| `aruba_aoscx` | Aruba AOS-CX via REST: the chassis subsystem's `product_info.part_number`, for example `JL658A`, which `get_facts()` already reads. Each VSF member reports its own chassis part number. No extra request for a standalone switch; one for a VSF stack. |
+| other drivers | Report the model the platform reports. Drivers whose model already matches catalog device types, such as `ios`, need nothing more. |
 
 ## Querying supported drivers at runtime
 
