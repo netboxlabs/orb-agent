@@ -556,11 +556,13 @@ In this example:
 
 The device type model is the `model` the driver's `get_facts()` reports, unless `defaults.device.model` (in the policy or in a target's `override_defaults`) pins one. Where a platform reports a description that no catalog device type carries, the driver reports the chassis's orderable part number from the device inventory instead. A Nexus 93180YC-FX, for example, is sent as `N9K-C93180YC-FX` rather than `Nexus9000 C93180YC-FX Chassis`, and an Aruba 6300M as `JL658A` rather than `6300M 24-port SFP+ 4-port SFP56`. [Supported Platforms](./supported_platforms.md#chassis-part-number) lists these drivers. Drivers whose reported model already matches catalog device types, such as `ios` (`C9300-48P`) and `junos` (`MX480`), are unchanged.
 
-NetBox Diode plugin 1.18.0 and later binds a part number to an existing device type that carries it, such as one imported from NDX or the community device-type library, and leaves that type's model as it is. It binds only when all of these hold; otherwise it creates a device type named after the part number:
+NetBox Diode plugin 1.18.0 and later binds a part number to an existing device type that carries it, such as one imported from NDX or the community device-type library, and leaves that type's model as it is. It binds by part number only when all of these hold:
 
 - the device type has the discovered device's manufacturer;
-- no device type of that manufacturer has the part number as its model, since a model match is tried first and wins;
-- exactly one device type of that manufacturer has that part number. With two or more, none is bound.
+- no device type of that manufacturer has the part number as its model. A model match is tried first and wins, so the device gets that device type instead;
+- exactly one device type of that manufacturer has that part number.
+
+When no device type of that manufacturer carries the part number, or two or more do, the plugin creates a device type named after the part number.
 
 These drivers send the model the device reports when the part number cannot be read: the firmware does not support the command, its reply cannot be read, or, over SSH, the account's role may not run it. That is logged as a warning once per device. An inventory that lists no chassis part number sends the reported model too. To send another model for a device, pin it with `override_defaults.device.model` on a scope entry for that address (on a subnet or range entry the override applies to every address in it).
 
