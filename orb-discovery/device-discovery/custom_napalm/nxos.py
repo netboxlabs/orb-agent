@@ -654,7 +654,12 @@ class NXOSDriver(NapalmNXOSDriver):
         the reply has no rows or is not JSON. NX-API errors propagate, as they
         do from NAPALM's get_facts, which reads the same inventory first.
         """
-        payload = self.device.show("show inventory", raw_text=False)
+        try:
+            payload = self.device.show("show inventory", raw_text=False)
+        except ValueError as e:
+            # NX-API decodes every HTTP body as JSON, so an error page raises
+            # JSONDecodeError here: a transport error, not an unreadable inventory.
+            raise ConnectionError(f"NX-API show inventory reply is not JSON: {e}") from e
         if isinstance(payload, str):
             # Some NX-API releases return the JSON body as a string, as NAPALM allows for.
             # A body that is not JSON raises json.JSONDecodeError, a ValueError.

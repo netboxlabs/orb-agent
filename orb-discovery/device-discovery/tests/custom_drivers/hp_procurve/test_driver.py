@@ -273,6 +273,11 @@ def test_chassis_part_number_is_the_configuration_editor_product_number(sample, 
     assert _procurve_chassis_part_number((_PN_DIR / f"{sample}.txt").read_text(encoding="utf-8")) == expected
 
 
+def test_chassis_part_number_accepts_r_prefixed_product_numbers():
+    """Later HPE product numbers start with R (R0M67A, a 2930M)."""
+    assert _procurve_chassis_part_number("; R0M67A Configuration Editor; Created on release #WC.16.11.0028\n") == "R0M67A"
+
+
 @pytest.mark.parametrize(
     "output",
     ["", "Invalid input: running-config\n", "; J4899B Configuration Editr; garbled\n"],
@@ -328,3 +333,30 @@ def test_get_facts_keeps_the_reported_model_without_a_product_number(tmp_path, f
     """An unreadable config or a stack header keeps the banner model, else the show tech one."""
     for running_config in ("", (_PN_DIR / "vsf_stack.txt").read_text(encoding="utf-8")):
         assert _facts_driver(tmp_path, facts_scenario, running_config).get_facts()["model"] == expected
+
+
+def test_get_facts_warning_names_the_host(tmp_path, monkeypatch, caplog):
+    """The once-per-host warning is keyed and worded by this device's hostname."""
+    import logging
+
+    from custom_napalm import _part_number
+
+    monkeypatch.setattr(_part_number, "_warned", set())
+    with caplog.at_level(logging.WARNING, logger="custom_napalm._part_number"):
+        _facts_driver(tmp_path, "normal", "").get_facts()
+    assert [r.getMessage().split(": ")[1] for r in caplog.records] == ["pc-sw1"]
+
+
+def test_get_facts_propagates_session_errors(tmp_path, monkeypatch):
+    """A session error reading the config fails get_facts, as from any getter."""
+    driver = _facts_driver(tmp_path, "normal", None)
+    real = driver.device.send_command
+
+    def send(command, **kwargs):
+        if command == "show running-config":
+            raise OSError("session closed")
+        return real(command, **kwargs)
+
+    monkeypatch.setattr(driver.device, "send_command", send)
+    with pytest.raises(OSError, match="session closed"):
+        driver.get_facts()

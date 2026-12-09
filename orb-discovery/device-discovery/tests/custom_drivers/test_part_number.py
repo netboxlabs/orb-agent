@@ -64,3 +64,18 @@ def test_other_errors_propagate():
 
     with pytest.raises(ConnectionError):
         model_from_part_number("drv", "sw1", "M", read)
+
+
+def test_a_suppressed_warning_is_given_on_the_next_run(caplog):
+    """Driver probes silence this logger; the warning a probe could not log is still given by the real run."""
+    logger = logging.getLogger("custom_napalm._part_number")
+    saved = logger.level
+    try:
+        logger.setLevel(logging.CRITICAL)
+        model_from_part_number("drv", "sw1", "M", _raises("denied"))
+        logger.setLevel(logging.NOTSET)
+        with caplog.at_level(logging.WARNING, logger="custom_napalm._part_number"):
+            model_from_part_number("drv", "sw1", "M", _raises("denied"))
+    finally:
+        logger.setLevel(saved)
+    assert [r.levelno for r in caplog.records] == [logging.WARNING]

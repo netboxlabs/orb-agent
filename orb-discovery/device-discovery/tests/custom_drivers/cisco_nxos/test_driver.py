@@ -202,3 +202,33 @@ def test_get_facts_propagates_nxapi_errors(monkeypatch):
     driver.device.show.side_effect = RuntimeError("NX-API down")
     with pytest.raises(RuntimeError, match="NX-API down"):
         driver.get_facts()
+
+
+def test_get_facts_propagates_an_nxapi_error_page(monkeypatch):
+    """NX-API decodes every HTTP body as JSON: an error page is a transport error, not an unreadable inventory."""
+    driver = _facts_driver(monkeypatch)
+    driver.device.show.side_effect = json.JSONDecodeError("Expecting value", "<html>502 Bad Gateway</html>", 0)
+    with pytest.raises(Exception) as excinfo:
+        driver.get_facts()
+    assert not isinstance(excinfo.value, ValueError)
+
+
+def test_get_facts_warning_names_the_host(monkeypatch, caplog):
+    """The once-per-host warning is keyed and worded by this device's hostname."""
+    import logging
+
+    driver = _facts_driver(monkeypatch, "not json")
+    with caplog.at_level(logging.WARNING, logger="custom_napalm._part_number"):
+        driver.get_facts()
+    assert [r.getMessage().split(": ")[1] for r in caplog.records] == ["test-host"]
+
+
+def test_flatten_table_reads_every_table_shape():
+    """A table as a mapping or a list of mappings, a row as a mapping or a list; anything else has no rows."""
+    from custom_napalm.nxos import _flatten_table
+
+    a, b, c = {"x": 1}, {"x": 2}, {"x": 3}
+    assert _flatten_table({"TABLE_t": {"ROW_t": [a, b]}}, "TABLE_t", "ROW_t") == [a, b]
+    assert _flatten_table({"TABLE_t": {"ROW_t": a}}, "TABLE_t", "ROW_t") == [a]
+    assert _flatten_table({"TABLE_t": [{"ROW_t": [a, b]}, {"ROW_t": c}]}, "TABLE_t", "ROW_t") == [a, b, c]
+    assert _flatten_table("not a table", "TABLE_t", "ROW_t") == []

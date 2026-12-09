@@ -180,3 +180,41 @@ def test_get_facts_keeps_the_description_when_the_inventory_is_unreadable(tmp_pa
     """Firmware that cannot answer show inventory keeps the model it reports today."""
     facts = _facts_driver(tmp_path, "% missing mandatory parameter\n").get_facts()
     assert facts["model"] == "24-Port 10/100 PoE Managed Switch"
+
+
+def test_get_facts_sends_the_pid_of_the_unit_show_system_describes(tmp_path):
+    """On a mixed stack the model is the PID of the unit whose description show system reports."""
+    inventory = (
+        'NAME: "1"   DESCR: "SG350X-48 48-Port Gigabit Stackable Managed Switch"\n'
+        "PID: SG350X-48-K9   VID: V02   SN: PSN00000051\n\n"
+        'NAME: "2"   DESCR: "24-Port 10/100 PoE Managed Switch"\n'
+        "PID: SF300-24P-K9   VID: V02   SN: PSN00000052\n"
+    )
+    assert _facts_driver(tmp_path, inventory).get_facts()["model"] == "SF300-24P-K9"
+
+
+def test_get_facts_warning_names_the_host(tmp_path, monkeypatch, caplog):
+    """The once-per-host warning is keyed and worded by this device's hostname."""
+    import logging
+
+    from custom_napalm import _part_number
+
+    monkeypatch.setattr(_part_number, "_warned", set())
+    with caplog.at_level(logging.WARNING, logger="custom_napalm._part_number"):
+        _facts_driver(tmp_path, "").get_facts()
+    assert [r.getMessage().split(": ")[1] for r in caplog.records] == ["sb-sw1"]
+
+
+def test_get_facts_propagates_session_errors(tmp_path, monkeypatch):
+    """A session error reading the inventory fails get_facts, as from any getter."""
+    driver = _facts_driver(tmp_path, "")
+    real = driver.device.send_command
+
+    def send(command, **kwargs):
+        if command == "show inventory":
+            raise OSError("session closed")
+        return real(command, **kwargs)
+
+    monkeypatch.setattr(driver.device, "send_command", send)
+    with pytest.raises(OSError, match="session closed"):
+        driver.get_facts()

@@ -381,7 +381,8 @@ def _chunked(seq: list, size: int):
 # Created on release #WB.16.10.0010", on every generation from H.10 to 16.x. A
 # stack's names none ("; hpStack_WC Configuration Editor").
 _CONFIG_EDITOR_RE = re.compile(r"^;\s*(\S+)\s+Configuration Editor;", re.M)
-_PRODUCT_NUMBER_RE = re.compile(r"J[A-Z]?\d{3,4}[A-Z]")
+# HPE product numbers: J9727A, JL322A, R0M67A.
+_PRODUCT_NUMBER_RE = re.compile(r"(?=[A-Z0-9]*\d)[A-Z][A-Z0-9]{4}[A-Z]")
 
 
 def _procurve_chassis_part_number(running_config: str) -> str | None:

@@ -6,7 +6,7 @@ import logging
 
 import pytest
 
-_LIBRARY_LOGGERS = ("napalm", "ncclient", "paramiko", "pyeapi")
+_LIBRARY_LOGGERS = ("napalm", "ncclient", "paramiko", "pyeapi", "custom_napalm._part_number")
 
 
 @pytest.fixture

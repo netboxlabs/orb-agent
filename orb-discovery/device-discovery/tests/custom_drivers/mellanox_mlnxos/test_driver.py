@@ -86,3 +86,30 @@ def test_get_facts_sends_the_chassis_part_number_as_the_model(tmp_path):
 def test_get_facts_keeps_the_reported_model_when_the_inventory_is_unreadable(tmp_path):
     """An unreadable inventory keeps the model show version reports."""
     assert _facts_driver(tmp_path, _sample("header_only")).get_facts()["model"] == "x86onie"
+
+
+def test_get_facts_warning_names_the_host(tmp_path, monkeypatch, caplog):
+    """The once-per-host warning is keyed and worded by this device's hostname."""
+    import logging
+
+    from custom_napalm import _part_number
+
+    monkeypatch.setattr(_part_number, "_warned", set())
+    with caplog.at_level(logging.WARNING, logger="custom_napalm._part_number"):
+        _facts_driver(tmp_path, "").get_facts()
+    assert [r.getMessage().split(": ")[1] for r in caplog.records] == ["onyx-sw1"]
+
+
+def test_get_facts_propagates_session_errors(tmp_path, monkeypatch):
+    """A session error reading the inventory fails get_facts, as from any getter."""
+    driver = _facts_driver(tmp_path, "")
+    real = driver.device.send_command
+
+    def send(command, **kwargs):
+        if command == "show inventory":
+            raise OSError("session closed")
+        return real(command, **kwargs)
+
+    monkeypatch.setattr(driver.device, "send_command", send)
+    with pytest.raises(OSError, match="session closed"):
+        driver.get_facts()

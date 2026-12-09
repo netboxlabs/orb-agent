@@ -562,7 +562,7 @@ NetBox Diode plugin 1.18.0 and later binds a part number to an existing device t
 - no device type of that manufacturer has the part number as its model, since a model match is tried first and wins;
 - exactly one device type of that manufacturer has that part number. With two or more, none is bound.
 
-These drivers send the model the device reports when the part number cannot be read: the account's role may not run the inventory command, the firmware does not support it, or its reply cannot be read. That is logged as a warning once per device. An inventory that lists no chassis part number sends the reported model too. To send another model for a device, pin it with `override_defaults.device.model` on a scope entry for that address (on a subnet or range entry the override applies to every address in it).
+These drivers send the model the device reports when the part number cannot be read: the firmware does not support the command, its reply cannot be read, or, over SSH, the account's role may not run it. That is logged as a warning once per device. An inventory that lists no chassis part number sends the reported model too. To send another model for a device, pin it with `override_defaults.device.model` on a scope entry for that address (on a subnet or range entry the override applies to every address in it).
 
 Upgrading from a release that sent the reported model:
 
