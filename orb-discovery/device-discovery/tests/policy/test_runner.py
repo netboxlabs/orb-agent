@@ -307,7 +307,6 @@ def test_run_device_with_discovered_driver(
         mock_driver_instance = MagicMock()
         mock_get_driver.return_value.return_value = mock_driver_instance
         mock_driver_instance.get_facts.return_value = {"hostname": "router1", "model": "SampleModel"}
-        mock_driver_instance.get_chassis_part_number.return_value = None
         mock_driver_instance.get_interfaces.return_value = {"eth0": "up"}
         mock_driver_instance.get_interfaces_ip.return_value = {"eth0": "192.168.1.1"}
 
@@ -499,10 +498,9 @@ def test_metrics_during_policy_lifecycle(
         patch("device_discovery.policy.runner.get_metric", side_effect=mock_get_metric),
         patch.object(policy_runner.scheduler, "start"),
         patch.object(policy_runner.scheduler, "add_job"),
-        patch("device_discovery.policy.runner.get_network_driver") as mock_get_driver,
+        patch("device_discovery.policy.runner.get_network_driver"),
         patch("device_discovery.client.Client.ingest"),
     ):
-        mock_get_driver.return_value.return_value.get_chassis_part_number.return_value = None
 
         # Test setup - should increment active_policies
         policy_runner.setup("test_policy", sample_config, sample_scopes, run_store)
@@ -752,7 +750,6 @@ def test_collect_device_data_returns_entity_count(policy_runner):
 
     fake_device = MagicMock()
     fake_device.get_facts.return_value = {"hostname": "router1"}
-    fake_device.get_chassis_part_number.return_value = None
     fake_device.get_interfaces.return_value = {}
     fake_device.get_interfaces_ip.return_value = {}
     fake_device.get_vlans.return_value = {}
@@ -1088,7 +1085,6 @@ def test_collect_device_data_includes_interfaces_vlans(
         mock_driver_instance = MagicMock()
         mock_get_driver.return_value.return_value = mock_driver_instance
         mock_driver_instance.get_facts.return_value = {"hostname": "router1", "model": "SampleModel"}
-        mock_driver_instance.get_chassis_part_number.return_value = None
         mock_driver_instance.get_interfaces.return_value = {}
         mock_driver_instance.get_interfaces_ip.return_value = {}
         mock_driver_instance.get_vlans.return_value = {"10": {"name": "DATA", "interfaces": []}}
@@ -1121,7 +1117,6 @@ def test_collect_device_data_handles_interfaces_vlans_failure(
         mock_driver_instance = MagicMock()
         mock_get_driver.return_value.return_value = mock_driver_instance
         mock_driver_instance.get_facts.return_value = {"hostname": "router1", "model": "SampleModel"}
-        mock_driver_instance.get_chassis_part_number.return_value = None
         mock_driver_instance.get_interfaces.return_value = {}
         mock_driver_instance.get_interfaces_ip.return_value = {}
         mock_driver_instance.get_vlans.return_value = {}
@@ -1180,7 +1175,6 @@ def test_collect_device_data_keeps_the_target_optional_args(policy_runner):
 
     fake_device = MagicMock()
     fake_device.get_facts.return_value = {"hostname": "router1"}
-    fake_device.get_chassis_part_number.return_value = None
     fake_device.get_interfaces.return_value = {}
     fake_device.get_interfaces_ip.return_value = {}
     fake_device.get_vlans.return_value = {}
@@ -1215,7 +1209,6 @@ def test_collect_device_data_closes_the_session_before_ingest(policy_runner):
 
     fake_device = MagicMock()
     fake_device.get_facts.return_value = {"hostname": "router1", "serial_number": "ABC123"}
-    fake_device.get_chassis_part_number.return_value = None
     fake_device.get_interfaces.return_value = {}
     fake_device.get_interfaces_ip.return_value = {}
     fake_device.get_vlans.return_value = {}
@@ -1235,73 +1228,6 @@ def test_collect_device_data_closes_the_session_before_ingest(policy_runner):
     assert events == ["open", "close", "ingest"]
 
 
-
-def _part_number_run(policy_runner, options, part_number="N9K-C93180YC-FX", events=None):
-    """Collect one device whose driver reads a chassis part number; return the call order and the ingest."""
-    scope = Napalm(driver="nxos_ssh", hostname="sw1", username="admin", password="password")
-    config = Config(defaults=Defaults(site="NY"), options=options)
-    events = [] if events is None else events
-
-    fake_device = MagicMock()
-
-    def facts():
-        events.append("facts")
-        return {"hostname": "sw1", "model": "Nexus9000 C93180YC-FX Chassis", "vendor": "Cisco"}
-
-    def read_part_number():
-        events.append("part_number")
-        if isinstance(part_number, Exception):
-            raise part_number
-        return part_number
-
-    def interfaces():
-        events.append("interfaces")
-        return {}
-
-    fake_device.get_facts.side_effect = facts
-    fake_device.get_chassis_part_number.side_effect = read_part_number
-    fake_device.get_interfaces.side_effect = interfaces
-    fake_device.get_interfaces_ip.return_value = {}
-    fake_device.get_vlans.return_value = {}
-    fake_device.close.side_effect = lambda: events.append("close")
-
-    with (
-        patch(
-            "device_discovery.policy.runner.get_network_driver",
-            return_value=MagicMock(return_value=fake_device),
-        ),
-        patch("device_discovery.policy.runner.Client") as mock_client_cls,
-    ):
-        mock_client_cls.return_value.ingest.side_effect = (
-            lambda metadata, data, **kwargs: events.append(("ingest", data["device"]["model"])) or 1
-        )
-        policy_runner._collect_device_data(scope, "sw1", config, "run-1")
-    return events
-
-
-@pytest.mark.parametrize("options", [None, Options()])
-def test_collect_device_data_sends_the_chassis_part_number(policy_runner, options):
-    """By default the part number is read right after the facts, on the open session, and is what gets ingested."""
-    events = _part_number_run(policy_runner, options)
-    assert events == ["facts", "part_number", "interfaces", "close", ("ingest", "N9K-C93180YC-FX")]
-
-
-def test_collect_device_data_reported_option_sends_the_reported_model(policy_runner):
-    """Opting out reads nothing and ingests the model the driver reports."""
-    events = _part_number_run(policy_runner, Options(device_model_source="reported"))
-    assert events == ["facts", "interfaces", "close", ("ingest", "Nexus9000 C93180YC-FX Chassis")]
-
-
-def test_collect_device_data_unreadable_part_number_ingests_nothing(policy_runner):
-    """An unreadable inventory fails the device before anything else is collected or ingested."""
-    from device_discovery.policy.runner import PartNumberUnreadableError
-
-    events = []
-    with pytest.raises(PartNumberUnreadableError):
-        _part_number_run(policy_runner, Options(), ValueError("show inventory returned no rows"), events)
-    assert events == ["facts", "part_number", "close"]
-
-
 def _run_with_facts(policy_runner, run_store, facts):
     """Run one target with a set driver whose device reports these facts; return the run and the ingest mock."""
     scope = Napalm(driver="ios", hostname="192.0.2.10", username="admin", password="invalid")
@@ -1311,7 +1237,6 @@ def _run_with_facts(policy_runner, run_store, facts):
 
     fake_device = MagicMock()
     fake_device.get_facts.return_value = facts
-    fake_device.get_chassis_part_number.return_value = None
     fake_device.get_interfaces.return_value = {}
     fake_device.get_interfaces_ip.return_value = {}
     fake_device.get_vlans.return_value = {}

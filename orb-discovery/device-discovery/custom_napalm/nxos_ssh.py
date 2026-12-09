@@ -39,6 +39,7 @@ from custom_napalm._modules import (
 from custom_napalm._modules import (
     to_payload as _modules_to_payload,
 )
+from custom_napalm._part_number import model_from_part_number
 from custom_napalm._vlan import SwitchportInfo, classify_switchport, parse_vlan_range_string
 
 logger = logging.getLogger(__name__)
@@ -571,8 +572,6 @@ def nxos_row_to_switchport_info(row: dict) -> SwitchportInfo:
 _preamble_warned: set[tuple[str, str]] = set()
 _PREAMBLE_SAMPLE_CHARS = 200
 
-# Hosts whose role may not run ``show inventory``: warned once, then logged at DEBUG.
-_inventory_refusal_warned: set[str] = set()
 # The CLI's answer to a command the account's role may not run, e.g. "% Permission denied for the role".
 _ROLE_DENIED_RE = re.compile(
     r"^[ \t]*(%.*\b(?:permission denied|not authori[sz]ed|authori[sz]ation failed).*)$", re.I | re.M
@@ -666,17 +665,29 @@ class NXOSSSHDriver(NapalmNXOSSSHDriver):
         """Return Module / ModuleBay inventory for Cisco Nexus via SSH CLI."""
         return _nxos_ssh_get_modules_impl(self)
 
-    def get_chassis_part_number(self) -> str | None:
+    def get_facts(self) -> dict:
+        """
+        Return NAPALM's facts with the chassis part number as the model.
+
+        ``show version`` reports a description (``Nexus9000 C93180YC-FX Chassis``)
+        that no catalog device type carries; the ``show inventory`` Chassis PID
+        (``N9K-C93180YC-FX``) is the part number catalog types carry. The reported
+        model is kept when the PID cannot be read.
+        """
+        facts = super().get_facts()
+        facts["model"] = model_from_part_number(
+            "nxos_ssh", self.hostname, facts.get("model") or "", self._read_chassis_part_number
+        )
+        return facts
+
+    def _read_chassis_part_number(self) -> str | None:
         """
         Return the PID of the ``show inventory`` Chassis row, e.g. ``N9K-C93180YC-FX``.
 
-        None when the inventory lists no chassis PID, or when the account's
-        role may not run the command (``% Permission denied for the role``,
-        possibly after a preamble line): that comes from the role, so it is
-        the same every run. Raises ValueError when the reply is empty, nothing
-        in it parses, or it is any other error, so the runner can tell an
-        unreadable inventory from a chassis without a PID. NAPALM's own
-        get_facts tolerates a denied inventory.
+        None when the inventory lists no chassis PID. Raises ValueError when
+        the account's role may not run the command (``% Permission denied for
+        the role``, possibly after a preamble line), when the reply is empty, or
+        when nothing in it parses. NAPALM's own get_facts tolerates all three.
         """
         output = self._send_command("show inventory") or ""
         rows = parse_output(platform="cisco_nxos", command="show inventory", data=output)
@@ -684,12 +695,5 @@ class NXOSSSHDriver(NapalmNXOSSSHDriver):
             return _nxos_ssh_chassis_pid(rows)
         denied = _ROLE_DENIED_RE.search(output)
         if denied:
-            level = logging.DEBUG if self.hostname in _inventory_refusal_warned else logging.WARNING
-            _inventory_refusal_warned.add(self.hostname)
-            logger.log(
-                level,
-                "%s: show inventory denied (%s); sending the reported model",
-                self.hostname, denied.group(1).strip()[:_PREAMBLE_SAMPLE_CHARS],
-            )
-            return None
+            raise ValueError(f"show inventory denied: {denied.group(1).strip()[:_PREAMBLE_SAMPLE_CHARS]}")
         raise ValueError("show inventory returned no rows")

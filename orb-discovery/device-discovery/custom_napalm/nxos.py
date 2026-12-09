@@ -30,6 +30,7 @@ from custom_napalm._modules import (
 from custom_napalm._modules import (
     to_payload as _modules_to_payload,
 )
+from custom_napalm._part_number import model_from_part_number
 from custom_napalm._vlan import SwitchportInfo, classify_switchport, parse_vlan_range_string
 
 logger = logging.getLogger(__name__)
@@ -630,14 +631,28 @@ class NXOSDriver(NapalmNXOSDriver):
         """
         return _nxos_get_modules_impl(self)
 
-    def get_chassis_part_number(self) -> str | None:
+    def get_facts(self) -> dict:
+        """
+        Return NAPALM's facts with the chassis part number as the model.
+
+        ``show version`` reports a description (``Nexus9000 C93180YC-FX Chassis``)
+        that no catalog device type carries; the ``show inventory`` Chassis PID
+        (``N9K-C93180YC-FX``) is the part number catalog types carry. The reported
+        model is kept when the PID cannot be read.
+        """
+        facts = super().get_facts()
+        facts["model"] = model_from_part_number(
+            "nxos", self.hostname, facts.get("model") or "", self._read_chassis_part_number
+        )
+        return facts
+
+    def _read_chassis_part_number(self) -> str | None:
         """
         Return the PID of the ``show inventory`` Chassis row, e.g. ``N9K-C93180YC-FX``.
 
         None when the inventory lists no chassis PID. Raises ValueError when
-        the reply has no rows, so the runner can tell an unreadable inventory
-        from a chassis without a PID. NX-API errors propagate, as they do from
-        NAPALM's get_facts, which reads the same inventory.
+        the reply has no rows or is not JSON. NX-API errors propagate, as they
+        do from NAPALM's get_facts, which reads the same inventory first.
         """
         payload = self.device.show("show inventory", raw_text=False)
         if isinstance(payload, str):

@@ -828,59 +828,6 @@ class Options(WarnUnknownKeys):
             return text
         logger.warning("Unrecognized device_name_source %r — using 'hostname'.", v)
         return "hostname"
-
-    device_model_source: Literal["part_number", "reported"] = Field(
-        default="part_number",
-        description=(
-            "Value sent as the device type model. 'part_number' (default) "
-            "sends the chassis part number the driver reads from the "
-            "device inventory, where the driver supports it, so Diode can "
-            "bind the device to a NetBox device type whose part number is "
-            "that value. Drivers that read no part number send the model "
-            "they report. When the inventory cannot be read, that device's "
-            "discovery fails rather than sending a different model. A "
-            "defaults.device.model (or a target's override) still wins, and "
-            "the inventory is then not read. "
-            "'reported' always sends the model the driver reports. An empty "
-            "value is the default; any other unrecognized value logs a "
-            "warning and resolves to 'reported'."
-        ),
-    )
-
-    @field_validator("device_model_source", mode="before")
-    @classmethod
-    def _normalize_device_model_source(cls, v: object) -> str:
-        """
-        Normalize the source string the way _normalize_device_name_source does.
-
-        An empty value (null or blank, as an unset template variable gives)
-        is the default. Any other value that names no source most likely
-        meant to opt out, since the default needs no key: it resolves to
-        'reported', which sends the same model as before the option existed.
-        A sequence or mapping is rejected.
-        """
-        if v is None:
-            return "part_number"
-        if isinstance(v, bool):
-            logger.warning(
-                "device_model_source was read as a boolean — YAML treats a "
-                "bare on/off/yes/no that way. It names no source, so "
-                "'reported' is used; quote 'part_number' or 'reported'."
-            )
-            return "reported"
-        if isinstance(v, (list, tuple, set, dict)):
-            raise ValueError(
-                f"device_model_source must be 'part_number' or 'reported', "
-                f"got {type(v).__name__}"
-            )
-        text = v.decode() if isinstance(v, bytes) else str(v)
-        text = text.strip().lower()
-        if not text:
-            return "part_number"
-        if text in ("part_number", "reported"):
-            return text
-        logger.warning("Unrecognized device_model_source %r — using 'reported'.", v)
-        return "reported"
     emit_host_prefixes: bool = Field(
         default=False,
         description=(

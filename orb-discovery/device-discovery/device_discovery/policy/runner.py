@@ -75,11 +75,6 @@ from device_discovery.policy.run import RunStatus, RunStore
 configure_default_logging()
 logger = logging.getLogger(__name__)
 
-
-class PartNumberUnreadableError(Exception):
-    """The driver could not read the chassis part number sent as the device type model."""
-
-
 # Per-target failures that are routine in a discovery sweep rather than bugs:
 # a host that is alive on the scanned port but is not a manageable device.
 # These log as ONE WARNING with no traceback; everything else keeps ERROR plus
@@ -123,7 +118,6 @@ _EXPECTED_TARGET_FAILURES = (
     NetconfTransportError,
     NetconfSessionError,
     DriverMismatchError,
-    PartNumberUnreadableError,
 )
 
 
@@ -427,11 +421,9 @@ class PolicyRunner:
                     },
                 )
 
-            facts = self._checked_facts(device, scope, config)
-            self._apply_chassis_part_number(config, device, facts, sanitized_hostname)
             data = {
                 "driver": scope.driver,
-                "device": facts,
+                "device": self._checked_facts(device, scope, config),
                 "interface": device.get_interfaces(),
                 "interface_ip": device.get_interfaces_ip(),
                 "defaults": config.defaults,
@@ -509,62 +501,6 @@ class PolicyRunner:
                 scope.driver = None
             raise error
         return facts
-
-    def _apply_chassis_part_number(
-        self,
-        config: Config,
-        device,
-        facts: dict,
-        sanitized_hostname: str,
-    ) -> None:
-        """
-        Send the driver's chassis part number as the device type model, unless the policy opts out.
-
-        Skipped when the policy opts out, when defaults.device.model pins the
-        model (it wins in translation anyway), and for drivers without
-        get_chassis_part_number(). A driver answering None (no chassis part
-        number in an inventory it read) keeps the reported model. A ValueError
-        (an inventory it could not read) fails the device: falling back would
-        send the reported model on that run only, moving the device to another
-        device type and back. Any other error propagates unchanged, so
-        transport failures and driver bugs are reported as they are anywhere
-        else in the collection.
-        """
-        options = config.options
-        if options is not None and options.device_model_source != "part_number":
-            return
-        pinned = config.defaults.device.model if config.defaults and config.defaults.device else None
-        if pinned:
-            return
-        get_chassis_part_number = getattr(device, "get_chassis_part_number", None)
-        if not callable(get_chassis_part_number):
-            return
-        hint = (
-            "To discover it anyway, pin its model with override_defaults.device.model "
-            "on a scope entry of its own for this address, or set "
-            "options.device_model_source: reported for the whole policy "
-            "(its other devices then send their reported model too)."
-        )
-        try:
-            part_number = get_chassis_part_number()
-        except ValueError as e:
-            raise PartNumberUnreadableError(
-                f"chassis part number unreadable: {flatten_message(e)}. {hint}"
-            ) from e
-        if part_number is None:
-            return
-        if not isinstance(part_number, str):
-            raise PartNumberUnreadableError(
-                f"chassis part number unreadable: the driver returned "
-                f"{type(part_number).__name__}, not a string. {hint}"
-            )
-        part_number = part_number.strip()
-        if part_number:
-            logger.debug(
-                f"Policy {self.name}, Hostname {sanitized_hostname}: "
-                f"sending chassis part number {part_number!r} as the device type model"
-            )
-            facts["model"] = part_number
 
     def _collect_interfaces_vlan_id(
         self,
