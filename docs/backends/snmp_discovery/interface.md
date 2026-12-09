@@ -1,6 +1,6 @@
 # SNMP Discovery - Interface Type Matching
 
-The SNMP discovery backend uses an intelligent **six-tier priority system** to automatically determine interface types. This system provides zero-configuration support for common network equipment while allowing fine-grained customization through user-defined patterns.
+The SNMP discovery backend uses a **tiered priority system** to automatically determine interface types. This system provides zero-configuration support for common network equipment while allowing fine-grained customization through user-defined patterns.
 
 ## Deferred Type Resolution
 
@@ -50,25 +50,28 @@ Interface types are determined using the following priority order (first match w
 
 ### 1. User-Defined Patterns (Highest Priority for Non-Subinterfaces)
 - Patterns configured in `defaults.interface_patterns` are checked first
-- If ANY user pattern matches, the most specific (longest) user match is used
-- User patterns ALWAYS take priority over all other methods
+- If any user pattern matches, the most specific (longest) user match is used
+- A user pattern that matches takes priority over every tier below
+- A user pattern that does not match changes nothing: the interface is typed
+  exactly as it would be with no user patterns
 
-### 2. SNMP ifType Mapping
-- If no user pattern matches, the SNMP `ifType` value is mapped to NetBox interface types
-- Standard IANA interface types are automatically converted (e.g., `ethernetCsmacd(6)` → `1000base-t`)
-- See [SNMP ifType Mappings](#snmp-iftype-mappings) below for full mapping table
+### 2. Speed, LAG Names and SNMP ifType
+- An interface with an Ethernet `ifType` and a usable speed (above 10 Mbps) is
+  typed from the [speed table](#speed-based-detection). When its name states a
+  rate, the speed is first raised to that rate, so a `GigabitEthernet` port
+  linked at 100 Mbps is still `1000base-t`; see
+  [The speed a name states](#the-speed-a-name-states)
+- An interface reported as `propVirtual` (`ifType` 53) under a built-in LAG
+  name (`Port-channel1`, `Po1`, `ae0`, `Bundle-Ether1`) is typed `lag`
+- Otherwise the `ifType` is mapped as in [SNMP ifType Mappings](#snmp-iftype-mappings)
 
 ### 3. Built-In Patterns
-- If SNMP ifType is unknown or generic, built-in vendor patterns are checked
-- Provides zero-configuration support for common network equipment (Cisco, Juniper, Arista, Nokia, etc.)
-- Most specific (longest) built-in match is used
+- An interface the tiers above leave untyped, such as an Ethernet port with no
+  usable speed or an `ifType` with no mapping, is matched against the
+  [built-in patterns](#built-in-patterns)
+- The most specific (longest) built-in match is used
 
-### 4. Speed-Based Detection
-- If no patterns match and SNMP ifType is unknown, interface speed (from SNMP `ifSpeed` or `ifHighSpeed`) is used
-- Only applies when speed data is present and greater than 0
-- Maps speeds from 100 Mbps to 800G to appropriate interface types
-
-### 5. Default Fallback (Lowest Priority)
+### 4. Default Fallback (Lowest Priority)
 - If nothing else matches, uses `defaults.interface.if_type`
 - Defaults to `other` if not specified
 
@@ -332,20 +335,23 @@ defaults:
 - Patterns are **case-sensitive** regular expressions
 - Within user patterns, the **most specific match wins** (longest match)
 - If multiple patterns have equal length matches, the **first pattern wins**
-- User patterns **always override SNMP ifType, built-in patterns, and speed detection**
+- A user pattern that matches **overrides the SNMP ifType, the speed and the built-in patterns**; only [subinterface detection](#0-subinterface-detection-highest-priority---structural) comes first
+- A user pattern that does not match an interface has no effect on it
+- User patterns state no rate: an interface a user pattern types gets the pattern's type whatever its speed
 
 ### Example
 
 ```yaml
 interface_patterns:
-  - match: "^Gi.*"              # Matches "Gi" prefix (2 chars)
+  - match: "^Gi.*"
     type: "10gbase-x-sfpp"
-  # SNMP ifType would normally map to "1000base-t"
-  # Built-in pattern: "^(GigabitEthernet|Gi)\S+" would match 16 chars
 
-# Result for "GigabitEthernet0/0" with ifType=6 (ethernetCsmacd):
-# Uses user pattern "10gbase-x-sfpp"
-# User pattern wins over SNMP ifType and built-in patterns
+# "GigabitEthernet0/0", ifType 6 (ethernetCsmacd), 1000 Mbps:
+#   the user pattern matches, so it is 10gbase-x-sfpp; its speed and the
+#   built-in patterns are not read.
+# "TenGigabitEthernet0/1", ifType 6, 1000 Mbps:
+#   the user pattern does not match, so it is typed as with no user patterns:
+#   10gbase-t, from the 10 Gbps its name states.
 ```
 
 ## Interface Exclusion Patterns
@@ -394,86 +400,105 @@ Invalid regex patterns are logged as warnings and skipped. Valid patterns in the
 
 ## SNMP ifType Mappings
 
-Standard IANA interface types from SNMP `ifType` (`.1.3.6.1.2.1.2.2.1.3`) are automatically mapped:
+Standard IANA interface types from SNMP `ifType` (`.1.3.6.1.2.1.2.2.1.3`) are automatically mapped. The most common:
 
 | SNMP ifType | Value | NetBox Type | Description |
 |-------------|-------|-------------|-------------|
-| `ethernetCsmacd` | 6 | `1000base-t` | Standard Ethernet |
-| `iso88023Csmacd` | 7 | `1000base-t` | ISO 802.3 CSMA/CD |
-| `gigabitEthernet` | 117 | `1000base-t` | Gigabit Ethernet |
-| `fastEther` | 62 | `100base-tx` | Fast Ethernet |
-| `fastEtherFX` | 69 | `100base-fx` | Fast Ethernet Fiber |
+| Ethernet: `ethernetCsmacd`, `iso88023Csmacd`, `starLan`, `ethernet3Mbit`, `ieee80212`, `fastEther`, `fastEtherFX`, `gigabitEthernet`, `aviciOpticalEther` | 6, 7, 11, 26, 55, 62, 69, 117, 233 | by speed | See [Speed-Based Detection](#speed-based-detection) |
 | `ieee8023adLag` | 161 | `lag` | Link Aggregation |
 | `l2vlan` | 135 | `virtual` | VLAN Interface |
 | `l3ipvlan` | 136 | `virtual` | IP VLAN Interface |
 | `tunnel` | 131 | `virtual` | Tunnel Interface |
 | `softwareLoopback` | 24 | `virtual` | Loopback Interface |
-| `propVirtual` | 53 | `virtual` | Proprietary Virtual |
-| `other` | 1 | `other` | Other/Unknown |
+| `propVirtual` | 53 | `virtual`, or `lag` under a LAG name | Proprietary Virtual. Some platforms report a Port-channel this way; a built-in LAG name (`Port-channel`, `port-channel`, `Po`, `ae`, `Bundle-Ether`) makes it `lag` |
 
-**Note:** If SNMP returns an unknown ifType value (e.g., vendor-specific types), the system falls back to built-in pattern matching, then speed-based detection.
+**Note:** An `ifType` with no mapping, such as `other` (1) or a vendor-specific value, goes on to the built-in patterns, then the default type. Speed is read only for Ethernet `ifType`s.
 
 ## Built-In Patterns
 
-When no user patterns match and SNMP ifType is unknown, the system automatically applies built-in patterns for common network equipment:
+The built-in patterns type an interface that no user pattern matches and that the speed and the `ifType` leave untyped, such as a port that is down and reports no speed. A pattern that states a rate also sets the [minimum rate](#the-speed-a-name-states) of a port with a usable speed. The Cisco-style names that state a rate must be followed by a digit, optionally after one space (`Gi1/0/1`, `GigabitEthernet 0/9`), so words that only start with the same letters, like `Team_1G`, are not read as ports. The other names, Juniper's included, need a digit right after them (`Port-channel1`, not `Port-channel 1`; `xe-0/0/1`), except `lo`, `irb` and `vlan.N`.
 
-### Cisco IOS/IOS-XE
-- `HundredGig*`, `Hu*` → `100gbase-x-qsfp28`
-- `FortyGig*`, `Fo*` → `40gbase-x-qsfpp`
-- `TenGig*`, `Te*` → `10gbase-x-sfpp`
-- `GigabitEthernet*`, `Gi*` → `1000base-t`
-- `FastEthernet*`, `Fa*` → `100base-tx`
-- `Port-channel*` → `lag`
-
-### Juniper
-- `ge-*` → `1000base-t` (Gigabit Ethernet)
-- `xe-*` → `10gbase-x-sfpp` (10 Gigabit Ethernet)
-- `et-*` → `40gbase-x-qsfpp` (40 Gigabit Ethernet)
-- `ae*` → `lag` (Link Aggregation)
-- `lo*` → `virtual` (Loopback)
-- `fxp*` → `1000base-t` (Management)
-
-### Nokia SR OS
-- `ethernet-*` → `1000base-t`
-
-### Arista
-- `Ethernet*` → `1000base-t`
-
-### Virtual/Logical Interfaces
-- `Loopback*`, `Lo*` → `virtual`
-- `Vlan*`, `vlan*` → `virtual`
-- `Tunnel*`, `Tu*` → `virtual`
-
-### Management Interfaces
-- `Management*`, `Mg*`, `mgmt*` → `1000base-t`
-
-### Linux Interfaces
-- `eth*`, `ens*`, `enp*`, `swp*` → `1000base-t`
-
-### LAG Interfaces
-- `Port-channel*` → `lag` (Cisco)
-- `Bundle-Ether*` → `lag` (Cisco IOS-XR)
+| Names | Type | Rate the name states |
+|-------|------|----------------------|
+| `HundredGigE`, `HundredGigabitEthernet`, `Hu` | `100gbase-x-qsfp28` | 100 Gbps |
+| `FourHundredGigE`, `FourHundredGigabitEthernet`, `Fou` | `400gbase-x-qsfpdd` | 400 Gbps |
+| `TwoHundredGigE`, `TwoHundredGigabitEthernet`, `TwoH` | `200gbase-x-qsfp56` | 200 Gbps |
+| `FiftyGigE`, `FiftyGigabitEthernet`, `Fif` | `50gbase-x-sfp56` | 50 Gbps |
+| `FortyGigE`, `FortyGigabitEthernet`, `Fo` | `40gbase-x-qsfpp` | 40 Gbps |
+| `TwentyFiveGigE`, `TwentyFiveGigabitEthernet`, `Twenty-FiveGigE`, `Twenty-FiveGigabitEthernet`, `Twe` | `25gbase-x-sfp28` | 25 Gbps |
+| `TenGig`, `TenGigE`, `TenGigabitEthernet`, `TenGi`, `Ten-GigabitEthernet`, `Te` | `10gbase-x-sfpp` | 10 Gbps |
+| `FiveGigE`, `FiveGigabitEthernet`, `Fi` | `5gbase-t` | 5 Gbps |
+| `TwoGigE`, `TwoGigabitEthernet`, `Tw` | `2.5gbase-t` | 2.5 Gbps |
+| `GigabitEthernet`, `Gi` | `1000base-t` | 1 Gbps |
+| `FastEthernet`, `Fa` | `100base-tx` | 100 Mbps |
+| Juniper `xe-0/0/0` | `10gbase-x-sfpp` | 10 Gbps |
+| Juniper `ge-0/0/0` | `1000base-t` | 1 Gbps |
+| Juniper `et-0/0/0` | `40gbase-x-qsfpp` | none (40G or 100G) |
+| Nokia SR OS `ethernet-1/1` | `1000base-t` | none |
+| `Management`, `mgmt`; Juniper `fxp`, `em` | `1000base-t` | none |
+| Cumulus `swp` | `1000base-t` | none |
+| Linux `eth`, `ens`, `enp` | `1000base-t` | none |
+| `Port-channel`, `port-channel`, `Po`; Juniper `ae`; IOS-XR `Bundle-Ether` | `lag` | none |
+| `Loopback`, `lo`, `lo0` | `virtual` | none |
+| `Vlan`; Juniper `vlan.N`, `irb` | `virtual` | none |
+| `Tunnel` | `virtual` | none |
 
 ## Speed-Based Detection
 
-When SNMP ifType is unknown and no patterns match, the system uses interface speed from SNMP `ifHighSpeed` (`.1.3.6.1.2.1.31.1.1.1.15`) or `ifSpeed` (`.1.3.6.1.2.1.2.2.1.5`) to determine the type:
+An interface with an Ethernet `ifType` (see [SNMP ifType Mappings](#snmp-iftype-mappings)) is typed by its speed, from `ifHighSpeed` (`.1.3.6.1.2.1.31.1.1.1.15`) or `ifSpeed` (`.1.3.6.1.2.1.2.2.1.5`), unless a user pattern matches it:
 
 | Speed (Mbps) | Interface Type |
 |--------------|----------------|
+| ≤ 10 | not usable: the built-in patterns, then the default type, decide |
 | ≤ 100 | `100base-tx` |
 | ≤ 1000 | `1000base-t` |
 | ≤ 2500 | `2.5gbase-t` |
 | ≤ 5000 | `5gbase-t` |
-| ≤ 10000 | `10gbase-x-sfpp` |
+| ≤ 10000 | `10gbase-t` |
 | ≤ 25000 | `25gbase-x-sfp28` |
 | ≤ 40000 | `40gbase-x-qsfpp` |
 | ≤ 50000 | `50gbase-x-sfp56` |
 | ≤ 100000 | `100gbase-x-qsfp28` |
 | ≤ 200000 | `200gbase-x-qsfp56` |
-| ≤ 400000 | `400gbase-x-qsfp112` |
-| > 400000 | `800gbase-x-qsfp-dd` |
+| ≤ 400000 | `400gbase-x-qsfpdd` |
+| ≤ 800000 | `800gbase-x-qsfpdd` |
+| > 800000 | not usable |
 
-**Note:** Speed-based detection is only used when SNMP ifType is unknown AND no patterns match.
+A speed of 0, or no speed at all, is not usable either. The interface's `speed` field is always the speed the device reported; only the type is chosen from the rate.
+
+### The speed a name states
+
+When a built-in pattern matches the name and states a rate (the last column of [Built-In Patterns](#built-in-patterns)), a usable speed below that rate is raised to it before the table is read, unless the name states 40G to 400G and the speed is one a [breakout lane](#breakout-lanes) runs at. A higher reported speed is kept.
+
+| Name | Reported speed | Type |
+|------|----------------|------|
+| `GigabitEthernet1/0/18` | 100 Mbps | `1000base-t` |
+| `TenGigabitEthernet1/49`, with a 1G optic | 1 Gbps | `10gbase-t` |
+| `Te1/1` | 25 Gbps | `25gbase-x-sfp28` |
+| `HundredGigE1/0/1` | 40 Gbps | `100gbase-x-qsfp28` |
+| `eth0` (states no rate) | 100 Mbps | `100base-tx` |
+| `TenGigabitEthernet1/0/3`, down | 0 | `10gbase-x-sfpp` (no usable speed: built-in pattern) |
+
+The last row is the built-in pattern's type, not the speed table's: a 10 Gbps port named `TenGigabitEthernet` is `10gbase-x-sfpp` while it reports no usable speed and `10gbase-t` once it does. The pattern below keeps such a port one type.
+
+The type still comes from the speed table, so a 10 Gbps port is `10gbase-t` whether it is copper or an SFP+ cage: IF-MIB does not say which. To type such ports as SFP+, add a user pattern:
+
+```yaml
+defaults:
+  interface_patterns:
+    - match: '^(TenGig(E|abitEthernet)?|TenGi|Ten-GigabitEthernet|Te)\s?\d'
+      type: 10gbase-x-sfpp
+    - match: '^xe-\d'   # Junos
+      type: 10gbase-x-sfpp
+```
+
+A user pattern applies to every interface it matches, at any speed. On a device that mixes copper and SFP+ ports, narrow it, for example to one module: `^TenGigabitEthernet1/1/`.
+
+### Breakout lanes
+
+A 40G, 100G, 200G or 400G port can be split into lanes (a 100G port run as four 25G lanes) that keep the port's name, such as `HundredGigE2/6/0/9/3` or `HundredGigE1/0/1:1`, and the port itself may be missing from the walk. So for a name that states one of these rates, a reported speed of 1, 10, 25, 50, 100 or 200 Gbps below that rate sets no minimum: the interface is typed by its reported speed. Other speeds are raised as usual: `HundredGigE1/0/1` at 40 Gbps is `100gbase-x-qsfp28`.
+
+A whole port at such a speed, such as a 400G port holding a 100G optic, is typed by its speed too.
 
 ## Complete Matching Flow Example
 
@@ -482,22 +507,26 @@ defaults:
   interface:
     if_type: other
   interface_patterns:
-    - match: "^Gi.*"
-      type: "10gbase-x-sfpp"  # User override for Gigabit interfaces
+    - match: "^Te1/1/"
+      type: "10gbase-x-sfpp"  # User override for the SFP+ module in slot 1
 ```
 
 ### Interface Matching Results
 
-| Interface Name | SNMP ifType | User Match? | SNMP Mapping | Built-in Match? | Speed | Final Type | Reason |
-|----------------|-------------|-------------|--------------|-----------------|-------|------------|--------|
-| `GigabitEthernet0/0.100` | 6 | - | - | - | 1000 | `virtual` | Tier 0: Subinterface |
-| `eth0.50` | 6 | - | - | - | 1000 | `virtual` | Tier 0: Subinterface |
-| `ge-0/0/0:0` | 6 | - | - | - | 10000 | `virtual` | Tier 0: Subinterface |
-| `GigabitEthernet0/0` | 6 | `^Gi.*` ✓ | - | - | 1000 | `10gbase-x-sfpp` | Tier 1: User pattern |
-| `TenGigabitEthernet1/0/1` | 6 | ✗ | `1000base-t` | - | 10000 | `1000base-t` | Tier 2: SNMP ifType |
-| `Port-channel1` | 161 | ✗ | `lag` | - | 10000 | `lag` | Tier 2: SNMP ifType |
-| `CustomInt0` | 999 | ✗ | unknown | ✗ | 25000 | `25gbase-x-sfp28` | Tier 4: Speed |
-| `UnknownInt0` | 1 | ✗ | `other` | ✗ | 0 | `other` | Tier 2: SNMP ifType |
+| Interface Name | SNMP ifType | Speed (Mbps) | Final Type | Reason |
+|----------------|-------------|--------------|------------|--------|
+| `GigabitEthernet0/0.100` | 6 | 1000 | `virtual` | Tier 0: subinterface |
+| `ge-0/0/0:0` | 53 | - | `virtual` | Tier 0: colon child with a logical `ifType` |
+| `Te1/1/1` | 6 | 1000 | `10gbase-x-sfpp` | Tier 1: user pattern |
+| `TenGigabitEthernet1/0/1` | 6 | 10000 | `10gbase-t` | Tier 2: speed |
+| `TenGigabitEthernet1/0/2` | 6 | 1000 | `10gbase-t` | Tier 2: speed, raised to the 10 Gbps the name states |
+| `GigabitEthernet1/0/18` | 6 | 100 | `1000base-t` | Tier 2: speed, raised to the 1 Gbps the name states |
+| `HundredGigE2/6/0/9/3` | 6 | 25000 | `25gbase-x-sfp28` | Tier 2: speed; a 100G name at a lane's speed gets no minimum |
+| `eth0` | 6 | 100 | `100base-tx` | Tier 2: speed; the name states no rate |
+| `Port-channel1` | 161 | - | `lag` | Tier 2: SNMP ifType |
+| `Port-channel2` | 53 | - | `lag` | Tier 2: LAG name on `propVirtual` |
+| `TenGigabitEthernet1/0/3` | 6 | 0 | `10gbase-x-sfpp` | Tier 3: built-in pattern (no usable speed) |
+| `CustomInt0` | 999 | 25000 | `other` | Tier 4: default (speed is read only for Ethernet `ifType`s) |
 
 ## Zero-Configuration Support
 
@@ -513,17 +542,13 @@ defaults:
 ### Automatic Results
 
 **Standard SNMP ifTypes (Most Common):**
-- Any interface with `ifType=6` (ethernetCsmacd) → `1000base-t`
+- Any Ethernet interface (`ifType=6` and the other Ethernet types) → by its speed, at least at the rate its name states, unless a 40G to 400G name runs at a [breakout lane](#breakout-lanes)'s speed
 - Any interface with `ifType=161` (ieee8023adLag) → `lag`
+- An interface with `ifType=53` (propVirtual) under a built-in LAG name, such as `Port-channel1` → `lag`
 - Any interface with `ifType=24` (softwareLoopback) → `virtual`
 - Any interface with `ifType=135` (l2vlan) → `virtual`
 
-**Vendor-Specific via Built-in Patterns:**
+**Vendor-Specific via Built-in Patterns** (when the port reports no usable speed):
 - Cisco `GigabitEthernet0/0` → `1000base-t`
 - Juniper `ge-0/0/0` → `1000base-t`
-- Arista `Ethernet1` → `1000base-t`
-- Cisco `Port-channel1` → `lag`
-
-**Speed-Based Fallback:**
-- Generic interfaces with unknown ifType but speed data → Speed-based detection
-- Unknown interfaces without speed → `other` (defaults.interface.if_type)
+- Cisco `Port-channel1` → `lag`, when neither its speed nor its `ifType` types it

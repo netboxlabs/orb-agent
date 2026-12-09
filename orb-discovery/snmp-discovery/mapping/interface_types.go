@@ -220,9 +220,10 @@ func isEthernetInterfaceType(ifType string) bool {
 		ifType == "233" // aviciOpticalEther
 }
 
-func getEthernetInterfaceType(speed *int64) string {
-	speedMbps := *speed / 1000
-
+// ethernetTypeForMbps returns the NetBox type for an Ethernet port running at
+// speedMbps, or "" when the rate says nothing (10 Mbps or less, or above the
+// fastest type).
+func ethernetTypeForMbps(speedMbps int64) string {
 	// 10 Mbps Ethernet
 	if speedMbps <= 10 {
 		return ""
@@ -247,9 +248,10 @@ func getEthernetInterfaceType(speed *int64) string {
 	if speedMbps <= 10000 {
 		return "10gbase-t"
 	}
-	// 25 Gbps Ethernet
+	// 25 Gbps Ethernet: switch and router ports at this rate are SFP28
+	// cages; 25GBASE-T is next to unknown on them.
 	if speedMbps <= 25000 {
-		return "25gbase-t"
+		return "25gbase-x-sfp28"
 	}
 	// 40 Gbps Ethernet
 	if speedMbps <= 40000 {
@@ -278,16 +280,21 @@ func getEthernetInterfaceType(speed *int64) string {
 	return ""
 }
 
-// ResolveInterfaceType determines interface type using 6-tier priority system:
-// 0. Subinterface detection (highest priority - structural)
-// 1. User-defined patterns
-// 2. SNMP ifType mapping
+// ResolveInterfaceType determines interface type, first match wins:
+// 0. Subinterface detection (structural)
+// 1. User-defined patterns (only the user's own)
+// 2. Ethernet speed, then a LAG name on ifType 53 (propVirtual), then the
+// SNMP ifType mapping
 // 3. Built-in patterns
-// 4. Speed-based detection (for Ethernet)
-// 5. Default fallback
+// 4. Default fallback
 //
 // ifName is the interface's IF-MIB ifName, which can dispute a dot in an
 // interfaceName taken from ifDescr. Empty when the walk carries none.
+//
+// An Ethernet port is typed at least at the rate its name states when a
+// built-in pattern knows that rate: a GigabitEthernet port that negotiated
+// 100 Mbps is still a 1000BASE-T port. For a 40G to 400G name, a speed a
+// breakout lane runs at sets no minimum; see laneSpeed.
 func ResolveInterfaceType(
 	interfaceName string,
 	ifName string,
@@ -324,20 +331,34 @@ func ResolveInterfaceType(
 		}
 	}
 
-	// Tier 1: User-defined patterns (highest priority for non-subinterfaces)
+	// Tier 1: User-defined patterns (highest priority for non-subinterfaces).
+	// Only the user's own: a built-in pattern matched here would come before
+	// speed for every name the user's patterns leave alone.
 	if patternMatcher != nil && userPatternCount > 0 {
-		if matchedType := patternMatcher.MatchInterfaceType(interfaceName, userPatternCount); matchedType != "" {
+		if matchedType := patternMatcher.findBestMatch(interfaceName, patternMatcher.userPatterns(userPatternCount)); matchedType != "" {
 			return matchedType
 		}
 	}
 
-	// Tier 2: SNMP ifType mapping (protocol-specific intelligence)
-	if isEthernetInterfaceType(ifType) {
-		if speed != nil && *speed > 0 {
-			if eType := getEthernetInterfaceType(speed); eType != "" {
-				return eType
+	// Tier 2: Ethernet speed, raised to the rate the name states. A speed of
+	// 10 Mbps or less says nothing about the port, so the name decides at
+	// Tier 3.
+	if isEthernetInterfaceType(ifType) && speed != nil && *speed > 0 {
+		speedMbps := *speed / 1000
+		if speedMbps > 10 && patternMatcher != nil {
+			if _, rate := patternMatcher.matchBuiltin(interfaceName, userPatternCount); rate > speedMbps && !laneSpeed(rate, speedMbps) {
+				speedMbps = rate
 			}
 		}
+		if eType := ethernetTypeForMbps(speedMbps); eType != "" {
+			return eType
+		}
+	}
+	// Some platforms report an aggregate as propVirtual rather than
+	// ieee8023adLag; a LAG name says which it is.
+	if ifType == ifTypePropVirtual && patternMatcher != nil &&
+		patternMatcher.findBestMatch(interfaceName, patternMatcher.builtinPatterns(userPatternCount)) == netboxLagType {
+		return netboxLagType
 	}
 	if netboxType, found := InterfaceTypeMap[ifType]; found {
 		return netboxType
@@ -345,23 +366,34 @@ func ResolveInterfaceType(
 
 	// Tier 3: Built-in patterns (vendor defaults)
 	if patternMatcher != nil {
-		// Match only built-in patterns by passing empty string to check all patterns after user patterns
-		allPatterns := patternMatcher.compiledPatterns
-		if len(allPatterns) > userPatternCount {
-			builtinPatterns := allPatterns[userPatternCount:]
-			if matchedType := patternMatcher.findBestMatch(interfaceName, builtinPatterns); matchedType != "" {
-				return matchedType
-			}
+		if matchedType := patternMatcher.findBestMatch(interfaceName, patternMatcher.builtinPatterns(userPatternCount)); matchedType != "" {
+			return matchedType
 		}
 	}
 
-	// Tier 4: Speed-based detection (already checked in Tier 2 for Ethernet)
-
-	// Tier 5: Default fallback
+	// Tier 4: Default fallback
 	if defaultInterfaceType != "" {
 		return defaultInterfaceType
 	}
 	return "other"
+}
+
+// laneSpeed reports whether a port whose name states rateMbps and that runs
+// at speedMbps may be a lane of a port split into several. A 40G, 100G, 200G
+// or 400G port can be split into lanes that keep its name and run at 1, 10,
+// 25, 50, 100 or 200 Gbps; the name then states the rate of the port the lane
+// was split from, which may not be in the walk, so it sets no minimum.
+func laneSpeed(rateMbps, speedMbps int64) bool {
+	switch rateMbps {
+	case 40000, 100000, 200000, 400000:
+	default:
+		return false
+	}
+	switch speedMbps {
+	case 1000, 10000, 25000, 50000, 100000, 200000:
+		return speedMbps < rateMbps
+	}
+	return false
 }
 
 // GetNetboxType maps an SNMP ifType integer to a NetBox interface type

@@ -918,7 +918,7 @@ func NewInterfaceMapper(logger *slog.Logger, patterns []config.InterfacePattern,
 	// Create pattern matcher if we have any patterns (user or built-in)
 	if len(mergedPatterns) > 0 {
 		var err error
-		patternMatcher, err = NewPatternMatcher(mergedPatterns, logger)
+		patternMatcher, err = NewPatternMatcher(mergedPatterns)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create pattern matcher: %w", err)
 		}
