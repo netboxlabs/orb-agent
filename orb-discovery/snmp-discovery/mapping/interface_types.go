@@ -247,9 +247,10 @@ func getEthernetInterfaceType(speed *int64) string {
 	if speedMbps <= 10000 {
 		return "10gbase-t"
 	}
-	// 25 Gbps Ethernet
+	// 25 Gbps Ethernet: switch and router ports at this rate are SFP28
+	// cages; 25GBASE-T is next to unknown on them.
 	if speedMbps <= 25000 {
-		return "25gbase-t"
+		return "25gbase-x-sfp28"
 	}
 	// 40 Gbps Ethernet
 	if speedMbps <= 40000 {
