@@ -396,7 +396,7 @@ what the Prometheus summary convention implies.
 | Total HTTP/DoH responses whose HTTP status failed the configured status checks | netprobe_http_status_failures         | counters                             |
 | Total HTTP responses whose status passed but a response assertion failed       | netprobe_content_failures             | counters                             |
 | Top HTTP status codes                                                          | netprobe_top_status_codes             | counters                             |
-| Total DoH responses with a success HTTP status but a bad DNS response          | netprobe_dns_response_failures        | counters                             |
+| Total DNS responses, over UDP or DoH with a success HTTP status, that were not NOERROR or did not parse | netprobe_dns_response_failures        | counters                             |
 | Top DNS response codes observed                                                | netprobe_top_rcodes                   | counters                             |
 | Earliest notAfter in the target's presented TLS certificate chain              | netprobe_tls_cert_expiry_epoch_sec    | counters                             |
 | Quantiles of response size in bytes                                            | netprobe_response_size_bytes          | quantiles                            |
