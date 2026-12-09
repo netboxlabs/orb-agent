@@ -472,9 +472,10 @@ orb:
 ```
 
 Each attempt sends the query from its own socket, with a random transaction
-ID. A reply counts only if it carries that ID and echoes the question: the
-same name in any case, the same type and class `IN`. Anything else is ignored,
-and the attempt keeps waiting. Each attempt counts once in
+ID. A reply counts only if it carries that ID and either echoes the question
+(the same name in any case, the same type and class `IN`) or carries no
+question and an error rcode (see the edge cases below). Anything else is
+ignored, and the attempt keeps waiting. Each attempt counts once in
 `netprobe_attempts`, and its outcome counts in one of:
 
 | Outcome | Counted in |
@@ -497,7 +498,8 @@ A few rules decide edge cases:
   when the answer does not fit. The probe does not retry over TCP.
 - **An error reply without the question counts by its rcode.** A resolver may
   answer REFUSED or SERVFAIL with only the header, so that shows as its rcode
-  rather than as a timeout. A NOERROR reply without the question is ignored.
+  rather than as a timeout. A NOERROR reply without the question, and any
+  reply with a different question, is ignored.
 - **Unreachable errors depend on the platform.** On Linux and macOS a port
   unreachable is a connect failure, while a host or network unreachable can end
   as a timeout. On Windows a closed port is a timeout.
