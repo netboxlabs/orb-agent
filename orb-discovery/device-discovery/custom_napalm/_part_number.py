@@ -22,9 +22,14 @@ _warned: set[tuple[str, str]] = set()
 _warned_lock = threading.Lock()
 
 
-def _one_line(value: object) -> str:
-    """The text of value without the line breaks that would let it forge a log line."""
-    return str(value).replace("\r", "").replace("\n", " ")
+def one_line(value: object) -> str:
+    """
+    The text of value on one line, so a reply it quotes cannot forge a log line.
+
+    The same collapse as device_discovery.log_config.flatten_message, which
+    custom_napalm does not import.
+    """
+    return " ".join(str(value).split())
 
 
 def model_from_part_number(driver: str, host: str, reported: str, read: Callable[[], str | None]) -> str:
@@ -51,14 +56,14 @@ def model_from_part_number(driver: str, host: str, reported: str, read: Callable
             level,
             "%s: %s: chassis part number not read (%s); keeping the reported model",
             driver,
-            _one_line(host),
-            _one_line(e),
+            one_line(host),
+            one_line(e),
         )
         return reported
     part_number = (part_number or "").strip()
     if not part_number:
         logger.debug(
-            "%s: %s: inventory lists no chassis part number; keeping the reported model", driver, _one_line(host)
+            "%s: %s: inventory lists no chassis part number; keeping the reported model", driver, one_line(host)
         )
         return reported
     return part_number

@@ -41,7 +41,7 @@ from custom_napalm._modules import (
 from custom_napalm._modules import (
     to_payload as _modules_to_payload,
 )
-from custom_napalm._part_number import model_from_part_number
+from custom_napalm._part_number import model_from_part_number, one_line
 from custom_napalm._vlan import (
     SwitchportInfo,
     classify_switchport,
@@ -1186,7 +1186,8 @@ def _aoscx_get_chassis_members_impl(driver) -> dict | None:
         except Exception as e:
             subsystems = None
             logger.warning(
-                "aruba_aoscx.get_chassis_members: subsystems fetch failed (%s); members keep their VSF product names", e
+                "aruba_aoscx.get_chassis_members: subsystems fetch failed (%s); members keep their VSF product names",
+                one_line(e),
             )
     part_numbers: dict[int, str] = {}
     if isinstance(subsystems, dict):

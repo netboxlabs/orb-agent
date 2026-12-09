@@ -369,6 +369,29 @@ def test_chassis_members_keep_the_product_name_when_subsystems_fail(caplog):
     assert any(r.levelno == logging.WARNING and "subsystems" in r.getMessage() for r in caplog.records)
 
 
+def test_chassis_members_subsystems_warning_is_one_line(caplog):
+    """A failed read's error quotes the reply body; its line breaks cannot forge a log line."""
+    import logging
+    from unittest.mock import MagicMock
+
+    from custom_napalm.aruba_aoscx import _aoscx_get_chassis_members_impl
+
+    members = {"1": {"id": 1, "role": "conductor", "serial_number": "TW09PNR0009", "product_name": "6300M 24G 4SFP56", "status": "up"}}
+
+    def fake_get(path):
+        if path.startswith("system/subsystems"):
+            raise RuntimeError("REST GET returned HTTP 500: <html>\r\nforged line\n</html>")
+        return members if path.startswith("system/vsf_members") else {}
+
+    driver = MagicMock()
+    driver._get.side_effect = fake_get
+    with caplog.at_level(logging.DEBUG, logger="custom_napalm.aruba_aoscx"):
+        _aoscx_get_chassis_members_impl(driver)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and "subsystems" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "forged line" in warnings[0] and "\n" not in warnings[0] and "\r" not in warnings[0]
+
+
 def test_chassis_members_reuse_the_subsystems_get_facts_read(tmp_path):
     """Members take their part numbers from get_facts' read, so a failing second read cannot flip them."""
     import json
