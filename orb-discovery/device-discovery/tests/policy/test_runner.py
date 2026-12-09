@@ -1236,11 +1236,11 @@ def test_collect_device_data_closes_the_session_before_ingest(policy_runner):
 
 
 
-def _part_number_run(policy_runner, options, part_number="N9K-C93180YC-FX"):
+def _part_number_run(policy_runner, options, part_number="N9K-C93180YC-FX", events=None):
     """Collect one device whose driver reads a chassis part number; return the call order and the ingest."""
     scope = Napalm(driver="nxos_ssh", hostname="sw1", username="admin", password="password")
     config = Config(defaults=Defaults(site="NY"), options=options)
-    events = []
+    events = [] if events is None else events
 
     fake_device = MagicMock()
 
@@ -1296,8 +1296,10 @@ def test_collect_device_data_unreadable_part_number_ingests_nothing(policy_runne
     """An unreadable inventory fails the device before anything else is collected or ingested."""
     from device_discovery.policy.runner import PartNumberUnreadableError
 
+    events = []
     with pytest.raises(PartNumberUnreadableError):
-        _part_number_run(policy_runner, Options(), ValueError("show inventory returned no rows"))
+        _part_number_run(policy_runner, Options(), ValueError("show inventory returned no rows"), events)
+    assert events == ["facts", "part_number", "close"]
 
 
 def _run_with_facts(policy_runner, run_store, facts):

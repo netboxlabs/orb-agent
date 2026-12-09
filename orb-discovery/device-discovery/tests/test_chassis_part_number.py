@@ -109,8 +109,11 @@ def test_pinned_model_skips_the_driver(pinned):
 def test_whitespace_pinned_model_skips_the_driver():
     """Translation sends any non-empty pinned model, whitespace included, so reading the inventory buys nothing."""
     dev = _device(PID)
-    _apply(_runner(Defaults(device=DeviceParameters(model="  "))), dev, _data())
+    defaults = Defaults(device=DeviceParameters(model="  "))
+    data = _data()
+    _apply(_runner(defaults), dev, data)
     dev.get_chassis_part_number.assert_not_called()
+    assert translate_device(data["device"], defaults).device_type.model == "  "
 
 
 def test_empty_pinned_model_still_reads_the_part_number():

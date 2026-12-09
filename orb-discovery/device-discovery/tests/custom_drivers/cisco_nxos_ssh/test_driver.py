@@ -194,6 +194,16 @@ def test_chassis_part_number_none_without_a_chassis_row(tmp_path):
     assert _part_number_driver(mock_dir).get_chassis_part_number() is None
 
 
+def test_chassis_part_number_ignores_fex_chassis_rows(tmp_path):
+    """A FEX's own chassis row is not the switch's: its N2K PID is never sent as the switch model."""
+    mock_dir = _write_inventory(
+        tmp_path,
+        'NAME: "FEX 101 CHASSIS",  DESCR: "Fabric Extender Module: 48x1GE, 4x10GE Supervisor"\n'
+        "PID: N2K-C2248TP-1GE     ,  VID: V03 ,  SN: SSI00000001\n",
+    )
+    assert _part_number_driver(mock_dir).get_chassis_part_number() is None
+
+
 def test_chassis_part_number_none_when_the_chassis_pid_is_blank(tmp_path):
     """A Chassis row without a PID reads as no part number."""
     mock_dir = _write_inventory(
@@ -211,17 +221,19 @@ def test_chassis_part_number_none_when_the_chassis_pid_is_blank(tmp_path):
     ],
     ids=["denied", "denied-after-sb-preamble"],
 )
-def test_chassis_part_number_none_when_the_role_is_denied(tmp_path, reply, caplog):
-    """A denial is the same every run (the account's role), so the reported model is kept, with a warning."""
+def test_chassis_part_number_none_when_the_role_is_denied(tmp_path, reply, caplog, monkeypatch):
+    """A denial is the same every run (the account's role), so the reported model is kept, warned once per host."""
+    monkeypatch.setattr(nxos_ssh, "_inventory_refusal_warned", set())
     mock_dir = _write_inventory(tmp_path, reply)
-    driver = _part_number_driver(mock_dir)
-    driver.hostname = f"refused-{len(reply)}"
+    first, second = _part_number_driver(mock_dir), _part_number_driver(mock_dir)
+    first.hostname, second.hostname = "sw-a", "sw-b"
     with caplog.at_level(logging.WARNING, logger="custom_napalm.nxos_ssh"):
-        assert driver.get_chassis_part_number() is None
-        assert driver.get_chassis_part_number() is None
-    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
-    assert len(warnings) == 1, "warn once per host, not every run"
-    assert "% Permission denied for the role" in warnings[0].getMessage()
+        for driver in (first, second, first, second):
+            assert driver.get_chassis_part_number() is None
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 2, "warn once per host, not every run"
+    assert [w.split(":")[0] for w in warnings] == ["sw-a", "sw-b"]
+    assert all("% Permission denied for the role" in w for w in warnings)
 
 
 @pytest.mark.parametrize(

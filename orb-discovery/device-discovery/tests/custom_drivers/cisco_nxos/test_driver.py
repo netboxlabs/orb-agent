@@ -138,6 +138,12 @@ def test_chassis_part_number_none_without_a_chassis_row(tmp_path):
     assert _part_number_driver(mock_dir).get_chassis_part_number() is None
 
 
+def test_chassis_part_number_ignores_fex_chassis_rows(tmp_path):
+    """A FEX's own chassis row is not the switch's: its N2K PID is never sent as the switch model."""
+    mock_dir = _write_inventory(tmp_path, [{"name": '"FEX 101 CHASSIS"', "productid": '"N2K-C2248TP-1GE"'}])
+    assert _part_number_driver(mock_dir).get_chassis_part_number() is None
+
+
 def test_chassis_part_number_none_when_the_chassis_pid_is_blank(tmp_path):
     """A Chassis row without a PID reads as no part number."""
     mock_dir = _write_inventory(tmp_path, [{"name": '"Chassis"', "productid": '""'}])
