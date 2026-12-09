@@ -2,12 +2,15 @@
 
 from pathlib import Path
 
+import pytest
+
 from custom_napalm.hp_procurve import (
     _EMPTY_FIELD_RE,
     HEAVY_COMMAND_READ_TIMEOUT,
     ProcurveDriver,
     _parse_procurve_intf_mac_addresses,
     _parse_show_system,
+    _procurve_chassis_part_number,
 )
 from tests.custom_drivers.base_test import BaseDriverTest
 from tests.custom_drivers.mock_device import FakeCLIDevice
@@ -249,3 +252,79 @@ def test_parse_show_system_leaves_valueless_fields_unset():
     assert row.get("serial") is None, f"blank Serial Number leaked {row.get('serial')!r}"
     # The field that does have a value is still recovered.
     assert row.get("software_version") == "Y.11.16"
+
+
+# ---------------------------------------------------------------------------
+# chassis part number as the get_facts model
+# ---------------------------------------------------------------------------
+# Running-config headers follow real configs (H.10, WC.16 standalone, WC.16 VSF).
+
+
+_PN_DIR = Path(__file__).parent / "mock_data" / "chassis_part_number"
+
+
+@pytest.mark.parametrize(
+    ("sample", "expected"),
+    [("aruba_os_switch", "JL322A"), ("procurve_h10", "J4899B"), ("vsf_stack", None)],
+    ids=["arubaos-switch-16", "procurve-h10", "vsf-stack-names-no-product"],
+)
+def test_chassis_part_number_is_the_configuration_editor_product_number(sample, expected):
+    """The product number the config header names; a stack header names none."""
+    assert _procurve_chassis_part_number((_PN_DIR / f"{sample}.txt").read_text(encoding="utf-8")) == expected
+
+
+@pytest.mark.parametrize(
+    "output",
+    ["", "Invalid input: running-config\n", "; J4899B Configuration Editr; garbled\n"],
+    ids=["empty", "invalid-input", "no-header"],
+)
+def test_chassis_part_number_raises_without_a_config_header(output):
+    """No Configuration Editor header means the config was not read."""
+    with pytest.raises(ValueError, match="running-config"):
+        _procurve_chassis_part_number(output)
+
+
+class _RecordingCLIDevice(FakeCLIDevice):
+    def __init__(self, mock_dir: Path) -> None:
+        super().__init__(mock_dir)
+        self.commands: list[str] = []
+
+    def send_command(self, command: str, **kwargs) -> str:
+        self.commands.append(command)
+        return super().send_command(command, **kwargs)
+
+
+def _facts_driver(tmp_path: Path, scenario: str, running_config: str | None) -> ProcurveDriver:
+    src = Path(__file__).parent / "mock_data" / "test_get_facts" / scenario
+    for f in src.glob("*.txt"):
+        (tmp_path / f.name).write_text(f.read_text(encoding="utf-8"), encoding="utf-8")
+    if running_config is not None:
+        (tmp_path / "show_running-config.txt").write_text(running_config, encoding="utf-8")
+    driver = object.__new__(ProcurveDriver)
+    driver.hostname = "pc-sw1"
+    driver.device = _RecordingCLIDevice(tmp_path)
+    return driver
+
+
+def test_get_facts_sends_the_product_number_as_the_model(tmp_path):
+    """The J-number replaces the banner model."""
+    driver = _facts_driver(tmp_path, "normal", (_PN_DIR / "procurve_h10.txt").read_text(encoding="utf-8"))
+    assert driver.get_facts()["model"] == "J4899B"
+
+
+def test_get_facts_skips_show_tech_when_the_product_number_is_known(tmp_path):
+    """Without a banner the heavy show tech fallback only runs when no product number was read."""
+    driver = _facts_driver(tmp_path, "no_banner", (_PN_DIR / "procurve_h10.txt").read_text(encoding="utf-8"))
+    assert driver.get_facts()["model"] == "J4899B"
+    assert "show tech" not in driver.device.commands
+
+
+@pytest.mark.parametrize(
+    ("facts_scenario", "expected"),
+    [("normal", "HP ProCurve Switch 2650"), ("no_banner", "HP ProCurve Switch 2650")],
+    ids=["banner", "show-tech-fallback"],
+)
+def test_get_facts_keeps_the_reported_model_without_a_product_number(tmp_path, facts_scenario, expected):
+    """An unreadable config or a stack header keeps the banner model, else the show tech one."""
+    for running_config in ("", (_PN_DIR / "vsf_stack.txt").read_text(encoding="utf-8")):
+        assert _facts_driver(tmp_path, facts_scenario, running_config).get_facts()["model"] == expected
