@@ -40,7 +40,8 @@ def test_unreadable_part_number_keeps_the_reported_model_and_warns(caplog):
     assert model == "Switch 48-port"
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
-    assert "sw1" in warnings[0] and "no rows" in warnings[0] and "Switch 48-port" in warnings[0]
+    assert "sw1" in warnings[0] and "no rows" in warnings[0]
+    assert "Switch 48-port" not in warnings[0], "the driver may still replace the reported model, so the warning does not name it"
 
 
 def test_unreadable_part_number_warns_once_per_driver_and_host(caplog):

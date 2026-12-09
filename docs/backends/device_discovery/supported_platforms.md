@@ -372,6 +372,7 @@ These drivers report the chassis's orderable part number as the `get_facts()` mo
 | `nxos` | Cisco NX-OS via NX-API: the PID of the `Chassis` row of `show inventory`, for example `N9K-C93180YC-FX` where `show version` reports `Nexus9000 C93180YC-FX Chassis`. One extra command per poll. |
 | `nxos_ssh` | Cisco NX-OS via SSH: the same `Chassis` row, parsed with ntc-templates. One extra command per poll. |
 | `aruba_aoscx` | Aruba AOS-CX via REST: the chassis subsystem's `product_info.part_number`, for example `JL658A`, which `get_facts()` already reads. Each VSF member reports its own chassis part number. No extra request for a standalone switch; one for a VSF stack. |
+| `cisco_s300` | Cisco Small Business and Catalyst 1200/1300 via SSH: the PID of the stack unit `show system` describes, from `show inventory`, for example `SG350X-48P-K9` where `show system` reports `SG350X-48P 48-Port Gigabit PoE Stackable Managed Switch`. One extra command per poll. A stack whose units differ, none of them the one `show system` describes, keeps the reported model. |
 | other drivers | Report the model the platform reports. Drivers whose model already matches catalog device types, such as `ios`, need nothing more. |
 
 ## Querying supported drivers at runtime

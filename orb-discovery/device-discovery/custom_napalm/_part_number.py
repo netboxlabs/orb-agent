@@ -34,14 +34,10 @@ def model_from_part_number(driver: str, host: str, reported: str, read: Callable
     except ValueError as e:
         level = logging.DEBUG if (driver, host) in _warned else logging.WARNING
         _warned.add((driver, host))
-        logger.log(
-            level,
-            "%s: %s: chassis part number not read (%s); sending the reported model %r",
-            driver, host, e, reported,
-        )
+        logger.log(level, "%s: %s: chassis part number not read (%s); keeping the reported model", driver, host, e)
         return reported
     part_number = (part_number or "").strip()
     if not part_number:
-        logger.debug("%s: %s: inventory lists no chassis part number; sending %r", driver, host, reported)
+        logger.debug("%s: %s: inventory lists no chassis part number; keeping the reported model", driver, host)
         return reported
     return part_number

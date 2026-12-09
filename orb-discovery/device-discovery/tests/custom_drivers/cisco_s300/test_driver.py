@@ -2,7 +2,15 @@
 
 from pathlib import Path
 
-from custom_napalm.cisco_s300 import S300Driver, _expand_interface_range, _maybe_int, _parse_vlan_ports_raw
+import pytest
+
+from custom_napalm.cisco_s300 import (
+    S300Driver,
+    _expand_interface_range,
+    _maybe_int,
+    _parse_vlan_ports_raw,
+    _s300_chassis_part_number,
+)
 from tests.custom_drivers.base_test import BaseDriverTest
 from tests.custom_drivers.mock_device import FakeCLIDevice
 
@@ -76,3 +84,99 @@ class TestS300Driver(BaseDriverTest):
         }
         result = classify_switchport(_s300_block_to_switchport_info(block))
         assert result == {"mode": "trunk-all", "tagged": [], "untagged": 99}
+
+
+# ---------------------------------------------------------------------------
+# chassis part number as the get_facts model
+# ---------------------------------------------------------------------------
+# Inventory layouts follow real captures (SG300, SG350X stack, CBS350, C1300);
+# serial numbers are synthetic.
+
+
+def _inventory(name: str) -> str:
+    return (Path(__file__).parent / "mock_data" / "chassis_part_number" / f"{name}.txt").read_text(encoding="utf-8")
+
+
+
+_SG300_INVENTORY = _inventory("sg300")
+
+_UNQUOTED_INVENTORY = _inventory("unquoted")
+
+_C1300_INVENTORY = _inventory("c1300")
+
+_SFP_FIRST_INVENTORY = _inventory("sfp_rows_first")
+
+_MIXED_STACK_INVENTORY = _inventory("mixed_stack")
+
+_UNIFORM_STACK_INVENTORY = _inventory("uniform_stack")
+
+
+@pytest.mark.parametrize(
+    ("inventory", "description", "expected"),
+    [
+        (_SG300_INVENTORY, "SG300-10 10-Port Gigabit Managed Switch", "SRW2008-K9"),
+        (_UNQUOTED_INVENTORY, "CBS350-24P-4G 24-Port Gigabit PoE Managed Switch", "CBS350-24P-4G"),
+        (
+            _C1300_INVENTORY,
+            "Catalyst 1300 Series Managed Switch, 8-port GE, Full PoE, 2x1G Combo (C1300-8FP-2G)",
+            "C1300-8FP-2G",
+        ),
+        (_SFP_FIRST_INVENTORY, "SG350X-48P 48-Port Gigabit PoE Stackable Managed Switch", "SG350X-48P-K9"),
+        (_MIXED_STACK_INVENTORY, "SG350X-24 24-Port Gigabit Stackable Managed Switch", "SG350X-24-K9"),
+        (_UNIFORM_STACK_INVENTORY, "Unknown", "SG550X-48P-K9"),
+        (_SG300_INVENTORY, "Unknown", "SRW2008-K9"),
+    ],
+    ids=["sg300-legacy-pid", "unquoted", "c1300-commas", "sfp-rows-first", "mixed-stack-unit-show-system-describes",
+         "uniform-stack", "single-unit-no-description"],
+)
+def test_chassis_part_number_is_the_described_unit_pid(inventory, description, expected):
+    """The PID of the unit show system describes, or of the only unit, never an optic's."""
+    assert _s300_chassis_part_number(inventory, description) == expected
+
+
+def test_chassis_part_number_refuses_a_mixed_stack_it_cannot_place():
+    """Units of different models and no unit matching show system: which PID is the device's is unknown."""
+    with pytest.raises(ValueError, match="stack"):
+        _s300_chassis_part_number(_MIXED_STACK_INVENTORY, "Unknown")
+
+
+@pytest.mark.parametrize("output", ["", "% missing mandatory parameter\n", "Unexpected text\n"], ids=["empty", "error", "garbage"])
+def test_chassis_part_number_raises_when_nothing_parses(output):
+    """An empty or unrecognised reply means the inventory was not read."""
+    with pytest.raises(ValueError, match="show inventory"):
+        _s300_chassis_part_number(output, "SG300-10 10-Port Gigabit Managed Switch")
+
+
+def test_chassis_part_number_none_when_the_unit_pid_is_blank():
+    """A unit row without a PID reads as no part number."""
+    inventory = 'NAME: "1"   DESCR: "SG300-10 10-Port Gigabit Managed Switch"\nPID:    VID: V05   SN: PSN00000031\n'
+    assert _s300_chassis_part_number(inventory, "SG300-10 10-Port Gigabit Managed Switch") is None
+
+
+def test_chassis_part_number_none_without_a_unit_row():
+    """Optics alone list no unit: no part number."""
+    inventory = 'NAME: "gi1/0/1"   DESCR: "SFP-1000Base-LX"\nPID: GLC-LH-SMD   VID: V01   SN: PSN00000032\n'
+    assert _s300_chassis_part_number(inventory, "SG300-10 10-Port Gigabit Managed Switch") is None
+
+
+def _facts_driver(tmp_path: Path, inventory: str) -> S300Driver:
+    normal = Path(__file__).parent / "mock_data" / "test_get_facts" / "normal"
+    for f in normal.glob("*.txt"):
+        (tmp_path / f.name).write_text(f.read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "show_inventory.txt").write_text(inventory, encoding="utf-8")
+    driver = object.__new__(S300Driver)
+    driver.hostname = "sb-sw1"
+    driver.device = FakeCLIDevice(tmp_path)
+    return driver
+
+
+def test_get_facts_sends_the_chassis_part_number_as_the_model(tmp_path):
+    """The unit's PID replaces the show system description as the model."""
+    inventory = 'NAME: "1"   DESCR: "24-Port 10/100 PoE Managed Switch"\nPID: SF300-24P-K9   VID: V02   SN: PSN00000041\n'
+    assert _facts_driver(tmp_path, inventory).get_facts()["model"] == "SF300-24P-K9"
+
+
+def test_get_facts_keeps_the_description_when_the_inventory_is_unreadable(tmp_path):
+    """Firmware that cannot answer show inventory keeps the model it reports today."""
+    facts = _facts_driver(tmp_path, "% missing mandatory parameter\n").get_facts()
+    assert facts["model"] == "24-Port 10/100 PoE Managed Switch"

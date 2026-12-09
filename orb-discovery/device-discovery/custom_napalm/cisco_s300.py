@@ -16,6 +16,7 @@ from napalm.base import models
 from napalm.base.netmiko_helpers import netmiko_args
 from ntc_templates.parse import parse_output as _parse_output_raw
 
+from custom_napalm._part_number import model_from_part_number
 from custom_napalm._vlan import SwitchportInfo, classify_switchport, parse_vlan_range_string
 
 logger = logging.getLogger(__name__)
@@ -45,6 +46,48 @@ def _sanitize_config(text: str) -> str:
     text = _ENABLE_PASSWORD_RE.sub(r"\1 <redacted>", text)
     text = _SNMP_COMMUNITY_RE.sub(r"\1 <redacted>", text)
     return text
+
+
+# show inventory entries: a NAME/DESCR line, then a PID/VID/SN line. Quotes are
+# optional and columns are space-padded (no commas, unlike IOS).
+_INV_NAME_RE = re.compile(r'^\s*NAME:\s*(?:"(?P<qname>[^"]*)"|(?P<name>\S+))\s+DESCR:\s*(?:"(?P<qdescr>[^"]*)"|(?P<descr>.*?))\s*$')
+_INV_PID_RE = re.compile(r"^\s*PID:\s*(?P<pid>\S*)\s+VID:")
+
+
+def _s300_inventory_entries(output: str) -> list[tuple[str, str, str]]:
+    """Return (name, description, pid) for each ``show inventory`` entry."""
+    entries: list[tuple[str, str, str]] = []
+    current: tuple[str, str] | None = None
+    for line in output.splitlines():
+        if m := _INV_NAME_RE.match(line):
+            current = ((m["qname"] if m["qname"] is not None else m["name"]).strip(),
+                       (m["qdescr"] if m["qdescr"] is not None else m["descr"]).strip())
+        elif (m := _INV_PID_RE.match(line)) and current is not None:
+            entries.append((*current, m["pid"].strip()))
+            current = None
+    return entries
+
+
+def _s300_chassis_part_number(output: str, description: str) -> str | None:
+    """
+    Return the PID of the stack unit ``show system`` describes, e.g. ``SG350X-48P-K9``.
+
+    Units are the entries named by a number; optics are named after their port.
+    The unit whose description equals ``description`` is the one get_facts
+    reports, so a mixed stack still yields that unit's PID. Without such a match
+    the units must share one PID. None when no unit lists a PID. Raises
+    ValueError when nothing parses, or when the units of a mixed stack differ
+    and none matches the description.
+    """
+    entries = _s300_inventory_entries(output)
+    if not entries:
+        raise ValueError("show inventory listed no entries")
+    units = [(descr, pid) for name, descr, pid in entries if name.isdigit()]
+    described = [pid for descr, pid in units if descr == description.strip()]
+    pids = {pid for pid in (described or [pid for _descr, pid in units]) if pid}
+    if len(pids) > 1:
+        raise ValueError(f"stack units report different part numbers ({', '.join(sorted(pids))}) and none matches show system")
+    return pids.pop() if pids else None
 
 
 def _ntc_parse(platform: str, command: str, data: str) -> list:
@@ -376,6 +419,16 @@ class S300Driver(_napalm_base.NetworkDriver):
         # ntc-template stops before the port-channel section; add configured LAGs.
         po_status = _parse_portchannel_status_raw(status_out)
         interface_list += [po for po, data in po_status.items() if data["is_enabled"]]
+
+        # The System Description ("SG350X-48P 48-Port Gigabit PoE Stackable Managed
+        # Switch") is what no catalog device type carries; the unit's PID is.
+        description = model
+        model = model_from_part_number(
+            "cisco_s300",
+            self.hostname,
+            model,
+            lambda: _s300_chassis_part_number(self.device.send_command("show inventory"), description),
+        )
 
         return {
             "hostname": hostname,
