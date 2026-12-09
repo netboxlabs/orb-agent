@@ -10,13 +10,21 @@ number, so the Diode NetBox plugin binds the device to one of them.
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable
 
 logger = logging.getLogger(__name__)
 
 # (driver, host) pairs already warned about, so a device that never yields a
-# part number warns once per process rather than on every run.
+# part number warns once per process rather than on every run. Polls run on
+# scheduler threads, so the check and the add happen under one lock.
 _warned: set[tuple[str, str]] = set()
+_warned_lock = threading.Lock()
+
+
+def _one_line(value: object) -> str:
+    """The text of value without the line breaks that would let it forge a log line."""
+    return str(value).replace("\r", "").replace("\n", " ")
 
 
 def model_from_part_number(driver: str, host: str, reported: str, read: Callable[[], str | None]) -> str:
@@ -34,14 +42,23 @@ def model_from_part_number(driver: str, host: str, reported: str, read: Callable
     except ValueError as e:
         # A driver probe silences this logger: a warning it drops is not recorded
         # as given, so the real run still logs it.
-        first = (driver, host) not in _warned and logger.isEnabledFor(logging.WARNING)
-        if first:
-            _warned.add((driver, host))
+        with _warned_lock:
+            first = (driver, host) not in _warned and logger.isEnabledFor(logging.WARNING)
+            if first:
+                _warned.add((driver, host))
         level = logging.WARNING if first else logging.DEBUG
-        logger.log(level, "%s: %s: chassis part number not read (%s); keeping the reported model", driver, host, e)
+        logger.log(
+            level,
+            "%s: %s: chassis part number not read (%s); keeping the reported model",
+            driver,
+            _one_line(host),
+            _one_line(e),
+        )
         return reported
     part_number = (part_number or "").strip()
     if not part_number:
-        logger.debug("%s: %s: inventory lists no chassis part number; keeping the reported model", driver, host)
+        logger.debug(
+            "%s: %s: inventory lists no chassis part number; keeping the reported model", driver, _one_line(host)
+        )
         return reported
     return part_number

@@ -1,6 +1,7 @@
 """Unit tests for custom_napalm._part_number."""
 
 import logging
+import threading
 
 import pytest
 
@@ -79,3 +80,44 @@ def test_a_suppressed_warning_is_given_on_the_next_run(caplog):
     finally:
         logger.setLevel(saved)
     assert [r.levelno for r in caplog.records] == [logging.WARNING]
+
+
+def test_log_lines_carry_no_line_breaks(caplog):
+    """A hostname or a device reply with line breaks cannot forge a log line."""
+    with caplog.at_level(logging.DEBUG):
+        for _ in range(2):
+            model_from_part_number("drv", "10.0.0.1\r\nforged", "M", _raises("denied\rforged\nline"))
+        model_from_part_number("drv", "10.0.0.2\nforged", "M", lambda: None)
+    messages = [r.getMessage() for r in caplog.records]
+    assert len(messages) == 3
+    assert not [m for m in messages if "\r" in m or "\n" in m]
+
+
+class _RendezvousSet(set):
+    """A set whose membership test waits briefly for a second caller, to open the check-then-add window."""
+
+    def __init__(self):
+        super().__init__()
+        self._barrier = threading.Barrier(2)
+
+    def __contains__(self, item):
+        found = super().__contains__(item)
+        try:
+            self._barrier.wait(timeout=0.5)
+        except threading.BrokenBarrierError:
+            pass
+        return found
+
+
+def test_concurrent_runs_warn_once(monkeypatch, caplog):
+    """Two polls of one device at the same moment still give one warning."""
+    monkeypatch.setattr(_part_number, "_warned", _RendezvousSet())
+    threads = [
+        threading.Thread(target=model_from_part_number, args=("drv", "sw1", "M", _raises("denied"))) for _ in range(2)
+    ]
+    with caplog.at_level(logging.DEBUG):
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    assert [r.levelno for r in caplog.records] == [logging.WARNING, logging.DEBUG]
