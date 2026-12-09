@@ -1,0 +1,6 @@
+{
+  "chassis,1": {"product_info": {"part_number": "JL661A", "serial_number": "TW09PNR0001", "product_name": "6300M 48G CL4 PoE 4SFP56"}},
+  "line_card,1/1": {"product_info": {"part_number": "JL661A", "serial_number": "TW09PNR0001", "product_name": "6300M 48G CL4 PoE 4SFP56"}},
+  "chassis,2": {"product_info": {"part_number": " JL659A ", "serial_number": "TW09PNR0002", "product_name": "6300M 48SR5 CL6 PoE 4SFP56"}},
+  "chassis,3": {"product_info": {"part_number": "", "serial_number": "TW09PNR0003", "product_name": "6300M 24G 4SFP56"}}
+}

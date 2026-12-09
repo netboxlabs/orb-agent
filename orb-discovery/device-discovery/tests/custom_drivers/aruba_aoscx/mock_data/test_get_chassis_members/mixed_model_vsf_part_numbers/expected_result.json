@@ -1,0 +1,8 @@
+{
+  "members": [
+    {"id": 1, "serial": "TW09PNR0001", "model": "JL661A", "role": "active", "priority": 200, "mac": "94:f1:28:44:00:00", "state": "up"},
+    {"id": 2, "serial": "TW09PNR0002", "model": "JL659A", "role": "standby", "priority": 128, "mac": "94:f1:28:44:00:80", "state": "up"},
+    {"id": 3, "serial": "TW09PNR0003", "model": "6300M 24G 4SFP56", "role": "member", "priority": 64, "mac": "94:f1:28:44:01:00", "state": "up"}
+  ],
+  "domain": "7"
+}
