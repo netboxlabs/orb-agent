@@ -204,10 +204,15 @@ def test_chassis_part_number_none_when_the_chassis_pid_is_blank(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "reply", ["% Permission denied for the role\n", "\n% Invalid command at '^' marker.\n"]
+    "reply",
+    [
+        "% Permission denied for the role\n",
+        "SB: Permission denied. ... drbg_instantiate failed\n% Permission denied for the role\n",
+    ],
+    ids=["denied", "denied-after-sb-preamble"],
 )
-def test_chassis_part_number_none_when_the_cli_refuses(tmp_path, reply, caplog):
-    """A refusal is the same every run (an account's role), so the reported model is kept, with a warning."""
+def test_chassis_part_number_none_when_the_role_is_denied(tmp_path, reply, caplog):
+    """A denial is the same every run (the account's role), so the reported model is kept, with a warning."""
     mock_dir = _write_inventory(tmp_path, reply)
     driver = _part_number_driver(mock_dir)
     driver.hostname = f"refused-{len(reply)}"
@@ -216,10 +221,12 @@ def test_chassis_part_number_none_when_the_cli_refuses(tmp_path, reply, caplog):
         assert driver.get_chassis_part_number() is None
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1, "warn once per host, not every run"
-    assert reply.strip() in warnings[0].getMessage()
+    assert "% Permission denied for the role" in warnings[0].getMessage()
 
 
-@pytest.mark.parametrize("reply", ["", "Unexpected banner text\n"])
+@pytest.mark.parametrize(
+    "reply", ["", "Unexpected banner text\n", "% Invalid command at '^' marker.\n"]
+)
 def test_chassis_part_number_raises_when_nothing_parses(tmp_path, reply):
     """An empty or unrecognised reply means the inventory was not read."""
     mock_dir = _write_inventory(tmp_path, reply)
