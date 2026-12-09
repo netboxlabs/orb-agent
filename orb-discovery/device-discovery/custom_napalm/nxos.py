@@ -8,6 +8,7 @@ through the shared NX-OS field-normalizer + generic classifier.
 ``get_interfaces_ip()`` reads the addresses of every VRF, not only the default one.
 """
 
+import json
 import logging
 import re
 
@@ -109,18 +110,19 @@ def _nxos_unquote(value: object) -> str:
 
 
 def _flatten_table(payload: dict | None, table_key: str, row_key: str) -> list[dict]:
-    """Normalize NX-API TABLE_x / ROW_x envelopes (single-row scalar vs list)."""
-    if not payload or table_key not in payload:
+    """Normalize NX-API TABLE_x / ROW_x envelopes (single-row scalar vs list, one table vs a list of them)."""
+    if not isinstance(payload, dict) or table_key not in payload:
         return []
     table = payload[table_key]
-    rows = table.get(row_key) if isinstance(table, dict) else None
-    if rows is None:
-        return []
-    if isinstance(rows, dict):
-        return [rows]
-    if isinstance(rows, list):
-        return [r for r in rows if isinstance(r, dict)]
-    return []
+    tables = table if isinstance(table, list) else [table]
+    flat: list[dict] = []
+    for one in tables:
+        rows = one.get(row_key) if isinstance(one, dict) else None
+        if isinstance(rows, dict):
+            flat.append(rows)
+        elif isinstance(rows, list):
+            flat.extend(r for r in rows if isinstance(r, dict))
+    return flat
 
 
 def _nxos_parse_inventory(
@@ -638,6 +640,10 @@ class NXOSDriver(NapalmNXOSDriver):
         NAPALM's get_facts, which reads the same inventory.
         """
         payload = self.device.show("show inventory", raw_text=False)
+        if isinstance(payload, str):
+            # Some NX-API releases return the JSON body as a string, as NAPALM allows for.
+            # A body that is not JSON raises json.JSONDecodeError, a ValueError.
+            payload = json.loads(payload) if payload.strip() else {}
         rows = _flatten_table(payload, "TABLE_inv", "ROW_inv")
         if not rows:
             raise ValueError("show inventory returned no rows")

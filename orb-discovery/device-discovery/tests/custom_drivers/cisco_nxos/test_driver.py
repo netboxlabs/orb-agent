@@ -102,6 +102,36 @@ def test_chassis_part_number_single_row_inventory():
     driver.device.show.assert_called_once_with("show inventory", raw_text=False)
 
 
+_CHASSIS_ROW = {"name": '"Chassis"', "productid": "N9K-C93180YC-FX", "serialnum": "FDO00000001"}
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"TABLE_inv": [{"ROW_inv": [_CHASSIS_ROW]}]},
+        {"TABLE_inv": [{"ROW_inv": _CHASSIS_ROW}]},
+        json.dumps({"TABLE_inv": {"ROW_inv": [_CHASSIS_ROW]}}),
+    ],
+    ids=["list-table", "list-table-single-row", "json-string-body"],
+)
+def test_chassis_part_number_reads_every_reply_shape_napalm_reads(reply):
+    """get_facts reads the same reply through NAPALM's tolerant parser, so this reader must not be stricter."""
+    driver = _part_number_driver(Path("unused"))
+    driver.device = MagicMock()
+    driver.device.show.return_value = reply
+    assert driver.get_chassis_part_number() == "N9K-C93180YC-FX"
+
+
+@pytest.mark.parametrize("reply", ["", "   ", "not json"], ids=["empty", "blank", "bad-json"])
+def test_chassis_part_number_raises_value_error_on_an_unreadable_string_body(reply):
+    """An unreadable body is the expected failure (ValueError), not a crash with a traceback."""
+    driver = _part_number_driver(Path("unused"))
+    driver.device = MagicMock()
+    driver.device.show.return_value = reply
+    with pytest.raises(ValueError):
+        driver.get_chassis_part_number()
+
+
 def test_chassis_part_number_none_without_a_chassis_row(tmp_path):
     """An inventory that lists no chassis is a stable answer: None."""
     mock_dir = _write_inventory(tmp_path, [{"name": '"Slot 1"', "productid": '"N9K-SUP-A"'}])
