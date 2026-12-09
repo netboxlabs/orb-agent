@@ -838,9 +838,12 @@ class Options(WarnUnknownKeys):
             "bind the device to a NetBox device type whose part number is "
             "that value. Drivers that read no part number send the model "
             "they report. When the inventory cannot be read, that device's "
-            "discovery fails rather than sending a different model. "
-            "'reported' always sends the model the driver reports. An "
-            "unrecognized value logs a warning and resolves to 'reported'."
+            "discovery fails rather than sending a different model. A "
+            "defaults.device.model (or a target's override) still wins, and "
+            "the inventory is then not read. "
+            "'reported' always sends the model the driver reports. An empty "
+            "value is the default; any other unrecognized value logs a "
+            "warning and resolves to 'reported'."
         ),
     )
 
@@ -850,10 +853,11 @@ class Options(WarnUnknownKeys):
         """
         Normalize the source string the way _normalize_device_name_source does.
 
-        The default needs no key, so a value that names no source most
-        likely meant to opt out: it resolves to 'reported', which sends the
-        same model as before the option existed. A sequence or mapping is
-        rejected.
+        An empty value (null or blank, as an unset template variable gives)
+        is the default. Any other value that names no source most likely
+        meant to opt out, since the default needs no key: it resolves to
+        'reported', which sends the same model as before the option existed.
+        A sequence or mapping is rejected.
         """
         if v is None:
             return "part_number"
@@ -871,6 +875,8 @@ class Options(WarnUnknownKeys):
             )
         text = v.decode() if isinstance(v, bytes) else str(v)
         text = text.strip().lower()
+        if not text:
+            return "part_number"
         if text in ("part_number", "reported"):
             return text
         logger.warning("Unrecognized device_model_source %r — using 'reported'.", v)
