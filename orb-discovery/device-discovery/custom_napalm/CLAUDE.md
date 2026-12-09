@@ -54,10 +54,11 @@ must return the correct empty type so the rest of the pipeline doesn't break.
 Beyond the required five, drivers should also implement the optional getters where the
 platform supports the concept — see [`get_interfaces_vlans`](#optional-method-get_interfaces_vlans)
 (switchport/VLAN associations), [`get_interfaces_vlan_id`](#optional-method-get_interfaces_vlan_id)
-(L3 interface → VLAN ID for prefix VLANs), [`get_network_instances`](#optional-method-get_network_instances)
-(VRF discovery; implement on every platform with an L3 VRF concept) and
+(L3 interface → VLAN ID for prefix VLANs) and [`get_network_instances`](#optional-method-get_network_instances)
+(VRF discovery; implement on every platform with an L3 VRF concept).
 [`get_chassis_part_number`](#optional-method-get_chassis_part_number) (the chassis
-part number sent as the device type model).
+part number sent as the device type model) is different: implement it only once a
+survey of the platform shows it reports the orderable part number.
 
 | Method | Return type | Empty return |
 |--------|-------------|--------------|
@@ -343,31 +344,37 @@ drivers without it are silently skipped and fall back to the SVI-name rule.
 
 **Tests**: add `mock_data/test_get_interfaces_vlan_id/<scenario>/` fixtures —
 `BaseDriverTest.test_get_interfaces_vlan_id` auto-discovers them, validates the
-shape, and compares against `expected_result.json` when present. Reference
-implementations: `mikrotik_routeros`, `brocade_fastiron`, `junos`.
-
-## Optional method: `get_chassis_part_number`
+shape, and compares against `expected_res## Optional method: `get_chassis_part_number`
 
 A driver MAY implement `get_chassis_part_number() -> str | None` to report the
 chassis's orderable part number (Cisco's PID, e.g. `N9K-C93180YC-FX`). Under the
 default `device_model_source: part_number` policy option the runner calls it right
-after `get_facts()` and sends the answer as the device type model, so the Diode
-plugin can bind the device to a NetBox device type whose part number it is (NDX and
-the community device-type library store the PID there). With `reported` the runner
-never calls it. A `defaults.device.model` still wins.
+after `get_facts()`, before any other getter, and sends the answer as the device type
+model, so the Diode plugin can bind the device to a NetBox device type whose part
+number it is (NDX and the community device-type library store the PID there). The
+runner does not call it with `reported`, or when `defaults.device.model` pins the
+model.
 
 - **Return** the part number exactly as the vendor prints it on the order. Never an
   assembly or board number, a hardware revision or a marketing name: those are not
   what a catalog stores as the part number, and the model would only change for
-  nothing. If the platform reports no orderable part number, do not implement it.
-- **Return `None`** when the inventory was read and lists no chassis part number. That
-  answer must be the same every run: the reported model is sent instead.
-- **Raise** when the inventory command fails or its reply cannot be parsed (an empty
-  reply included). The runner fails that device's run with a warning naming the
-  opt-out, rather than sending the reported model for one run and moving the device
-  to another device type.
+  nothing. Implement it only after checking captures from the platform; if the
+  platform reports no orderable part number, do not implement it.
+- **Return `None`** when the answer is the same every run and holds no part number:
+  the inventory was read and lists no chassis part number, or the CLI refused the
+  command (the account's role). The reported model is sent instead. Warn once per
+  host for a refusal, as `nxos_ssh` does.
+- **Raise `ValueError`** when the reply is empty or nothing in it parses. The runner
+  fails that device's run with a one-line warning naming the escapes, rather than
+  sending the reported model for one run and moving the device to another device
+  type.
+- **Let other errors propagate.** Transport errors and bugs are reported as they are
+  from any other getter: a bug keeps its traceback.
 
 **Tests**: cover the part number, the `None` cases and the raise cases in the
+driver's `test_driver.py`. Reference implementations: `nxos`, `nxos_ssh`.
+
+and the raise cases in the
 driver's `test_driver.py`. Reference implementations: `nxos`, `nxos_ssh`.
 
 ## Optional method: `get_network_instances`

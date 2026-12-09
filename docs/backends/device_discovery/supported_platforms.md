@@ -363,6 +363,16 @@ Drivers that implement the optional `get_interfaces_vlan_id()` getter report the
 | `junos` | Supported (EX / QFX switching, via NETCONF) — the L3 interface each VLAN names in the extensive `get-vlan-information` reply (`show vlans extensive`): `vlan.N` on non-ELS (`vlan-l3-interface`, state suffix stripped) and `irb.N` on ELS (`l2ng-l2rtb-vlan-l3-interface`). The VLAN tag is used, never the unit number or the internal VLAN index. Operational data only, so the discovery account needs no configuration-read permission (one extra RPC per poll). An L3 interface named by VLANs with different tags, or by a VLAN without a usable tag, is withheld. Routed subinterfaces such as `ae0.100` are not in the VLAN table and are not reported; MX bridge domains are not covered. Built from replies captured on an EX4550 (Junos 15.1) and a QFX5100 (Junos 21.4). |
 | other drivers | Not yet supported. Interfaces fall back to the SVI-name rule. Open an issue with a real-device output capture if you need it. |
 
+## Chassis part number
+
+Drivers that implement the optional `get_chassis_part_number()` getter report the chassis part number, which is sent as the device type model under the default `device_model_source: part_number` policy option. Diode can then bind the device to a NetBox device type whose part number it is. See the [device discovery README](./README.md#device-type-model-from-the-chassis-part-number) for the conditions and upgrade notes.
+
+| Driver | Status |
+|--------|--------|
+| `nxos` | Supported (Cisco NX-OS via NX-API) — the PID of the `Chassis` row of `show inventory`, for example `N9K-C93180YC-FX` where `get_facts()` reports `Nexus9000 C93180YC-FX Chassis`. One extra command per poll. |
+| `nxos_ssh` | Supported (Cisco NX-OS via SSH) — the same `Chassis` row, parsed with ntc-templates. One extra command per poll. A CLI that refuses `show inventory` keeps the reported model. |
+| other drivers | Send the model `get_facts()` reports. Drivers whose model is already the part number, such as `ios`, need nothing more. |
+
 ## Querying supported drivers at runtime
 
 device-discovery exposes its effective driver list via its capabilities endpoint, on the port in the agent's `device-discovery startup` log line (`--port`), or the `port` you set on the backend:

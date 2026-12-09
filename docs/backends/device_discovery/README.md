@@ -140,7 +140,7 @@ Current supported options:
 | emit_prefix_vlan | str | Associate a derived `Prefix` with the VLAN of the interface the contributing address lives on: the VLAN ID the device reports for that interface where the driver supports it, else the one an SVI-style name states. One of `off` (default) or `svi-name`. Any scalar is read as its text, so a bare `on`, a number and a mistyped mode all resolve to `off` with a warning rather than erroring; a list or mapping is a policy error, as it is for snmp-discovery. See [Prefix](#prefix). |
 | emit_device_name | bool | Emit `Device.name` from the discovered device name — the hostname fact, or the fqdn fact under `device_name_source: fqdn`. Defaults to `True`. Set `False` to suppress the name on the matched device so continual discovery stops proposing a hostname rename when the discovered hostname differs from the NetBox name. **Only takes effect when the device is matchable another way** — a scope `netbox_id`, or `defaults.device.asset_tag`; otherwise the name is kept and a warning is logged, because `name` is a primary NetBox device matcher and dropping it unguarded would emit a device NetBox cannot resolve. Matching by `serial` alone does **not** qualify (`Device.serial` is not unique in NetBox). On a virtual-chassis stack only the master's name is suppressed; member names come from `stack_member_name_template`. Mirrors the snmp-discovery option of the same name. |
 | device_name_source | string | Fact used for `Device.name`: `hostname` (default) or `fqdn`. With `fqdn`, the fqdn fact is used only when it positively looks like a domain-qualified form of the hostname — no whitespace and, case-insensitively, the hostname followed by a dot and at least one more character. Anything else falls back to the hostname: placeholders such as `None` (junos), `Unknown` (ios family), `N/A` (paloalto) or ios's `<hostname>.not set`, an fqdn equal to the hostname, or a hostname that already contains a dot (several drivers blindly append the domain again, producing `rtr1.dc1.example.net.dc1.example.net`). Does not apply to virtual-chassis stacks: every member's name, the master's included, comes from `stack_member_name_template`. Note: Diode matches devices by name, so switching an existing deployment to `fqdn` creates new records unless the NetBox devices are renamed first. An unrecognized value logs a warning and resolves to `hostname`. |
-| device_model_source | string | Value sent as the device type model: `part_number` (default) or `reported`. With `part_number`, a driver that reads the chassis part number from the device inventory sends it in place of the model it reports, for example `N9K-C93180YC-FX` instead of `Nexus9000 C93180YC-FX Chassis`. NetBox Diode plugin 1.18.0 and later binds that model to an existing device type whose part number it is, such as a type imported from NDX or the community device-type library, instead of creating a new one. The `nxos` and `nxos_ssh` drivers read it today; the others send the model they report. When a driver's inventory has no chassis part number it sends the reported model; when the inventory cannot be read, that device's discovery fails with a warning naming this option rather than sending a different model for one run. `reported` always sends the model the driver reports, as before this option existed. A `defaults.device.model` still overrides both. On upgrade, devices whose driver reads a part number move to the device type that carries it, or to a new type named after it; the type they were on before keeps no devices. An unrecognized value logs a warning and resolves to `reported`. |
+| device_model_source | string | Value sent as the device type model: `part_number` (default) or `reported`. With `part_number`, a driver that reads the chassis part number from the device inventory sends it in place of the model it reports, so Diode can bind the device to a NetBox device type whose part number it is. See [Device type model from the chassis part number](#device-type-model-from-the-chassis-part-number) for the drivers, the conditions, what happens when the inventory cannot be read, and upgrade notes. `reported` always sends the model the driver reports, as before this option existed. An empty value is the default; any other unrecognized value logs a warning and resolves to `reported`. |
 
 #### Modules the device cannot identify
 
@@ -553,6 +553,29 @@ In this example:
 - The `credentials` section defines reusable credentials using the anchor `&ios_credentials`.
 - The `<<: *ios_credentials` alias is used to include the credentials in multiple devices within the `scope` section.
 
+## Device type model from the chassis part number
+
+Under the default `options.device_model_source: part_number`, a driver that reads the chassis part number from the device inventory sends it as the device type model, in place of the model it reports. A Nexus 93180YC-FX, for example, is sent as `N9K-C93180YC-FX` rather than `Nexus9000 C93180YC-FX Chassis`. [Supported Platforms](./supported_platforms.md#chassis-part-number) lists the drivers that read it; every other driver sends the model it reports.
+
+NetBox Diode plugin 1.18.0 and later binds that model to an existing device type whose part number it is, such as one imported from NDX or the community device-type library, and leaves that type's model as it is. It binds only when all of these hold; otherwise it creates a device type named after the part number:
+
+- the device type has the discovered device's manufacturer;
+- no device type of that manufacturer has the part number as its model, since a model match is tried first and wins;
+- exactly one device type of that manufacturer has that part number. With two or more, none is bound.
+
+The model is left alone in these cases:
+
+- A `defaults.device.model`, in the policy or in a target's `override_defaults`, wins, and the inventory is not read.
+- An inventory that lists no chassis part number, or a CLI that refuses the command (for example `% Permission denied for the role`), sends the model the driver reports. A refusal is logged once per device.
+- An inventory that cannot be read fails that device's discovery with a warning, rather than sending the reported model for one run and moving the device to another device type and back. To discover it anyway, pin the target's model with `override_defaults.device.model`, or set `device_model_source: reported` for the policy.
+
+Upgrading from a release without this option:
+
+- On their first run, devices whose driver reads a part number move to the device type that carries it, or to a new device type named after it. Whatever NetBox assigns by device type, such as config contexts, then follows the new type. Devices discovered by a policy with `reported`, or by an agent not yet upgraded, stay where they are.
+- To keep a device type you curated, set its part number to the chassis part number before upgrading. Devices then bind to it, as long as no other device type of that manufacturer has that part number or has it as its model.
+- Without catalog device types, the types created are named after the part number. If you import NDX or community-library types later, move the devices off the types discovery created and delete them, or the model match keeps winning over the catalog type.
+- To keep sending the models drivers report, set `device_model_source: reported`.
+
 ## Switch stacks / Virtual Chassis
 
 When a driver implements stack-member discovery and the target reports 2+ members with serials, device-discovery emits a NetBox `VirtualChassis` plus one `Device` per member, and routes each interface and IP address to the correct member based on the interface name prefix (e.g. `GigabitEthernet1/0/1` → member 1, `GigabitEthernet2/0/12` → member 2). Standalone switches, devices not in stack mode, and members without a serial (which Diode cannot resolve) fall back to the existing single-`Device` path with no change in behaviour.
@@ -640,7 +663,7 @@ The tables below show which fields are populated automatically from the device v
 | Field | Source | Notes |
 |-------|--------|-------|
 | Name | `get_facts()` → `hostname` | Auto-collected |
-| Model | Chassis part number, else `get_facts()` → `model` | Auto-collected. Drivers that read the chassis part number send it under the default `options.device_model_source: part_number`; others, or `reported`, send `get_facts()` → `model`. Overridable via `defaults.device.model` |
+| Model | Chassis part number, else `get_facts()` → `model` | Auto-collected. See [Device type model from the chassis part number](#device-type-model-from-the-chassis-part-number). Overridable via `defaults.device.model` |
 | Manufacturer | `get_facts()` → `vendor` | Auto-collected; overridable via `defaults.device.manufacturer` |
 | Platform | `get_facts()` → `os_version` + driver name | Format: `"<DRIVER> <os_version>"`, or `defaults.device.platform_name_template`. Overridable via `defaults.device.platform`. Use `platform_omit_version: true` to use only the driver name. `defaults.device.platform_parent` puts it under a parent platform |
 | Serial number | `get_facts()` → `serial_number` | Auto-collected |
