@@ -143,3 +143,72 @@ def test_blank_lines_around_the_device_line_are_not_counted(monkeypatch, caplog)
     [record] = [record for record in caplog.records if "before the JSON" in record.getMessage()]
     assert record.levelno == logging.WARNING
     assert "opens with 1 line before the JSON, skipped: SB: Permission denied. drbg_instantiate failed" in record.getMessage()
+
+
+# ---------------------------------------------------------------------------
+# get_chassis_part_number
+# ---------------------------------------------------------------------------
+
+_FIXED_SWITCH_INVENTORY = """\
+NAME: "Chassis",  DESCR: "Nexus9000 C93180YC-FX Chassis"
+PID: N9K-C93180YC-FX     ,  VID: V04 ,  SN: FDO00000001
+
+NAME: "Slot 1",  DESCR: "48x10/25G + 6x40/100G Ethernet Module"
+PID: N9K-C93180YC-FX     ,  VID: V04 ,  SN: FDO00000001
+
+NAME: "Fan 1",  DESCR: "Nexus9000 C93180YC-FX Chassis Fan Module"
+PID: NXA-FAN-30CFM-B     ,  VID: N/A ,  SN: N/A
+"""
+
+
+def _part_number_driver(mock_dir: Path) -> NXOSSSHDriver:
+    driver = object.__new__(NXOSSSHDriver)
+    driver.hostname = "test-host"
+    driver.device = FakeCLIDevice(mock_dir)
+    return driver
+
+
+def _write_inventory(tmp_path: Path, text: str) -> Path:
+    (tmp_path / "show_inventory.txt").write_text(text, encoding="utf-8")
+    return tmp_path
+
+
+def test_chassis_part_number_from_a_fixed_switch(tmp_path):
+    """The Chassis row's PID, with the quotes NX-OS prints around names removed."""
+    mock_dir = _write_inventory(tmp_path, _FIXED_SWITCH_INVENTORY)
+    assert _part_number_driver(mock_dir).get_chassis_part_number() == "N9K-C93180YC-FX"
+
+
+def test_chassis_part_number_from_a_modular_chassis():
+    """A modular chassis answers with the chassis PID, not a slot's."""
+    mock_dir = Path(__file__).parent / "mock_data" / "test_get_modules" / "fabric_modules"
+    assert _part_number_driver(mock_dir).get_chassis_part_number() == "N9K-C9508"
+
+
+def test_chassis_part_number_none_without_a_chassis_row(tmp_path):
+    """An inventory that lists no chassis is a stable answer: None."""
+    mock_dir = _write_inventory(
+        tmp_path,
+        'NAME: "Slot 1",  DESCR: "Supervisor Module"\nPID: N9K-SUP-A     ,  VID: V01 ,  SN: FOC00000002\n',
+    )
+    assert _part_number_driver(mock_dir).get_chassis_part_number() is None
+
+
+@pytest.mark.parametrize("reply", ["", "% Invalid command at '^' marker.\n"])
+def test_chassis_part_number_raises_when_nothing_parses(tmp_path, reply):
+    """An empty or error reply means the inventory was not read."""
+    mock_dir = _write_inventory(tmp_path, reply)
+    with pytest.raises(ValueError, match="show inventory"):
+        _part_number_driver(mock_dir).get_chassis_part_number()
+
+
+def test_chassis_part_number_raises_when_the_command_fails(tmp_path, monkeypatch):
+    """A session error reaches the runner, which fails the device."""
+    driver = _part_number_driver(tmp_path)
+
+    def broken(*args, **kwargs):
+        raise OSError("session closed")
+
+    monkeypatch.setattr(driver, "_send_command", broken)
+    with pytest.raises(OSError, match="session closed"):
+        driver.get_chassis_part_number()

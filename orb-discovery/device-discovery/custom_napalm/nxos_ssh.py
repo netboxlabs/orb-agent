@@ -658,3 +658,18 @@ class NXOSSSHDriver(NapalmNXOSSSHDriver):
     def get_modules(self) -> dict | None:
         """Return Module / ModuleBay inventory for Cisco Nexus via SSH CLI."""
         return _nxos_ssh_get_modules_impl(self)
+
+    def get_chassis_part_number(self) -> str | None:
+        """
+        Return the PID of the ``show inventory`` Chassis row, e.g. ``N9K-C93180YC-FX``.
+
+        None when the inventory lists no chassis PID. Raises when the
+        command fails or nothing in its reply parses (an error message
+        included), so the runner can tell an unreadable inventory from a
+        chassis without a PID.
+        """
+        output = self._send_command("show inventory") or ""
+        rows = parse_output(platform="cisco_nxos", command="show inventory", data=output)
+        if not rows:
+            raise ValueError("show inventory returned no rows")
+        return _nxos_ssh_chassis_pid(rows)
