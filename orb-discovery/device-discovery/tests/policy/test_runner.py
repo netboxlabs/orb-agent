@@ -307,6 +307,7 @@ def test_run_device_with_discovered_driver(
         mock_driver_instance = MagicMock()
         mock_get_driver.return_value.return_value = mock_driver_instance
         mock_driver_instance.get_facts.return_value = {"hostname": "router1", "model": "SampleModel"}
+        mock_driver_instance.get_chassis_part_number.return_value = None
         mock_driver_instance.get_interfaces.return_value = {"eth0": "up"}
         mock_driver_instance.get_interfaces_ip.return_value = {"eth0": "192.168.1.1"}
 
@@ -498,9 +499,10 @@ def test_metrics_during_policy_lifecycle(
         patch("device_discovery.policy.runner.get_metric", side_effect=mock_get_metric),
         patch.object(policy_runner.scheduler, "start"),
         patch.object(policy_runner.scheduler, "add_job"),
-        patch("device_discovery.policy.runner.get_network_driver"),
+        patch("device_discovery.policy.runner.get_network_driver") as mock_get_driver,
         patch("device_discovery.client.Client.ingest"),
     ):
+        mock_get_driver.return_value.return_value.get_chassis_part_number.return_value = None
 
         # Test setup - should increment active_policies
         policy_runner.setup("test_policy", sample_config, sample_scopes, run_store)
@@ -750,6 +752,7 @@ def test_collect_device_data_returns_entity_count(policy_runner):
 
     fake_device = MagicMock()
     fake_device.get_facts.return_value = {"hostname": "router1"}
+    fake_device.get_chassis_part_number.return_value = None
     fake_device.get_interfaces.return_value = {}
     fake_device.get_interfaces_ip.return_value = {}
     fake_device.get_vlans.return_value = {}
@@ -1085,6 +1088,7 @@ def test_collect_device_data_includes_interfaces_vlans(
         mock_driver_instance = MagicMock()
         mock_get_driver.return_value.return_value = mock_driver_instance
         mock_driver_instance.get_facts.return_value = {"hostname": "router1", "model": "SampleModel"}
+        mock_driver_instance.get_chassis_part_number.return_value = None
         mock_driver_instance.get_interfaces.return_value = {}
         mock_driver_instance.get_interfaces_ip.return_value = {}
         mock_driver_instance.get_vlans.return_value = {"10": {"name": "DATA", "interfaces": []}}
@@ -1117,6 +1121,7 @@ def test_collect_device_data_handles_interfaces_vlans_failure(
         mock_driver_instance = MagicMock()
         mock_get_driver.return_value.return_value = mock_driver_instance
         mock_driver_instance.get_facts.return_value = {"hostname": "router1", "model": "SampleModel"}
+        mock_driver_instance.get_chassis_part_number.return_value = None
         mock_driver_instance.get_interfaces.return_value = {}
         mock_driver_instance.get_interfaces_ip.return_value = {}
         mock_driver_instance.get_vlans.return_value = {}
@@ -1175,6 +1180,7 @@ def test_collect_device_data_keeps_the_target_optional_args(policy_runner):
 
     fake_device = MagicMock()
     fake_device.get_facts.return_value = {"hostname": "router1"}
+    fake_device.get_chassis_part_number.return_value = None
     fake_device.get_interfaces.return_value = {}
     fake_device.get_interfaces_ip.return_value = {}
     fake_device.get_vlans.return_value = {}
@@ -1209,6 +1215,7 @@ def test_collect_device_data_closes_the_session_before_ingest(policy_runner):
 
     fake_device = MagicMock()
     fake_device.get_facts.return_value = {"hostname": "router1", "serial_number": "ABC123"}
+    fake_device.get_chassis_part_number.return_value = None
     fake_device.get_interfaces.return_value = {}
     fake_device.get_interfaces_ip.return_value = {}
     fake_device.get_vlans.return_value = {}
@@ -1237,6 +1244,7 @@ def _run_with_facts(policy_runner, run_store, facts):
 
     fake_device = MagicMock()
     fake_device.get_facts.return_value = facts
+    fake_device.get_chassis_part_number.return_value = None
     fake_device.get_interfaces.return_value = {}
     fake_device.get_interfaces_ip.return_value = {}
     fake_device.get_vlans.return_value = {}

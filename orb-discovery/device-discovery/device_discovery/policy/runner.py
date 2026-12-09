@@ -105,6 +105,10 @@ logger = logging.getLogger(__name__)
 # EXCLUDED: Client().ingest runs inside the same catch-all, so widening this
 # would relabel a dead Diode endpoint as a per-host connection failure and
 # send the operator hunting devices while ingestion is down.
+class PartNumberUnreadableError(Exception):
+    """The driver could not read the chassis part number sent as the device type model."""
+
+
 _EXPECTED_TARGET_FAILURES = (
     ConnectionException,
     NetmikoAuthenticationException,
@@ -118,6 +122,7 @@ _EXPECTED_TARGET_FAILURES = (
     NetconfTransportError,
     NetconfSessionError,
     DriverMismatchError,
+    PartNumberUnreadableError,
 )
 
 
@@ -431,6 +436,7 @@ class PolicyRunner:
                 "netbox_id": scope.netbox_id,
                 "target_hostname": sanitized_hostname,
             }
+            self._apply_chassis_part_number(config, device, data, sanitized_hostname)
             # Only retrieve config if at least one capture flag is enabled
             if config.options and (
                 config.options.capture_running_config
@@ -501,6 +507,50 @@ class PolicyRunner:
                 scope.driver = None
             raise error
         return facts
+
+    def _apply_chassis_part_number(
+        self,
+        config: Config,
+        device,
+        data: dict,
+        sanitized_hostname: str,
+    ) -> None:
+        """
+        Send the driver's chassis part number as the device type model, unless the policy opts out.
+
+        Drivers without get_chassis_part_number() are skipped silently, and
+        a driver answering None (no chassis part number in an inventory it
+        read) keeps the reported model. A failure to read it fails the
+        device: falling back would send the reported model on that run
+        only, moving the device to another device type and back.
+        """
+        options = config.options
+        if options is not None and options.device_model_source != "part_number":
+            return
+        get_chassis_part_number = getattr(device, "get_chassis_part_number", None)
+        if not callable(get_chassis_part_number):
+            return
+        hint = "Set options.device_model_source: reported to send the model the device reports."
+        try:
+            part_number = get_chassis_part_number()
+        except Exception as e:
+            raise PartNumberUnreadableError(
+                f"chassis part number unreadable: {flatten_message(e)}. {hint}"
+            ) from e
+        if part_number is None:
+            return
+        if not isinstance(part_number, str):
+            raise PartNumberUnreadableError(
+                f"chassis part number unreadable: the driver returned "
+                f"{type(part_number).__name__}, not a string. {hint}"
+            )
+        part_number = part_number.strip()
+        if part_number:
+            logger.debug(
+                f"Policy {self.name}, Hostname {sanitized_hostname}: "
+                f"sending chassis part number {part_number!r} as the device type model"
+            )
+            data["device"]["model"] = part_number
 
     def _collect_interfaces_vlan_id(
         self,

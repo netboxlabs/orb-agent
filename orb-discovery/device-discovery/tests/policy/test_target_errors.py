@@ -32,6 +32,7 @@ from netmiko.exceptions import NetmikoAuthenticationException, NetmikoTimeoutExc
 from device_discovery.discovery import DriverMismatchError
 from device_discovery.policy.runner import (
     _EXPECTED_TARGET_FAILURES,
+    PartNumberUnreadableError,
     _is_expected_target_failure,
 )
 
@@ -56,6 +57,7 @@ def test_tuple_membership_is_a_conscious_choice():
         NetconfTransportError,
         NetconfSessionError,
         DriverMismatchError,
+        PartNumberUnreadableError,
     )
 
 
