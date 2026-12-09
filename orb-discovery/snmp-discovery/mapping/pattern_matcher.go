@@ -2,7 +2,6 @@ package mapping
 
 import (
 	"fmt"
-	"log/slog"
 	"regexp"
 
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/config"
@@ -17,11 +16,10 @@ type CompiledPattern struct {
 // PatternMatcher handles interface name pattern matching with caching
 type PatternMatcher struct {
 	compiledPatterns []CompiledPattern
-	logger           *slog.Logger
 }
 
 // NewPatternMatcher creates a PatternMatcher with pre-compiled patterns
-func NewPatternMatcher(patterns []config.InterfacePattern, logger *slog.Logger) (*PatternMatcher, error) {
+func NewPatternMatcher(patterns []config.InterfacePattern) (*PatternMatcher, error) {
 	compiled := make([]CompiledPattern, 0, len(patterns))
 
 	for i, pattern := range patterns {
@@ -35,42 +33,18 @@ func NewPatternMatcher(patterns []config.InterfacePattern, logger *slog.Logger) 
 		})
 	}
 
-	return &PatternMatcher{
-		compiledPatterns: compiled,
-		logger:           logger,
-	}, nil
+	return &PatternMatcher{compiledPatterns: compiled}, nil
 }
 
-// MatchInterfaceType matches interface name against patterns with priority-aware logic
-// Returns matched type or empty string if no match
-func (pm *PatternMatcher) MatchInterfaceType(interfaceName string, userPatternCount int) string {
-	if len(pm.compiledPatterns) == 0 {
-		return ""
-	}
+// userPatterns returns the compiled user patterns, which come first.
+func (pm *PatternMatcher) userPatterns(userPatternCount int) []CompiledPattern {
+	return pm.compiledPatterns[:min(userPatternCount, len(pm.compiledPatterns))]
+}
 
-	// Separate user patterns from built-in patterns
-	userPatterns := pm.compiledPatterns[:userPatternCount]
-	builtinPatterns := pm.compiledPatterns[userPatternCount:]
-
-	// Priority 1: Check user patterns first
-	if len(userPatterns) > 0 {
-		if matchedType := pm.findBestMatch(interfaceName, userPatterns); matchedType != "" {
-			pm.logger.Debug("matched interface with user pattern",
-				"interface", interfaceName,
-				"type", matchedType)
-			return matchedType
-		}
-	}
-
-	// Priority 2: Check built-in patterns only if no user pattern matched
-	if matchedType := pm.findBestMatch(interfaceName, builtinPatterns); matchedType != "" {
-		pm.logger.Debug("matched interface with built-in pattern",
-			"interface", interfaceName,
-			"type", matchedType)
-		return matchedType
-	}
-
-	return ""
+// builtinPatterns returns the compiled built-in patterns, which follow the
+// user patterns.
+func (pm *PatternMatcher) builtinPatterns(userPatternCount int) []CompiledPattern {
+	return pm.compiledPatterns[min(userPatternCount, len(pm.compiledPatterns)):]
 }
 
 // findBestMatch finds the most specific (longest) match in a pattern list

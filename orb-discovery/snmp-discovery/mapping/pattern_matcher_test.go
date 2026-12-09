@@ -2,7 +2,6 @@
 package mapping
 
 import (
-	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -11,14 +10,12 @@ import (
 )
 
 func TestNewPatternMatcher(t *testing.T) {
-	logger := slog.Default()
-
 	t.Run("Valid patterns compile successfully", func(t *testing.T) {
 		patterns := []config.InterfacePattern{
 			{Match: `^Gi\d+`, Type: "1000base-t"},
 			{Match: `^Te\d+`, Type: "10gbase-x-sfpp"},
 		}
-		matcher, err := NewPatternMatcher(patterns, logger)
+		matcher, err := NewPatternMatcher(patterns)
 		assert.NoError(t, err)
 		assert.NotNil(t, matcher)
 		assert.Equal(t, 2, len(matcher.compiledPatterns))
@@ -29,7 +26,7 @@ func TestNewPatternMatcher(t *testing.T) {
 			{Match: `^Gi\d+`, Type: "1000base-t"},
 			{Match: `[invalid(`, Type: "10gbase-x-sfpp"}, // Invalid regex
 		}
-		matcher, err := NewPatternMatcher(patterns, logger)
+		matcher, err := NewPatternMatcher(patterns)
 		assert.Error(t, err)
 		assert.Nil(t, matcher)
 		assert.Contains(t, err.Error(), "failed to compile pattern 1")
@@ -37,109 +34,64 @@ func TestNewPatternMatcher(t *testing.T) {
 
 	t.Run("Empty patterns creates empty matcher", func(t *testing.T) {
 		patterns := []config.InterfacePattern{}
-		matcher, err := NewPatternMatcher(patterns, logger)
+		matcher, err := NewPatternMatcher(patterns)
 		assert.NoError(t, err)
 		assert.NotNil(t, matcher)
 		assert.Equal(t, 0, len(matcher.compiledPatterns))
 	})
 }
 
-func TestPatternMatcher_MatchInterfaceType(t *testing.T) {
-	logger := slog.Default()
+// Name matching as the resolver applies it to a port that reports no speed:
+// user patterns first, the longest match within each list, case-sensitive.
+func TestResolveInterfaceType_PatternMatching(t *testing.T) {
+	resolve := func(t *testing.T, user []config.InterfacePattern, name string) string {
+		t.Helper()
+		matcher, err := NewPatternMatcher(MergePatterns(user, true))
+		assert.NoError(t, err)
+		return ResolveInterfaceType(name, name, "6", nil, "other", matcher, len(user))
+	}
 
 	t.Run("User pattern overrides built-in pattern", func(t *testing.T) {
-		// User wants all GigabitEthernet to be 10gbase-t instead of default 1000base-t
-		userPatterns := []config.InterfacePattern{
-			{Match: `^GigabitEthernet\d+`, Type: "10gbase-t"},
-		}
-		merged := MergePatterns(userPatterns, true)
-		matcher, err := NewPatternMatcher(merged, logger)
-		assert.NoError(t, err)
-
-		matchedType := matcher.MatchInterfaceType("GigabitEthernet0/1", 1)
-		assert.Equal(t, "10gbase-t", matchedType, "User pattern should override built-in")
+		user := []config.InterfacePattern{{Match: `^GigabitEthernet\d+`, Type: "10gbase-t"}}
+		assert.Equal(t, "10gbase-t", resolve(t, user, "GigabitEthernet0/1"))
 	})
 
 	t.Run("Built-in pattern matches when no user pattern", func(t *testing.T) {
-		merged := MergePatterns(nil, true)
-		matcher, err := NewPatternMatcher(merged, logger)
-		assert.NoError(t, err)
-
-		matchedType := matcher.MatchInterfaceType("GigabitEthernet0/1", 0)
-		assert.Equal(t, "1000base-t", matchedType, "Built-in pattern should match")
+		assert.Equal(t, "1000base-t", resolve(t, nil, "GigabitEthernet0/1"))
 	})
 
 	t.Run("Most specific match wins within user patterns", func(t *testing.T) {
-		userPatterns := []config.InterfacePattern{
-			{Match: `^Gi`, Type: "1000base-t"},                    // Less specific
-			{Match: `^GigabitEthernet\d+/\d+`, Type: "10gbase-t"}, // More specific
+		user := []config.InterfacePattern{
+			{Match: `^Gi`, Type: "1000base-t"},
+			{Match: `^GigabitEthernet\d+/\d+`, Type: "10gbase-t"},
 		}
-		merged := MergePatterns(userPatterns, true)
-		matcher, err := NewPatternMatcher(merged, logger)
-		assert.NoError(t, err)
-
-		matchedType := matcher.MatchInterfaceType("GigabitEthernet0/1", 2)
-		assert.Equal(t, "10gbase-t", matchedType, "More specific pattern should win")
+		assert.Equal(t, "10gbase-t", resolve(t, user, "GigabitEthernet0/1"))
 	})
 
 	t.Run("Most specific match wins within built-in patterns", func(t *testing.T) {
-		merged := MergePatterns(nil, true)
-		matcher, err := NewPatternMatcher(merged, logger)
-		assert.NoError(t, err)
-
-		// TenGig pattern is more specific than Te pattern in built-ins
-		matchedType := matcher.MatchInterfaceType("TenGigabitEthernet0/1", 0)
-		assert.Equal(t, "10gbase-x-sfpp", matchedType, "Built-in most specific should win")
+		assert.Equal(t, "10gbase-x-sfpp", resolve(t, nil, "TenGigabitEthernet0/1"))
 	})
 
-	t.Run("No match returns empty string", func(t *testing.T) {
-		userPatterns := []config.InterfacePattern{
-			{Match: `^Gi\d+`, Type: "1000base-t"},
-		}
-		merged := MergePatterns(userPatterns, true)
-		matcher, err := NewPatternMatcher(merged, logger)
-		assert.NoError(t, err)
-
-		matchedType := matcher.MatchInterfaceType("UnknownInterface", 1)
-		assert.Equal(t, "", matchedType, "No match should return empty string")
-	})
-
-	t.Run("Empty interface name returns empty string", func(t *testing.T) {
-		merged := MergePatterns(nil, true)
-		matcher, err := NewPatternMatcher(merged, logger)
-		assert.NoError(t, err)
-
-		matchedType := matcher.MatchInterfaceType("", 0)
-		assert.Equal(t, "", matchedType)
+	t.Run("No match falls back to the default", func(t *testing.T) {
+		user := []config.InterfacePattern{{Match: `^Gi\d+`, Type: "1000base-t"}}
+		assert.Equal(t, "other", resolve(t, user, "UnknownInterface"))
+		assert.Equal(t, "other", resolve(t, nil, ""))
 	})
 
 	t.Run("Case sensitive matching", func(t *testing.T) {
-		userPatterns := []config.InterfacePattern{
-			{Match: `^Gi\d+`, Type: "1000base-t"},
-		}
-		merged := MergePatterns(userPatterns, true)
-		matcher, err := NewPatternMatcher(merged, logger)
-		assert.NoError(t, err)
-
-		// Should not match lowercase
-		matchedType := matcher.MatchInterfaceType("gi0/1", 1)
-		assert.Equal(t, "", matchedType, "Pattern matching should be case sensitive")
-
-		// Should match uppercase
-		matchedType = matcher.MatchInterfaceType("Gi0/1", 1)
-		assert.Equal(t, "1000base-t", matchedType)
+		user := []config.InterfacePattern{{Match: `^Gi\d+`, Type: "10gbase-t"}}
+		assert.Equal(t, "other", resolve(t, user, "gi0/1"))
+		assert.Equal(t, "10gbase-t", resolve(t, user, "Gi0/1"))
 	})
 }
 
 func TestPatternMatcher_findBestMatch(t *testing.T) {
-	logger := slog.Default()
-
 	t.Run("Longer match wins", func(t *testing.T) {
 		patterns := []config.InterfacePattern{
 			{Match: `^Gi`, Type: "type1"},
 			{Match: `^GigabitEthernet`, Type: "type2"},
 		}
-		matcher, err := NewPatternMatcher(patterns, logger)
+		matcher, err := NewPatternMatcher(patterns)
 		assert.NoError(t, err)
 
 		matchedType := matcher.findBestMatch("GigabitEthernet0/1", matcher.compiledPatterns)
@@ -148,7 +100,7 @@ func TestPatternMatcher_findBestMatch(t *testing.T) {
 
 	t.Run("Empty patterns returns empty string", func(t *testing.T) {
 		patterns := []config.InterfacePattern{}
-		matcher, err := NewPatternMatcher(patterns, logger)
+		matcher, err := NewPatternMatcher(patterns)
 		assert.NoError(t, err)
 
 		matchedType := matcher.findBestMatch("GigabitEthernet0/1", matcher.compiledPatterns)
@@ -204,10 +156,8 @@ func TestMergePatterns(t *testing.T) {
 }
 
 func TestBuiltInPatterns(t *testing.T) {
-	logger := slog.Default()
-
 	// Create matcher with only built-in patterns
-	matcher, err := NewPatternMatcher(DefaultInterfacePatterns, logger)
+	matcher, err := NewPatternMatcher(DefaultInterfacePatterns)
 	assert.NoError(t, err)
 
 	tests := []struct {

@@ -278,13 +278,13 @@ func getEthernetInterfaceType(speed *int64) string {
 	return ""
 }
 
-// ResolveInterfaceType determines interface type using 6-tier priority system:
-// 0. Subinterface detection (highest priority - structural)
-// 1. User-defined patterns
-// 2. SNMP ifType mapping
+// ResolveInterfaceType determines interface type, first match wins:
+// 0. Subinterface detection (structural)
+// 1. User-defined patterns (only the user's own)
+// 2. Ethernet speed, then a LAG name on ifType 53 (propVirtual), then the
+// SNMP ifType mapping
 // 3. Built-in patterns
-// 4. Speed-based detection (for Ethernet)
-// 5. Default fallback
+// 4. Default fallback
 //
 // ifName is the interface's IF-MIB ifName, which can dispute a dot in an
 // interfaceName taken from ifDescr. Empty when the walk carries none.
@@ -324,9 +324,11 @@ func ResolveInterfaceType(
 		}
 	}
 
-	// Tier 1: User-defined patterns (highest priority for non-subinterfaces)
+	// Tier 1: User-defined patterns (highest priority for non-subinterfaces).
+	// Only the user's own: a built-in pattern matched here would come before
+	// speed for every name the user's patterns leave alone.
 	if patternMatcher != nil && userPatternCount > 0 {
-		if matchedType := patternMatcher.MatchInterfaceType(interfaceName, userPatternCount); matchedType != "" {
+		if matchedType := patternMatcher.findBestMatch(interfaceName, patternMatcher.userPatterns(userPatternCount)); matchedType != "" {
 			return matchedType
 		}
 	}
@@ -339,25 +341,24 @@ func ResolveInterfaceType(
 			}
 		}
 	}
+	// Some platforms report an aggregate as propVirtual rather than
+	// ieee8023adLag; a LAG name says which it is.
+	if ifType == ifTypePropVirtual && patternMatcher != nil &&
+		patternMatcher.findBestMatch(interfaceName, patternMatcher.builtinPatterns(userPatternCount)) == netboxLagType {
+		return netboxLagType
+	}
 	if netboxType, found := InterfaceTypeMap[ifType]; found {
 		return netboxType
 	}
 
 	// Tier 3: Built-in patterns (vendor defaults)
 	if patternMatcher != nil {
-		// Match only built-in patterns by passing empty string to check all patterns after user patterns
-		allPatterns := patternMatcher.compiledPatterns
-		if len(allPatterns) > userPatternCount {
-			builtinPatterns := allPatterns[userPatternCount:]
-			if matchedType := patternMatcher.findBestMatch(interfaceName, builtinPatterns); matchedType != "" {
-				return matchedType
-			}
+		if matchedType := patternMatcher.findBestMatch(interfaceName, patternMatcher.builtinPatterns(userPatternCount)); matchedType != "" {
+			return matchedType
 		}
 	}
 
-	// Tier 4: Speed-based detection (already checked in Tier 2 for Ethernet)
-
-	// Tier 5: Default fallback
+	// Tier 4: Default fallback
 	if defaultInterfaceType != "" {
 		return defaultInterfaceType
 	}
