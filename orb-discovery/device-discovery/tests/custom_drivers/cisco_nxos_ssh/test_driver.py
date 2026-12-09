@@ -194,9 +194,34 @@ def test_chassis_part_number_none_without_a_chassis_row(tmp_path):
     assert _part_number_driver(mock_dir).get_chassis_part_number() is None
 
 
-@pytest.mark.parametrize("reply", ["", "% Invalid command at '^' marker.\n"])
+def test_chassis_part_number_none_when_the_chassis_pid_is_blank(tmp_path):
+    """A Chassis row without a PID reads as no part number."""
+    mock_dir = _write_inventory(
+        tmp_path,
+        'NAME: "Chassis",  DESCR: "Nexus9000 C93180YC-FX Chassis"\nPID:      ,  VID: V04 ,  SN: FDO00000001\n',
+    )
+    assert _part_number_driver(mock_dir).get_chassis_part_number() is None
+
+
+@pytest.mark.parametrize(
+    "reply", ["% Permission denied for the role\n", "\n% Invalid command at '^' marker.\n"]
+)
+def test_chassis_part_number_none_when_the_cli_refuses(tmp_path, reply, caplog):
+    """A refusal is the same every run (an account's role), so the reported model is kept, with a warning."""
+    mock_dir = _write_inventory(tmp_path, reply)
+    driver = _part_number_driver(mock_dir)
+    driver.hostname = f"refused-{len(reply)}"
+    with caplog.at_level(logging.WARNING, logger="custom_napalm.nxos_ssh"):
+        assert driver.get_chassis_part_number() is None
+        assert driver.get_chassis_part_number() is None
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1, "warn once per host, not every run"
+    assert reply.strip() in warnings[0].getMessage()
+
+
+@pytest.mark.parametrize("reply", ["", "Unexpected banner text\n"])
 def test_chassis_part_number_raises_when_nothing_parses(tmp_path, reply):
-    """An empty or error reply means the inventory was not read."""
+    """An empty or unrecognised reply means the inventory was not read."""
     mock_dir = _write_inventory(tmp_path, reply)
     with pytest.raises(ValueError, match="show inventory"):
         _part_number_driver(mock_dir).get_chassis_part_number()

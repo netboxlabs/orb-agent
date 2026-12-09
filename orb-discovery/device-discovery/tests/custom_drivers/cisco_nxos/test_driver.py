@@ -83,13 +83,23 @@ def test_chassis_part_number_is_the_chassis_row_pid():
     assert _part_number_driver(mock_dir).get_chassis_part_number() == "N9K-C9504"
 
 
-def test_chassis_part_number_single_row_inventory(tmp_path):
-    """NX-API sends a one-row table as a mapping, not a list."""
-    (tmp_path / "show_inventory.json").write_text(
-        json.dumps({"TABLE_inv": {"ROW_inv": {"name": "Chassis", "productid": "N9K-C93180YC-FX"}}}),
-        encoding="utf-8",
-    )
-    assert _part_number_driver(tmp_path).get_chassis_part_number() == "N9K-C93180YC-FX"
+def test_chassis_part_number_single_row_inventory():
+    """NX-API sends a one-row table as a mapping, quotes the name but not the PID, and is asked for JSON."""
+    driver = _part_number_driver(Path("unused"))
+    driver.device = MagicMock()
+    driver.device.show.return_value = {
+        "TABLE_inv": {
+            "ROW_inv": {
+                "name": '"Chassis"',
+                "desc": '"Nexus9000 C93180YC-FX Chassis"',
+                "productid": "N9K-C93180YC-FX",
+                "vendorid": "V04",
+                "serialnum": "FDO00000001",
+            }
+        }
+    }
+    assert driver.get_chassis_part_number() == "N9K-C93180YC-FX"
+    driver.device.show.assert_called_once_with("show inventory", raw_text=False)
 
 
 def test_chassis_part_number_none_without_a_chassis_row(tmp_path):

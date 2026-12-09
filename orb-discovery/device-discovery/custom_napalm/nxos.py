@@ -632,9 +632,10 @@ class NXOSDriver(NapalmNXOSDriver):
         """
         Return the PID of the ``show inventory`` Chassis row, e.g. ``N9K-C93180YC-FX``.
 
-        None when the inventory lists no chassis PID. Raises when the
-        command fails or returns no rows, so the runner can tell an
-        unreadable inventory from a chassis without a PID.
+        None when the inventory lists no chassis PID. Raises ValueError when
+        the reply has no rows, so the runner can tell an unreadable inventory
+        from a chassis without a PID. NX-API errors propagate, as they do from
+        NAPALM's get_facts, which reads the same inventory.
         """
         payload = self.device.show("show inventory", raw_text=False)
         rows = _flatten_table(payload, "TABLE_inv", "ROW_inv")

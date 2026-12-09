@@ -571,6 +571,9 @@ def nxos_row_to_switchport_info(row: dict) -> SwitchportInfo:
 _preamble_warned: set[tuple[str, str]] = set()
 _PREAMBLE_SAMPLE_CHARS = 200
 
+# Hosts whose CLI refused ``show inventory``: warned once, then logged at DEBUG.
+_inventory_refusal_warned: set[str] = set()
+
 
 def _json_document(reply: str, command: str, host: str) -> str:
     """
@@ -663,13 +666,25 @@ class NXOSSSHDriver(NapalmNXOSSSHDriver):
         """
         Return the PID of the ``show inventory`` Chassis row, e.g. ``N9K-C93180YC-FX``.
 
-        None when the inventory lists no chassis PID. Raises when the
-        command fails or nothing in its reply parses (an error message
-        included), so the runner can tell an unreadable inventory from a
-        chassis without a PID.
+        None when the inventory lists no chassis PID, or when the CLI refuses
+        the command (a ``%`` reply such as ``% Permission denied for the
+        role``): a refusal comes from the account's role, so it is the same
+        every run. Raises ValueError when the reply is empty or nothing in it
+        parses, so the runner can tell an unreadable inventory from a chassis
+        without a PID. NAPALM's own get_facts tolerates both.
         """
         output = self._send_command("show inventory") or ""
         rows = parse_output(platform="cisco_nxos", command="show inventory", data=output)
-        if not rows:
-            raise ValueError("show inventory returned no rows")
-        return _nxos_ssh_chassis_pid(rows)
+        if rows:
+            return _nxos_ssh_chassis_pid(rows)
+        first_line = next((line.strip() for line in output.splitlines() if line.strip()), "")
+        if first_line.startswith("%"):
+            level = logging.DEBUG if self.hostname in _inventory_refusal_warned else logging.WARNING
+            _inventory_refusal_warned.add(self.hostname)
+            logger.log(
+                level,
+                "%s: show inventory refused (%s); sending the reported model",
+                self.hostname, first_line[:_PREAMBLE_SAMPLE_CHARS],
+            )
+            return None
+        raise ValueError("show inventory returned no rows")
