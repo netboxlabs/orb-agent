@@ -529,5 +529,5 @@ its own page.
 > ```
 
 See [Netprobe input](netprobe.md) for the test types (`ping`, `tcp`,
-`http`, `doh`), the per-target keys, the timing settings and the HTTP response
-checks.
+`http`, `doh`, `dns`), the per-target keys, the timing settings and the HTTP
+response checks.
