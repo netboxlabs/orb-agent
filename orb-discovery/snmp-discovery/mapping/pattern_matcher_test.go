@@ -122,7 +122,7 @@ func TestMergePatterns(t *testing.T) {
 		// Built-in patterns should follow
 		hasBuiltin := false
 		for i := 1; i < len(merged); i++ {
-			if merged[i].Match == `^(HundredGig|Hu)\S+` {
+			if merged[i].Match == `^(HundredGig(E|abitEthernet)|Hu)\s?\d\S*` {
 				hasBuiltin = true
 				break
 			}
@@ -145,7 +145,7 @@ func TestMergePatterns(t *testing.T) {
 
 		assert.Greater(t, len(merged), 0, "Should have built-in patterns")
 		// First pattern should be a built-in
-		assert.Equal(t, `^(HundredGig|Hu)\S+`, merged[0].Match)
+		assert.Equal(t, `^(HundredGig(E|abitEthernet)|Hu)\s?\d\S*`, merged[0].Match)
 	})
 
 	t.Run("Empty user patterns without defaults", func(t *testing.T) {

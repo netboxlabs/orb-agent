@@ -47,6 +47,30 @@ func (pm *PatternMatcher) builtinPatterns(userPatternCount int) []CompiledPatter
 	return pm.compiledPatterns[min(userPatternCount, len(pm.compiledPatterns)):]
 }
 
+// bestBuiltin returns the built-in pattern with the longest match for name;
+// on equal lengths the earlier pattern wins, as in findBestMatch.
+func (pm *PatternMatcher) bestBuiltin(name string, userPatternCount int) (CompiledPattern, bool) {
+	var best CompiledPattern
+	bestLength := 0
+	for _, compiled := range pm.builtinPatterns(userPatternCount) {
+		if match := compiled.Pattern.FindString(name); len(match) > bestLength {
+			best, bestLength = compiled, len(match)
+		}
+	}
+	return best, bestLength > 0
+}
+
+// matchBuiltin returns the type of the built-in pattern that best matches
+// name, and the slowest rate in Mbps that the name states, or 0 when it
+// states none.
+func (pm *PatternMatcher) matchBuiltin(name string, userPatternCount int) (patternType string, minRateMbps int64) {
+	compiled, ok := pm.bestBuiltin(name, userPatternCount)
+	if !ok {
+		return "", 0
+	}
+	return compiled.Type, builtinMinRateMbps[compiled.Pattern.String()]
+}
+
 // findBestMatch finds the most specific (longest) match in a pattern list
 func (pm *PatternMatcher) findBestMatch(interfaceName string, patterns []CompiledPattern) string {
 	bestMatchLength := 0
