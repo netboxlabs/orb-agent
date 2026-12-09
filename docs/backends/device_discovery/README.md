@@ -556,12 +556,14 @@ In this example:
 
 The device type model is the `model` the driver's `get_facts()` reports, unless `defaults.device.model` (in the policy or in a target's `override_defaults`) pins one. Where a platform reports a description that no catalog device type carries, the driver reports the chassis's orderable part number from the device inventory instead. A Nexus 93180YC-FX, for example, is sent as `N9K-C93180YC-FX` rather than `Nexus9000 C93180YC-FX Chassis`, and an Aruba 6300M as `JL658A` rather than `6300M 24-port SFP+ 4-port SFP56`. [Supported Platforms](./supported_platforms.md#chassis-part-number) lists these drivers. Drivers whose reported model already matches catalog device types, such as `ios` (`C9300-48P`) and `junos` (`MX480`), are unchanged.
 
-NetBox Diode plugin 1.18.0 and later binds a part number to an existing device type that carries it, such as one imported from NDX or the community device-type library, and leaves that type's model as it is. Matches by model and by slug are tried first, and win:
+NetBox Diode plugin 1.18.0 and later binds a part number to an existing device type that carries it, such as one imported from NDX or the community device-type library, and leaves that type's model as it is. In order, for device types of the discovered device's manufacturer:
 
-- a device type of that manufacturer whose model is the part number is matched by model;
-- a device type whose slug is the part number in slug form, such as `n9k-c93180yc-fx`, is matched by slug. If it has that manufacturer and carries the part number, the device is bound to it and its model is left as it is. Otherwise its model is renamed to the part number.
+1. A device type whose model is the part number is used.
+2. A device type whose slug is the part number in slug form, such as `n9k-c93180yc-fx`, is used. Unless it carries the part number, its model is renamed to the part number.
+3. The one device type that carries the part number is used. Device types named after a placeholder such as `Unknown` are not counted.
+4. If none, or two or more, carry it, the plugin creates a device type named after the part number.
 
-Failing those, the device is bound to the one device type of its manufacturer that carries the part number. Device types whose model is blank or a placeholder such as `Unknown` are not counted. When no device type of that manufacturer carries the part number, or two or more do, the plugin creates a device type named after the part number.
+The plugin's [matching criteria](https://github.com/netboxlabs/diode-netbox-plugin/blob/develop/docs/matching-criteria-documentation.md) give the full rules.
 
 These drivers send the model the device reports when the part number cannot be read: the firmware does not support the command, its reply cannot be read, or, over SSH, the account's role may not run it. That is logged as a warning once per device. An inventory that lists no chassis part number sends the reported model too. To send another model for a device, pin it with `override_defaults.device.model` on a scope entry for that address (on a subnet or range entry the override applies to every address in it).
 
@@ -570,7 +572,7 @@ Upgrading from a release that sent the reported model:
 - Upgrade the Diode plugin to 1.18.0 or later first. An older plugin binds nothing by part number, so these devices get a device type named after the part number, and that type's model match keeps winning over the catalog type after the plugin is upgraded.
 - On their first run, these devices move to the device type that carries their part number, or to a new device type named after it. Whatever NetBox assigns by device type, such as config contexts, then follows the new type.
 - A device that two agents discover, one upgraded and one not, moves between the two device types on alternate runs. Upgrade agents that share devices together.
-- To keep a device type you curated, set its part number to the chassis part number before upgrading. Devices then bind to it, as long as no other device type has the part number as its model or its slug, and no other device type of that manufacturer carries that part number.
+- To keep a device type you curated, set its part number to the chassis part number before upgrading. Devices then bind to it, as long as no other device type of that manufacturer has the part number as its model, or in slug form as its slug, or carries that part number.
 - Without catalog device types, the types created are named after the part number. If you import NDX or community-library types later, move the devices off the types discovery created and delete them, or the model match keeps winning over the catalog type. Renaming such a type is not enough: its slug still matches, and the plugin renames it back.
 - To keep the previous model for a device, pin it with `override_defaults.device.model`.
 
