@@ -1,6 +1,8 @@
 """Tests for the NXOSDriver subclass — VLAN-association coverage only."""
 
+import json
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -54,3 +56,64 @@ class TestNXOSDriver(BaseDriverTest):
         """get_modules() must exist on NXOSDriver after this batch lands."""
         assert hasattr(NXOSDriver, "get_modules")
         assert callable(getattr(NXOSDriver, "get_modules"))
+
+
+# ---------------------------------------------------------------------------
+# get_chassis_part_number
+# ---------------------------------------------------------------------------
+
+
+def _part_number_driver(mock_dir: Path) -> NXOSDriver:
+    driver = object.__new__(NXOSDriver)
+    driver.hostname = "test-host"
+    driver.device = FakeJsonRpcDevice(mock_dir)
+    return driver
+
+
+def _write_inventory(tmp_path: Path, rows: list[dict]) -> Path:
+    (tmp_path / "show_inventory.json").write_text(
+        json.dumps({"TABLE_inv": {"ROW_inv": rows}}), encoding="utf-8"
+    )
+    return tmp_path
+
+
+def test_chassis_part_number_is_the_chassis_row_pid():
+    """The PID of the inventory's Chassis row, without NX-API's quotes."""
+    mock_dir = Path(__file__).parent / "mock_data" / "test_get_modules" / "normal"
+    assert _part_number_driver(mock_dir).get_chassis_part_number() == "N9K-C9504"
+
+
+def test_chassis_part_number_single_row_inventory(tmp_path):
+    """NX-API sends a one-row table as a mapping, not a list."""
+    (tmp_path / "show_inventory.json").write_text(
+        json.dumps({"TABLE_inv": {"ROW_inv": {"name": "Chassis", "productid": "N9K-C93180YC-FX"}}}),
+        encoding="utf-8",
+    )
+    assert _part_number_driver(tmp_path).get_chassis_part_number() == "N9K-C93180YC-FX"
+
+
+def test_chassis_part_number_none_without_a_chassis_row(tmp_path):
+    """An inventory that lists no chassis is a stable answer: None."""
+    mock_dir = _write_inventory(tmp_path, [{"name": '"Slot 1"', "productid": '"N9K-SUP-A"'}])
+    assert _part_number_driver(mock_dir).get_chassis_part_number() is None
+
+
+def test_chassis_part_number_none_when_the_chassis_pid_is_blank(tmp_path):
+    """A Chassis row without a PID reads as no part number."""
+    mock_dir = _write_inventory(tmp_path, [{"name": '"Chassis"', "productid": '""'}])
+    assert _part_number_driver(mock_dir).get_chassis_part_number() is None
+
+
+def test_chassis_part_number_raises_on_an_empty_reply(tmp_path):
+    """No inventory rows at all means it was not read, not that there is no chassis."""
+    with pytest.raises(ValueError, match="show inventory"):
+        _part_number_driver(tmp_path).get_chassis_part_number()
+
+
+def test_chassis_part_number_raises_when_the_command_fails(tmp_path):
+    """NX-API errors reach the runner, which fails the device."""
+    driver = _part_number_driver(tmp_path)
+    driver.device = MagicMock()
+    driver.device.show.side_effect = RuntimeError("NX-API down")
+    with pytest.raises(RuntimeError, match="NX-API down"):
+        driver.get_chassis_part_number()

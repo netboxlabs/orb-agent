@@ -627,3 +627,17 @@ class NXOSDriver(NapalmNXOSDriver):
         only when neither a slot bay nor a transceiver was recognized.
         """
         return _nxos_get_modules_impl(self)
+
+    def get_chassis_part_number(self) -> str | None:
+        """
+        Return the PID of the ``show inventory`` Chassis row, e.g. ``N9K-C93180YC-FX``.
+
+        None when the inventory lists no chassis PID. Raises when the
+        command fails or returns no rows, so the runner can tell an
+        unreadable inventory from a chassis without a PID.
+        """
+        payload = self.device.show("show inventory", raw_text=False)
+        rows = _flatten_table(payload, "TABLE_inv", "ROW_inv")
+        if not rows:
+            raise ValueError("show inventory returned no rows")
+        return _nxos_chassis_pid(rows)
