@@ -348,7 +348,7 @@ def test_get_facts_never_sends_a_line_card_part_number(tmp_path):
 
 
 def test_chassis_members_keep_the_product_name_when_subsystems_fail(caplog):
-    """A failed subsystems read keeps each member's VSF product name rather than failing the stack."""
+    """Without get_facts' subsystems, a failed read keeps each member's VSF product name, with a warning."""
     import logging
     from unittest.mock import MagicMock
 
@@ -366,3 +366,32 @@ def test_chassis_members_keep_the_product_name_when_subsystems_fail(caplog):
     with caplog.at_level(logging.DEBUG, logger="custom_napalm.aruba_aoscx"):
         result = _aoscx_get_chassis_members_impl(driver)
     assert [m["model"] for m in result["members"]] == ["6300M 24G 4SFP56"]
+    assert any(r.levelno == logging.WARNING and "subsystems" in r.getMessage() for r in caplog.records)
+
+
+def test_chassis_members_reuse_the_subsystems_get_facts_read(tmp_path):
+    """Members take their part numbers from get_facts' read, so a failing second read cannot flip them."""
+    import json
+
+    from custom_napalm.aruba_aoscx import _aoscx_get_chassis_members_impl
+
+    src = Path(__file__).parent / "mock_data" / "test_get_chassis_members" / "mixed_model_vsf_part_numbers"
+    for f in src.glob("*.json"):
+        (tmp_path / f.name).write_text(f.read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "system.json").write_text(json.dumps({"hostname": "cx-vsf1"}), encoding="utf-8")
+    driver = TestAOSCXDriver()._build_driver(tmp_path)
+    assert driver.get_facts()["model"] == "JL661A"
+
+    reads = []
+    real_get = driver._get
+
+    def get(path):
+        reads.append(path)
+        if path.startswith("system/subsystems"):
+            raise RuntimeError("HTTP 500")
+        return real_get(path)
+
+    driver._get = get
+    members = _aoscx_get_chassis_members_impl(driver)["members"]
+    assert [m["model"] for m in members] == ["JL661A", "JL659A", "6300M 24G 4SFP56"]
+    assert not [p for p in reads if p.startswith("system/subsystems")], "no second subsystems read"
