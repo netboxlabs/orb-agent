@@ -410,8 +410,9 @@ must be an `http://` or `https://` URL.
 | `qtype` | str | `A` | The query type. Case insensitive. |
 | `http_method` | str | `POST` | `GET` or `POST` only. |
 
-`qname` must be a valid DNS name: at most 253 characters, with no empty label,
-no label longer than 63 and no label that starts with `#`. A trailing dot is
+`qname` must be a valid DNS name: at most 250 characters (DNS allows 253, but
+the query is built in a buffer that a longer name overruns), with no empty
+label, no label longer than 63 and no label that starts with `#`. A trailing dot is
 accepted and removed. The root, `.`, is valid; other names made only of dots,
 such as `..`, are not. `qtype` must be a DNS query type the binary knows.
 
