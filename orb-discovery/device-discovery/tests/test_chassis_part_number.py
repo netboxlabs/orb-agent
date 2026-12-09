@@ -24,10 +24,10 @@ PID = "N9K-C93180YC-FX"
 REPORTED = "Nexus9000 C93180YC-FX Chassis"
 
 
-def _runner(**options) -> PolicyRunner:
+def _runner(defaults: Defaults | None = None, **options) -> PolicyRunner:
     runner = PolicyRunner()
     runner.name = "test-policy"
-    runner.config = Config(defaults=Defaults(), options=Options(**options))
+    runner.config = Config(defaults=defaults or Defaults(), options=Options(**options))
     return runner
 
 
@@ -42,7 +42,7 @@ def _data() -> dict:
 
 
 def _apply(runner: PolicyRunner, dev, data: dict) -> None:
-    runner._apply_chassis_part_number(runner.config, dev, data, "sw1")
+    runner._apply_chassis_part_number(runner.config, dev, data["device"], "sw1")
 
 
 # ---------------------------------------------------------------------------
@@ -97,15 +97,40 @@ def test_no_part_number_keeps_the_reported_model(value):
     assert data["device"]["model"] == REPORTED
 
 
-def test_driver_error_fails_the_run_and_names_the_opt_out():
+@pytest.mark.parametrize("pinned", ["Nexus 93180YC-FX", "  Nexus 93180YC-FX "])
+def test_pinned_model_skips_the_driver(pinned):
+    """A model pinned in defaults wins anyway, so the inventory is not read and cannot fail the device."""
+    dev = _device(side_effect=ValueError("show inventory returned no rows"))
+    data = _data()
+    _apply(_runner(Defaults(device=DeviceParameters(model=pinned))), dev, data)
+    dev.get_chassis_part_number.assert_not_called()
+
+
+def test_blank_pinned_model_still_reads_the_part_number():
+    """A blank pinned model pins nothing: translation ignores it, so the part number is still read."""
+    data = _data()
+    _apply(_runner(Defaults(device=DeviceParameters(model="  "))), _device(PID), data)
+    assert data["device"]["model"] == PID
+
+
+def test_unreadable_inventory_fails_the_run_and_names_the_escapes():
     """An unreadable inventory fails the device rather than flipping its model."""
     data = _data()
     with pytest.raises(PartNumberUnreadableError) as excinfo:
-        _apply(_runner(), _device(side_effect=RuntimeError("boom")), data)
+        _apply(_runner(), _device(side_effect=ValueError("show inventory returned no rows")), data)
     message = str(excinfo.value)
-    assert "boom" in message
+    assert "show inventory returned no rows" in message
+    assert "override_defaults" in message
     assert "device_model_source: reported" in message
     assert data["device"]["model"] == REPORTED
+
+
+@pytest.mark.parametrize("error", [OSError("session closed"), KeyError("productid"), RuntimeError("boom")])
+def test_other_driver_errors_propagate_unchanged(error):
+    """Transport errors and driver bugs keep their own type, so bugs stay loud and the opt-out is not suggested."""
+    with pytest.raises(type(error)) as excinfo:
+        _apply(_runner(), _device(side_effect=error), _data())
+    assert excinfo.value is error
 
 
 def test_non_string_part_number_fails_the_run():

@@ -75,6 +75,11 @@ from device_discovery.policy.run import RunStatus, RunStore
 configure_default_logging()
 logger = logging.getLogger(__name__)
 
+
+class PartNumberUnreadableError(Exception):
+    """The driver could not read the chassis part number sent as the device type model."""
+
+
 # Per-target failures that are routine in a discovery sweep rather than bugs:
 # a host that is alive on the scanned port but is not a manageable device.
 # These log as ONE WARNING with no traceback; everything else keeps ERROR plus
@@ -105,10 +110,6 @@ logger = logging.getLogger(__name__)
 # EXCLUDED: Client().ingest runs inside the same catch-all, so widening this
 # would relabel a dead Diode endpoint as a per-host connection failure and
 # send the operator hunting devices while ingestion is down.
-class PartNumberUnreadableError(Exception):
-    """The driver could not read the chassis part number sent as the device type model."""
-
-
 _EXPECTED_TARGET_FAILURES = (
     ConnectionException,
     NetmikoAuthenticationException,
@@ -426,9 +427,11 @@ class PolicyRunner:
                     },
                 )
 
+            facts = self._checked_facts(device, scope, config)
+            self._apply_chassis_part_number(config, device, facts, sanitized_hostname)
             data = {
                 "driver": scope.driver,
-                "device": self._checked_facts(device, scope, config),
+                "device": facts,
                 "interface": device.get_interfaces(),
                 "interface_ip": device.get_interfaces_ip(),
                 "defaults": config.defaults,
@@ -436,7 +439,6 @@ class PolicyRunner:
                 "netbox_id": scope.netbox_id,
                 "target_hostname": sanitized_hostname,
             }
-            self._apply_chassis_part_number(config, device, data, sanitized_hostname)
             # Only retrieve config if at least one capture flag is enabled
             if config.options and (
                 config.options.capture_running_config
@@ -512,28 +514,39 @@ class PolicyRunner:
         self,
         config: Config,
         device,
-        data: dict,
+        facts: dict,
         sanitized_hostname: str,
     ) -> None:
         """
         Send the driver's chassis part number as the device type model, unless the policy opts out.
 
-        Drivers without get_chassis_part_number() are skipped silently, and
-        a driver answering None (no chassis part number in an inventory it
-        read) keeps the reported model. A failure to read it fails the
-        device: falling back would send the reported model on that run
-        only, moving the device to another device type and back.
+        Skipped when the policy opts out, when defaults.device.model pins the
+        model (it wins in translation anyway), and for drivers without
+        get_chassis_part_number(). A driver answering None (no chassis part
+        number in an inventory it read) keeps the reported model. A ValueError
+        (an inventory it could not read) fails the device: falling back would
+        send the reported model on that run only, moving the device to another
+        device type and back. Any other error propagates unchanged, so
+        transport failures and driver bugs are reported as they are anywhere
+        else in the collection.
         """
         options = config.options
         if options is not None and options.device_model_source != "part_number":
             return
+        pinned = config.defaults.device.model if config.defaults and config.defaults.device else None
+        if pinned and pinned.strip():
+            return
         get_chassis_part_number = getattr(device, "get_chassis_part_number", None)
         if not callable(get_chassis_part_number):
             return
-        hint = "Set options.device_model_source: reported to send the model the device reports."
+        hint = (
+            "To discover it anyway, pin its model with override_defaults.device.model, "
+            "or set options.device_model_source: reported for the whole policy "
+            "(its other devices then send their reported model too)."
+        )
         try:
             part_number = get_chassis_part_number()
-        except Exception as e:
+        except ValueError as e:
             raise PartNumberUnreadableError(
                 f"chassis part number unreadable: {flatten_message(e)}. {hint}"
             ) from e
@@ -550,7 +563,7 @@ class PolicyRunner:
                 f"Policy {self.name}, Hostname {sanitized_hostname}: "
                 f"sending chassis part number {part_number!r} as the device type model"
             )
-            data["device"]["model"] = part_number
+            facts["model"] = part_number
 
     def _collect_interfaces_vlan_id(
         self,
