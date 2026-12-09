@@ -344,7 +344,10 @@ drivers without it are silently skipped and fall back to the SVI-name rule.
 
 **Tests**: add `mock_data/test_get_interfaces_vlan_id/<scenario>/` fixtures —
 `BaseDriverTest.test_get_interfaces_vlan_id` auto-discovers them, validates the
-shape, and compares against `expected_res## Optional method: `get_chassis_part_number`
+shape, and compares against `expected_result.json` when present. Reference
+implementations: `mikrotik_routeros`, `brocade_fastiron`, `junos`.
+
+## Optional method: `get_chassis_part_number`
 
 A driver MAY implement `get_chassis_part_number() -> str | None` to report the
 chassis's orderable part number (Cisco's PID, e.g. `N9K-C93180YC-FX`). Under the
@@ -361,20 +364,17 @@ model.
   nothing. Implement it only after checking captures from the platform; if the
   platform reports no orderable part number, do not implement it.
 - **Return `None`** when the answer is the same every run and holds no part number:
-  the inventory was read and lists no chassis part number, or the CLI refused the
-  command (the account's role). The reported model is sent instead. Warn once per
-  host for a refusal, as `nxos_ssh` does.
-- **Raise `ValueError`** when the reply is empty or nothing in it parses. The runner
-  fails that device's run with a one-line warning naming the escapes, rather than
-  sending the reported model for one run and moving the device to another device
-  type.
+  the inventory was read and lists no chassis part number, or the CLI denied the
+  command to the account's role. The reported model is sent instead. Warn once per
+  host for a denial, as `nxos_ssh` does.
+- **Raise `ValueError`** when the reply is empty, nothing in it parses, or it is an
+  error other than a permission denial. The runner fails that device's run with a
+  one-line warning naming the escapes, rather than sending the reported model for one
+  run and moving the device to another device type.
 - **Let other errors propagate.** Transport errors and bugs are reported as they are
   from any other getter: a bug keeps its traceback.
 
 **Tests**: cover the part number, the `None` cases and the raise cases in the
-driver's `test_driver.py`. Reference implementations: `nxos`, `nxos_ssh`.
-
-and the raise cases in the
 driver's `test_driver.py`. Reference implementations: `nxos`, `nxos_ssh`.
 
 ## Optional method: `get_network_instances`
