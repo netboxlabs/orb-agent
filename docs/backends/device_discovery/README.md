@@ -570,10 +570,10 @@ These drivers send the model the device reports when the part number cannot be r
 Upgrading from a release that sent the reported model:
 
 - Upgrade the Diode plugin to 1.18.0 or later first. An older plugin binds nothing by part number, so these devices get a device type named after the part number, and that type's model match keeps winning over the catalog type after the plugin is upgraded.
-- On their first run, these devices move to the device type that carries their part number, or to a new device type named after it. Whatever NetBox assigns by device type, such as config contexts, then follows the new type.
+- On their first run, these devices move to the device type the list above picks, which can be a new one named after the part number. Whatever NetBox assigns by device type, such as config contexts, then follows the new type.
 - A device that two agents discover, one upgraded and one not, moves between the two device types on alternate runs. Upgrade agents that share devices together.
 - To keep a device type you curated, set its part number to the chassis part number before upgrading. Devices then bind to it, as long as no other device type of that manufacturer has the part number as its model, or in slug form as its slug, or carries that part number.
-- Without catalog device types, the types created are named after the part number. If you import NDX or community-library types later, move the devices off the types discovery created and delete them, or the model match keeps winning over the catalog type. Renaming such a type is not enough: its slug still matches, and the plugin renames it back.
+- Without catalog device types, the types created are named after the part number. If you later import NDX or community-library types whose model is not the part number, move the devices off the types discovery created and delete them, or the model match keeps winning over the catalog type. Renaming them is not enough: their slug still matches, and the plugin renames them back. A catalog type whose model is the part number is the same device type as the one discovery created (NetBox allows one per manufacturer and model), so keep that one.
 - To keep the previous model for a device, pin it with `override_defaults.device.model`.
 
 ## Switch stacks / Virtual Chassis
