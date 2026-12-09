@@ -534,7 +534,7 @@ class PolicyRunner:
         if options is not None and options.device_model_source != "part_number":
             return
         pinned = config.defaults.device.model if config.defaults and config.defaults.device else None
-        if pinned and pinned.strip():
+        if pinned:
             return
         get_chassis_part_number = getattr(device, "get_chassis_part_number", None)
         if not callable(get_chassis_part_number):

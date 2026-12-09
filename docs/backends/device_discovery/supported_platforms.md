@@ -370,7 +370,7 @@ Drivers that implement the optional `get_chassis_part_number()` getter report th
 | Driver | Status |
 |--------|--------|
 | `nxos` | Supported (Cisco NX-OS via NX-API) — the PID of the `Chassis` row of `show inventory`, for example `N9K-C93180YC-FX` where `get_facts()` reports `Nexus9000 C93180YC-FX Chassis`. One extra command per poll. |
-| `nxos_ssh` | Supported (Cisco NX-OS via SSH) — the same `Chassis` row, parsed with ntc-templates. One extra command per poll. A CLI that refuses `show inventory` keeps the reported model. |
+| `nxos_ssh` | Supported (Cisco NX-OS via SSH) — the same `Chassis` row, parsed with ntc-templates. One extra command per poll. A role that may not run `show inventory` keeps the reported model. |
 | other drivers | Send the model `get_facts()` reports. Drivers whose model is already the part number, such as `ios`, need nothing more. |
 
 ## Querying supported drivers at runtime
