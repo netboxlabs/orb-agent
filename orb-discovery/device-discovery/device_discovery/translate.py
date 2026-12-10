@@ -880,15 +880,15 @@ def _emit_vlans_and_stubs(
 
 def _emit_l2vpns(entities: list[Entity], data: dict, defaults: Defaults, options: Options) -> None:
     """
-    Append the L2VPNs of get_l2vpns() and their VLAN terminations.
+    Append the L2VPNs of get_l2vpns() and their VLAN and interface terminations.
 
     Gated here as well as in the runner, like the discovered VRFs. After the
-    VLANs, which the terminations refer to.
+    VLANs and interfaces, which the terminations refer to.
     """
     if not options.discover_l2vpns:
         return
     vlan_cache = _build_vlan_cache(data.get("vlan") or {}, defaults)
-    entities.extend(build_discovered_l2vpns(data.get("l2vpns"), vlan_cache, defaults))
+    entities.extend(build_discovered_l2vpns(data.get("l2vpns"), vlan_cache, defaults, list(entities)))
 
 
 def translate_data(data: dict) -> Iterable[Entity]:

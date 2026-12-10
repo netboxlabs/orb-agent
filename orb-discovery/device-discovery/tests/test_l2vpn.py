@@ -189,3 +189,42 @@ def test_vlans_are_optional_and_cleaned() -> None:
     assert entities[2].l2vpn_termination.assigned_object_vlan.vid == 20
     assert build_discovered_l2vpns(None, cache, Defaults()) == []
     assert build_discovered_l2vpns({}, cache, Defaults()) == []
+
+
+def _interface_terminations(entities):
+    return [
+        (e.l2vpn_termination.l2vpn.name, e.l2vpn_termination.assigned_object_interface.name)
+        for e in entities
+        if e.HasField("l2vpn_termination") and e.l2vpn_termination.HasField("assigned_object_interface")
+    ]
+
+
+def test_interfaces_terminate_their_l2vpn() -> None:
+    """An interface attached to a service directly: a termination on the interface."""
+    payload = {
+        "20500": {"name": "cust-a", "type": "spb", "vlans": [], "interfaces": ["1/5", "1/5", "1/99", 7]},
+        "10010": {"name": "users", "type": "spb", "vlans": [10], "interfaces": []},
+    }
+    entities = list(translate_data(_data(l2vpns=payload)))
+    assert _interface_terminations(entities) == [("cust-a", "1/5")]
+    termination = next(
+        e.l2vpn_termination for e in entities if e.HasField("l2vpn_termination") and e.l2vpn_termination.l2vpn.name == "cust-a"
+    )
+    interface = next(e.interface for e in entities if e.HasField("interface"))
+    assert termination.l2vpn.identifier == 20500
+    assert termination.assigned_object_interface.device.name == interface.device.name == "switch1"
+    assert termination.assigned_object_interface.type == interface.type
+    assert [e.l2vpn.name for e in entities if e.HasField("l2vpn")] == ["users", "cust-a"]
+
+
+def test_interface_of_two_l2vpns_gets_no_termination(caplog) -> None:
+    """NetBox allows an interface one termination: none rather than one picked."""
+    payload = {
+        "20500": {"name": "cust-a", "type": "spb", "interfaces": ["1/5"]},
+        "20501": {"name": "cust-b", "type": "spb", "interfaces": ["1/5"]},
+    }
+    with caplog.at_level(logging.WARNING, logger="device_discovery.l2vpn"):
+        entities = list(translate_data(_data(l2vpns=payload)))
+    assert _interface_terminations(entities) == []
+    assert [e.l2vpn.name for e in entities if e.HasField("l2vpn")] == ["cust-a", "cust-b"]
+    assert any("member of 2 L2VPNs (cust-a, cust-b)" in r.getMessage() for r in caplog.records)
