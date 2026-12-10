@@ -475,6 +475,7 @@ class PolicyRunner:
                     )
             self._collect_modules(config, device, data, sanitized_hostname)
             self._collect_network_instances(config, device, data, sanitized_hostname)
+            self._collect_l2vpns(config, device, data, sanitized_hostname)
 
         # Ingest after the session closes: it waits on a lock shared by
         # every job, and the device should not hold a session meanwhile.
@@ -618,6 +619,34 @@ class PolicyRunner:
                 f"Policy {self.name}, Hostname {sanitized_hostname}: "
                 f"Error getting network instances: {flatten_message(e)}. "
                 "Continuing without VRF data."
+            )
+
+    def _collect_l2vpns(
+        self,
+        config: Config,
+        device: Any,
+        data: dict,
+        sanitized_hostname: str,
+    ) -> None:
+        """
+        Call the driver's optional get_l2vpns() when discover_l2vpns is enabled.
+
+        Gated by config.options.discover_l2vpns (False is a no-op). A driver
+        without the getter is a no-op too; one that raises is logged at
+        WARNING and discovery continues without L2VPN data.
+        """
+        if not (config.options and config.options.discover_l2vpns):
+            return
+        get_l2vpns = getattr(device, "get_l2vpns", None)
+        if not callable(get_l2vpns):
+            return
+        try:
+            data["l2vpns"] = get_l2vpns()
+        except Exception as e:
+            logger.warning(
+                f"Policy {self.name}, Hostname {sanitized_hostname}: "
+                f"Error getting L2VPNs: {flatten_message(e)}. "
+                "Continuing without L2VPN data."
             )
 
     def _log_target_failure(self, sanitized_hostname: str, error: Exception) -> None:

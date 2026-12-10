@@ -827,6 +827,14 @@ class Options(WarnUnknownKeys):
             "keep the configured defaults. Default False."
         ),
     )
+    discover_l2vpns: bool = Field(
+        default=False,
+        description=(
+            "Discover L2VPNs from the device via the driver's get_l2vpns() "
+            "and terminate each on the VLANs the device maps to it. "
+            "Default False."
+        ),
+    )
     emit_lag_membership: bool = Field(
         default=True,
         description=(

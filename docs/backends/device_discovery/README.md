@@ -36,6 +36,8 @@ When the `discover_modules` policy option is enabled, device-discovery additiona
 
 When the `discover_vrfs` policy option is enabled, device-discovery emits a `VRF` entity for each VRF configured on the device and attaches it to the IP addresses and prefixes of the interfaces inside that VRF — see [VRFs](#vrfs) below. Defaults to `false`, so existing operators see zero behaviour change.
 
+When the `discover_l2vpns` policy option is enabled, device-discovery emits an `L2VPN` entity for each layer 2 service the driver reports and an `L2VPNTermination` for each VLAN the device maps to it — see [L2VPNs](#l2vpns) below. Defaults to `false`, so existing operators see zero behaviour change.
+
 On drivers that report link-aggregation membership, interfaces that are members of a link aggregation carry a `lag` reference to their aggregate interface — see [LAG membership](#lag-membership) below. On by default; set `emit_lag_membership: false` to opt out.
 
 ## Configuration
@@ -132,6 +134,7 @@ Current supported options:
 | discover_modules | str | Controls emission of `Module` / `ModuleBay` entities. One of `off` (default — no modules emitted, zero behaviour change), `linecards` (one Module per chassis slot on a modular target — line cards, supervisors, etc.; transceiver sub-bays and device-rooted optics both skipped), or `full` (linecards plus one Module per transceiver sub-bay or device-rooted optic; interfaces carry a `module=` ref to the transceiver they're connected to). An optic with no slot, linecard or FRU module above it — the whole inventory on a fixed-port target, or the fixed ports on a chassis whose only module is an uplink — is discovered too, as a device-rooted `ModuleBay`. Only drivers that implement `get_modules()` populate module data — see the [supported platforms page](./supported_platforms.md#modules--modulebays). See [Modules / ModuleBays](#modules--modulebays) for the emission shape and current sub-bay rendering trade-off. |
 | propagate_defaults_to_prefix_scope | bool | When `True` AND no explicit `defaults.prefix.scope_*` is set, `defaults.site` cascades to `Prefix.scope_site` (the literal placeholder `"undefined"` is skipped) and `defaults.location` cascades to `Prefix.scope_location`. Defaults to `False`. Setting any explicit `defaults.prefix.scope_*` puts the operator in "explicit mode" and the cascade is skipped wholesale. |
 | discover_vrfs | bool | When `True`, discovers VRFs from the device via the driver's `get_network_instances()` and attaches each VRF to the IP addresses and prefixes of its member interfaces. A discovered VRF takes precedence over the `defaults.*.vrf` / `vrf_ipv4` / `vrf_ipv6` settings for those interfaces; interfaces in the default routing table keep the configured defaults. Defaults to `False`. Only drivers that implement `get_network_instances()` populate VRF data — see the [supported platforms page](./supported_platforms.md#vrfs). See [VRFs](#vrfs) for filtering rules and route-distinguisher handling. |
+| discover_l2vpns | bool | When `True`, discovers L2VPNs from the device via the driver's optional `get_l2vpns()` and terminates each on the VLANs the device maps to it. Defaults to `False`. Only drivers that implement `get_l2vpns()` report L2VPNs. See [L2VPNs](#l2vpns). |
 | emit_lag_membership | bool | **Defaults to `true`.** Set `lag` on each link-aggregation member port to its aggregate interface, from the driver's `get_interfaces_lag()`. Set `false` to leave `lag` unset and skip the driver call. Only drivers that implement `get_interfaces_lag()` report membership — see the [supported platforms page](./supported_platforms.md#lag-membership). See [LAG membership](#lag-membership). Mirrors the snmp-discovery option of the same name. |
 | emit_host_prefixes | bool | Derive a `Prefix` from IPv4 `/32` and IPv6 `/128` addresses. Defaults to `False`: a host prefix only restates the address, which is already emitted as an `IPAddress` entity, so no prefix is derived for them. Set `True` to restore them, e.g. when loopback `/32`s are deliberately tracked as prefixes in NetBox. IPv6 link-local prefixes (`fe80::/10`) are never derived and are unaffected by this option. See [Prefix](#prefix). |
 | emit_prefixes | bool | Derive a `Prefix` from the discovered IP addresses. Defaults to `True`; set `False` to send no prefixes, for example when they are planned in NetBox. |
@@ -674,6 +677,29 @@ Management VRFs (e.g. Cisco `Mgmt-vrf`, Junos `mgmt_junos`) are real VRFs and ar
 **Route distinguisher.** The `rd` field is set only when the device reports a real value. Devices without MPLS routinely report an empty or placeholder RD — those stay off the wire, so the VRF matches a NetBox VRF record whose RD is empty rather than creating one with a bogus RD. Note the Diode reconciliation caveat: an ingested VRF without an RD only matches NetBox VRFs whose RD is unset. If a VRF with the same name already exists in NetBox **with** an RD configured, the first discovery cycle creates a separate RD-less VRF record alongside it (subsequent cycles converge on the RD-less record). If you pre-seed VRFs in NetBox and want discovery to match them, either leave their RD unset or make sure the device reports the same RD.
 
 **Supported drivers.** VRF discovery is available on drivers that implement `get_network_instances()` — see the [supported platforms page](./supported_platforms.md#vrfs) for the current list. On drivers without support, enabling the option logs a warning per cycle and discovery continues without VRF data.
+
+## L2VPNs
+
+When the `discover_l2vpns` policy option is enabled (defaults to `false`) and the driver implements the optional `get_l2vpns()` getter, device-discovery emits a NetBox `L2VPN` per layer 2 service of the device and an `L2VPNTermination` for each VLAN the device maps to that service. The getter returns the services keyed by their identifier (a VNI, an I-SID, …):
+
+```python
+{"10010": {"name": "users", "type": "spb", "vlans": [10]}}
+```
+
+| NetBox | Source |
+|--------|--------|
+| L2VPN name | `name` |
+| L2VPN type | `type`, one of NetBox's L2VPN types (`vxlan`, `vxlan-evpn`, `vpls`, `spb`, …) |
+| L2VPN identifier | the key |
+| Termination | one per VLAN ID in `vlans` |
+
+**One L2VPN for every device.** NetBox L2VPN names are unique and Diode matches an L2VPN by its name, so devices that report a service under the same name terminate their VLANs on one L2VPN. The slug is left to NetBox, so an L2VPN that already exists keeps its own.
+
+**Terminations follow the VLANs.** A termination refers to the VLAN exactly as the `VLAN` entity of the same cycle does, with the `defaults.vlan` group and tenant, and NetBox allows one termination per VLAN. Devices whose VLANs resolve to the same NetBox VLAN therefore share one termination; devices with VLANs of their own (a VLAN group per site, for instance) add one termination each. A VLAN `get_vlans()` did not report gets no termination.
+
+**What is skipped, with a warning.** A service without a name, with a type NetBox does not have, or a second service of the same name on one device.
+
+**Removing a mapping.** When a VLAN leaves a service between discovery cycles, its termination in NetBox is not removed automatically — the same Diode limitation noted for LAG membership above. Delete it in NetBox manually.
 
 ## What NAPALM Collects Automatically
 

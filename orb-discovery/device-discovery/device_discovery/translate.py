@@ -30,6 +30,7 @@ from netboxlabs.diode.sdk.ingester import (
 
 from device_discovery.device_name import apply_device_name_emission
 from device_discovery.interface import build_interface_entities
+from device_discovery.l2vpn import build_discovered_l2vpns
 from device_discovery.lag import apply_interface_lags
 from device_discovery.platform_naming import render_platform_name
 from device_discovery.policy.models import (
@@ -877,6 +878,19 @@ def _emit_vlans_and_stubs(
                 already_emitted.add(stub.vid)
 
 
+def _emit_l2vpns(entities: list[Entity], data: dict, defaults: Defaults, options: Options) -> None:
+    """
+    Append the L2VPNs of get_l2vpns() and their VLAN terminations.
+
+    Gated here as well as in the runner, like the discovered VRFs. After the
+    VLANs, which the terminations refer to.
+    """
+    if not options.discover_l2vpns:
+        return
+    vlan_cache = _build_vlan_cache(data.get("vlan") or {}, defaults)
+    entities.extend(build_discovered_l2vpns(data.get("l2vpns"), vlan_cache, defaults))
+
+
 def translate_data(data: dict) -> Iterable[Entity]:
     """
     Translate data from NAPALM format to Diode SDK entities.
@@ -944,6 +958,7 @@ def translate_data(data: dict) -> Iterable[Entity]:
         _apply_lag_membership(data, stack_interfaces, options)
         entities.extend(Entity(vrf=vrf) for vrf in discovered_vrfs)
         _emit_vlans_and_stubs(entities, data.get("vlan"), defaults, new_stubs)
+        _emit_l2vpns(entities, data, defaults, options)
         return _for_netbox_id(entities, netbox_id, defaults)
 
     if device_info:
@@ -1009,6 +1024,7 @@ def translate_data(data: dict) -> Iterable[Entity]:
     # interfaces carry no IPs (or no interfaces at all) still land in NetBox.
     entities.extend(Entity(vrf=vrf) for vrf in discovered_vrfs)
     _emit_vlans_and_stubs(entities, data.get("vlan"), defaults, new_stubs)
+    _emit_l2vpns(entities, data, defaults, options)
     return _for_netbox_id(entities, netbox_id, defaults)
 
 
