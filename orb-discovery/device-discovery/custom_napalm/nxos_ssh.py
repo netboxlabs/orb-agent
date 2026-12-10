@@ -39,6 +39,7 @@ from custom_napalm._modules import (
 from custom_napalm._modules import (
     to_payload as _modules_to_payload,
 )
+from custom_napalm._part_number import model_from_part_number
 from custom_napalm._vlan import SwitchportInfo, classify_switchport, parse_vlan_range_string
 
 logger = logging.getLogger(__name__)
@@ -571,6 +572,11 @@ def nxos_row_to_switchport_info(row: dict) -> SwitchportInfo:
 _preamble_warned: set[tuple[str, str]] = set()
 _PREAMBLE_SAMPLE_CHARS = 200
 
+# The CLI's answer to a command the account's role may not run, e.g. "% Permission denied for the role".
+_ROLE_DENIED_RE = re.compile(
+    r"^[ \t]*(%.*\b(?:permission denied|not authori[sz]ed|authori[sz]ation failed).*)$", re.I | re.M
+)
+
 
 def _json_document(reply: str, command: str, host: str) -> str:
     """
@@ -658,3 +664,36 @@ class NXOSSSHDriver(NapalmNXOSSSHDriver):
     def get_modules(self) -> dict | None:
         """Return Module / ModuleBay inventory for Cisco Nexus via SSH CLI."""
         return _nxos_ssh_get_modules_impl(self)
+
+    def get_facts(self) -> dict:
+        """
+        Return NAPALM's facts with the chassis part number as the model.
+
+        ``show version`` reports a description (``Nexus9000 C93180YC-FX Chassis``)
+        that no catalog device type carries; the ``show inventory`` Chassis PID
+        (``N9K-C93180YC-FX``) is the part number catalog types carry. The reported
+        model is kept when the PID cannot be read.
+        """
+        facts = super().get_facts()
+        facts["model"] = model_from_part_number(
+            "nxos_ssh", self.hostname, facts.get("model") or "", self._read_chassis_part_number
+        )
+        return facts
+
+    def _read_chassis_part_number(self) -> str | None:
+        """
+        Return the PID of the ``show inventory`` Chassis row, e.g. ``N9K-C93180YC-FX``.
+
+        None when the inventory lists no chassis PID. Raises ValueError when
+        the account's role may not run the command (``% Permission denied for
+        the role``, possibly after a preamble line), when the reply is empty, or
+        when nothing in it parses. NAPALM's own get_facts tolerates all three.
+        """
+        output = self._send_command("show inventory") or ""
+        rows = parse_output(platform="cisco_nxos", command="show inventory", data=output)
+        if rows:
+            return _nxos_ssh_chassis_pid(rows)
+        denied = _ROLE_DENIED_RE.search(output)
+        if denied:
+            raise ValueError(f"show inventory denied: {denied.group(1).strip()[:_PREAMBLE_SAMPLE_CHARS]}")
+        raise ValueError("show inventory returned no rows")

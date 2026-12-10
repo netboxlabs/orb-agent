@@ -13,6 +13,7 @@ and calls the AOS-CX REST API directly via session.request() to keep the
 mapping between REST responses and NAPALM return types transparent.
 """
 
+import dataclasses
 import json
 import logging
 import re
@@ -40,6 +41,7 @@ from custom_napalm._modules import (
 from custom_napalm._modules import (
     to_payload as _modules_to_payload,
 )
+from custom_napalm._part_number import model_from_part_number, one_line
 from custom_napalm._vlan import (
     SwitchportInfo,
     classify_switchport,
@@ -719,6 +721,9 @@ class AOSCXDriver(_napalm_base.NetworkDriver):
         boot_time_ms = sys_data.get("boot_time", 0)
         uptime = float(boot_time_ms) / 1000.0
 
+        # get_chassis_members reads each VSF member's chassis part number from
+        # this same payload, so the master and members cannot disagree.
+        self._subsystems = subsystems if isinstance(subsystems, dict) else None
         serial_number = "Unknown"
         model = "Unknown"
         if isinstance(subsystems, dict):
@@ -734,6 +739,11 @@ class AOSCXDriver(_napalm_base.NetworkDriver):
                 if product_info:
                     serial_number = product_info.get("serial_number", "Unknown")
                     model = product_info.get("product_name", "Unknown")
+                    if chassis_items:
+                        # The chassis JL number is the part number catalog device types
+                        # carry; the product name ("6300M 24-port SFP+ 4-port SFP56") is not.
+                        part_number = str(product_info.get("part_number") or "")
+                        model = model_from_part_number("aruba_aoscx", self.hostname, model, lambda: part_number)
                     break
 
         interfaces_data = self._get("system/interfaces?depth=1")
@@ -1095,13 +1105,18 @@ def _aoscx_coerce_member_id(raw_id: object) -> int | None:
     return None
 
 
-def _aoscx_members_from_rest_payload(payload: object, domain: str | None = None) -> dict | None:
+def _aoscx_members_from_rest_payload(
+    payload: object, domain: str | None = None, part_numbers: dict[int, str] | None = None
+) -> dict | None:
     """
     Build the translate-ready VSF payload from the pyaoscx REST response.
 
     Accepts both response shapes pyaoscx returns across firmware versions:
       - A list of member dicts (each carrying an ``id`` field).
       - A dict keyed by member id (string-encoded), value = member dict.
+
+    ``part_numbers`` maps a member id to its chassis part number, sent as that
+    member's model in place of its VSF product name.
     """
     if isinstance(payload, list):
         iterable: list[tuple[object, dict]] = [
@@ -1123,6 +1138,8 @@ def _aoscx_members_from_rest_payload(payload: object, domain: str | None = None)
             continue
         m = _aoscx_member_from_rest_dict(mid, raw_data)
         if m is not None:
+            if part_numbers and part_numbers.get(mid):
+                m = dataclasses.replace(m, model=part_numbers[mid])
             members.append(m)
 
     return to_payload(members, domain=domain)
@@ -1159,4 +1176,21 @@ def _aoscx_get_chassis_members_impl(driver) -> dict | None:
     except Exception:
         logger.debug("aruba_aoscx.get_chassis_members: domain_id fetch failed", exc_info=True)
 
-    return _aoscx_members_from_rest_payload(data, domain=domain)
+    # Each member's chassis JL number, from the subsystems get_facts read; read
+    # them here only when get_facts did not. Without them a member keeps its VSF
+    # product name.
+    subsystems = getattr(driver, "_subsystems", None)
+    if not isinstance(subsystems, dict):
+        try:
+            subsystems = driver._get("system/subsystems?attributes=product_info&depth=2")
+        except Exception as e:
+            subsystems = None
+            logger.warning(
+                "aruba_aoscx.get_chassis_members: subsystems fetch failed (%s); members keep their VSF product names",
+                one_line(e),
+            )
+    part_numbers: dict[int, str] = {}
+    if isinstance(subsystems, dict):
+        part_numbers = {member: pid for member, (pid, _name) in _aruba_chassis_product_by_member(subsystems).items() if pid}
+
+    return _aoscx_members_from_rest_payload(data, domain=domain, part_numbers=part_numbers)

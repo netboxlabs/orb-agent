@@ -363,6 +363,20 @@ Drivers that implement the optional `get_interfaces_vlan_id()` getter report the
 | `junos` | Supported (EX / QFX switching, via NETCONF) — the L3 interface each VLAN names in the extensive `get-vlan-information` reply (`show vlans extensive`): `vlan.N` on non-ELS (`vlan-l3-interface`, state suffix stripped) and `irb.N` on ELS (`l2ng-l2rtb-vlan-l3-interface`). The VLAN tag is used, never the unit number or the internal VLAN index. Operational data only, so the discovery account needs no configuration-read permission (one extra RPC per poll). An L3 interface named by VLANs with different tags, or by a VLAN without a usable tag, is withheld. Routed subinterfaces such as `ae0.100` are not in the VLAN table and are not reported; MX bridge domains are not covered. Built from replies captured on an EX4550 (Junos 15.1) and a QFX5100 (Junos 21.4). |
 | other drivers | Not yet supported. Interfaces fall back to the SVI-name rule. Open an issue with a real-device output capture if you need it. |
 
+## Chassis part number
+
+These drivers report the chassis's orderable part number as the `get_facts()` model, because the model the platform reports matches no catalog device type. Diode can then bind the device to the NetBox device type that carries that part number. When the part number cannot be read, the driver reports the platform's model and warns once per device. See the [device discovery README](./README.md#device-type-model-and-the-chassis-part-number) for the conditions and upgrade notes.
+
+| Driver | Part number source |
+|--------|--------|
+| `nxos` | Cisco NX-OS via NX-API: the PID of the `Chassis` row of `show inventory`, for example `N9K-C93180YC-FX` where `show version` reports `Nexus9000 C93180YC-FX Chassis`. One extra command per poll. |
+| `nxos_ssh` | Cisco NX-OS via SSH: the same `Chassis` row, parsed with ntc-templates. One extra command per poll. |
+| `aruba_aoscx` | Aruba AOS-CX via REST: the chassis subsystem's `product_info.part_number`, for example `JL658A`, which `get_facts()` already reads. Each VSF member reports its own chassis part number from that same read. No extra request. |
+| `cisco_s300` | Cisco Small Business and Catalyst 1200/1300 via SSH: the PID of the stack unit `show system` describes, from `show inventory`, for example `SG350X-48P-K9` where `show system` reports `SG350X-48P 48-Port Gigabit PoE Stackable Managed Switch`. One extra command per poll. A stack whose units differ, none of them the one `show system` describes, keeps the reported model. |
+| `hp_procurve` | HP ProCurve and ArubaOS-Switch via SSH: the product number the running config's header names, for example `J4899B` from `; J4899B Configuration Editor; Created on release #H.10.83`, where the `show system` banner reports `HP ProCurve Switch 2650`. One extra command per poll (`show running-config`). On switches that print no banner, the `show tech` read is skipped whenever the product number is found. A stack's header names no single product number, so a stack keeps the reported model. |
+| `mellanox_mlnxos` | NVIDIA (Mellanox) Onyx and MLNX-OS via SSH: the part number of the `CHASSIS` row of `show inventory`, for example `MSN2700-CS2F` where `show version` reports the platform name `x86onie`. One extra command per poll. |
+| other drivers | Report the model the platform reports. Drivers whose model already matches catalog device types, such as `ios`, need nothing more. |
+
 ## Querying supported drivers at runtime
 
 device-discovery exposes its effective driver list via its capabilities endpoint, on the port in the agent's `device-discovery startup` log line (`--port`), or the `port` you set on the backend:

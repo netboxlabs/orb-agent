@@ -18,6 +18,7 @@ from napalm.base import models
 from napalm.base.helpers import mac as normalize_mac
 from napalm.base.netmiko_helpers import netmiko_args
 
+from custom_napalm._part_number import model_from_part_number
 from custom_napalm._vlan import (
     SwitchportInfo,
     classify_switchport,
@@ -199,6 +200,64 @@ def _mlnx_row_to_switchport_info(row: dict) -> SwitchportInfo:
 # ---------------------------------------------------------------------------
 # Driver
 # ---------------------------------------------------------------------------
+# show inventory columns, by header name: Onyx 3.6+ prints "Module  Part Number
+# Serial Number  Asic Rev.  HW Rev.", MLNX-OS 3.3 adds a Type column and spells
+# "Part number". Pasted output collapses the padding, so columns are matched by
+# name and rows split on whitespace.
+_INVENTORY_HEADER_WORDS = (
+    ("part number", "part_number"),
+    ("serial number", "serial_number"),
+    ("asic revision", "asic_revision"),
+    ("asic rev.", "asic_rev"),
+    ("hw revision", "hw_revision"),
+    ("hw rev.", "hw_rev"),
+)
+_MODULE_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_/]*$")
+
+
+def _mlnxos_inventory_table(output: str) -> tuple[list[str], list[list[str]]]:
+    """Return the ``show inventory`` column names and module rows; ValueError without either."""
+    columns: list[str] | None = None
+    rows: list[list[str]] = []
+    for line in output.splitlines():
+        text = line.strip()
+        if not text.strip("=-"):
+            continue
+        if columns is None:
+            header = text.lower()
+            if header.startswith("module") and "part number" in header:
+                for words, key in _INVENTORY_HEADER_WORDS:
+                    header = header.replace(words, key)
+                columns = header.split()
+            continue
+        fields = text.split()
+        if _MODULE_NAME_RE.match(fields[0]):
+            rows.append(fields)
+    if columns is None:
+        raise ValueError("show inventory printed no table header")
+    if not rows:
+        raise ValueError("show inventory listed no modules")
+    return columns, rows
+
+
+def _mlnxos_chassis_part_number(output: str) -> str | None:
+    """
+    Return the CHASSIS row's part number from ``show inventory``, e.g. ``MSN2700-CS2F``.
+
+    None without a CHASSIS row or when it lists no part number. Raises
+    ValueError when the table cannot be read, including a CHASSIS row whose
+    fields do not line up with the header.
+    """
+    columns, rows = _mlnxos_inventory_table(output)
+    chassis = next((row for row in rows if row[0] == "CHASSIS"), None)
+    if chassis is None:
+        return None
+    if len(chassis) != len(columns):
+        raise ValueError("show inventory CHASSIS row does not line up with its header")
+    part_number = chassis[columns.index("part_number")]
+    return None if part_number.upper() in ("N/A", "-") else part_number
+
+
 class MLNXOSDriver(_napalm_base.NetworkDriver):
     """Mellanox MLNX-OS NAPALM driver (read-only subset for device-discovery)."""
 
@@ -255,7 +314,14 @@ class MLNXOSDriver(_napalm_base.NetworkDriver):
             "vendor": "Mellanox",
             "os_version": ver_fields["os_version"],
             "serial_number": ver_fields["serial_number"],
-            "model": ver_fields["model"],
+            # show version's "Product model" is a platform name (x86onie); the
+            # CHASSIS part number is what catalog device types carry.
+            "model": model_from_part_number(
+                "mellanox_mlnxos",
+                self.hostname,
+                ver_fields["model"],
+                lambda: _mlnxos_chassis_part_number(self.device.send_command("show inventory")),
+            ),
             "hostname": hostname,
             "fqdn": "Unknown",
             "interface_list": interface_list,

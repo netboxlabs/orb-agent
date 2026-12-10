@@ -552,6 +552,30 @@ In this example:
 - The `credentials` section defines reusable credentials using the anchor `&ios_credentials`.
 - The `<<: *ios_credentials` alias is used to include the credentials in multiple devices within the `scope` section.
 
+## Device type model and the chassis part number
+
+The device type model is the `model` the driver's `get_facts()` reports, unless `defaults.device.model` (in the policy or in a target's `override_defaults`) pins one. Where a platform reports a description that no catalog device type carries, the driver reports the chassis's orderable part number from the device inventory instead. A Nexus 93180YC-FX, for example, is sent as `N9K-C93180YC-FX` rather than `Nexus9000 C93180YC-FX Chassis`, and an Aruba 6300M as `JL658A` rather than `6300M 24-port SFP+ 4-port SFP56`. [Supported Platforms](./supported_platforms.md#chassis-part-number) lists these drivers. Drivers whose reported model already matches catalog device types, such as `ios` (`C9300-48P`) and `junos` (`MX480`), are unchanged.
+
+NetBox Diode plugin 1.18.0 and later binds a part number to an existing device type that carries it, such as one imported from NDX or the community device-type library, and leaves that type's model as it is. In order, for device types of the discovered device's manufacturer:
+
+1. A device type whose model is the part number is used.
+2. A device type whose slug is the part number in slug form, such as `n9k-c93180yc-fx`, is used. Unless it carries the part number, its model is renamed to the part number.
+3. The one device type that carries the part number is used. Device types named after a placeholder such as `Unknown` are not counted.
+4. If none, or two or more, carry it, the plugin creates a device type named after the part number.
+
+The plugin's [matching criteria](https://github.com/netboxlabs/diode-netbox-plugin/blob/develop/docs/matching-criteria-documentation.md) give the full rules.
+
+These drivers send the model the device reports when the part number cannot be read: the firmware does not support the command, its reply cannot be read, or, over SSH, the account's role may not run it. That is logged as a warning once per device. An inventory that lists no chassis part number sends the reported model too. To send another model for a device, pin it with `override_defaults.device.model` on a scope entry for that address (on a subnet or range entry the override applies to every address in it).
+
+Upgrading from a release that sent the reported model:
+
+- Upgrade the Diode plugin to 1.18.0 or later first. An older plugin binds nothing by part number, so these devices get a device type named after the part number, and that type's model match keeps winning over the catalog type after the plugin is upgraded.
+- On their first run, these devices move to the device type the list above picks, which can be a new one named after the part number. Whatever NetBox assigns by device type, such as config contexts, then follows the new type.
+- A device that two agents discover, one upgraded and one not, moves between the two device types on alternate runs. Upgrade agents that share devices together.
+- To keep a device type you curated, set its part number to the chassis part number before upgrading. Devices then bind to it, as long as no other device type of that manufacturer has the part number as its model, or in slug form as its slug, or carries that part number.
+- Without catalog device types, the types created are named after the part number. If you later import NDX or community-library types whose model is not the part number, move the devices off the types discovery created and delete them, or the model match keeps winning over the catalog type. Renaming them is not enough: their slug still matches, and the plugin renames them back. A catalog type whose model is the part number is the same device type as the one discovery created (NetBox allows one per manufacturer and model), so keep that one.
+- To keep the previous model for a device, pin it with `override_defaults.device.model`.
+
 ## Switch stacks / Virtual Chassis
 
 When a driver implements stack-member discovery and the target reports 2+ members with serials, device-discovery emits a NetBox `VirtualChassis` plus one `Device` per member, and routes each interface and IP address to the correct member based on the interface name prefix (e.g. `GigabitEthernet1/0/1` → member 1, `GigabitEthernet2/0/12` → member 2). Standalone switches, devices not in stack mode, and members without a serial (which Diode cannot resolve) fall back to the existing single-`Device` path with no change in behaviour.
@@ -639,7 +663,7 @@ The tables below show which fields are populated automatically from the device v
 | Field | Source | Notes |
 |-------|--------|-------|
 | Name | `get_facts()` → `hostname` | Auto-collected |
-| Model | `get_facts()` → `model` | Auto-collected; overridable via `defaults.device.model` |
+| Model | `get_facts()` → `model` | Auto-collected; overridable via `defaults.device.model`. Some drivers report the chassis part number; see [Device type model and the chassis part number](#device-type-model-and-the-chassis-part-number) |
 | Manufacturer | `get_facts()` → `vendor` | Auto-collected; overridable via `defaults.device.manufacturer` |
 | Platform | `get_facts()` → `os_version` + driver name | Format: `"<DRIVER> <os_version>"`, or `defaults.device.platform_name_template`. Overridable via `defaults.device.platform`. Use `platform_omit_version: true` to use only the driver name. `defaults.device.platform_parent` puts it under a parent platform |
 | Serial number | `get_facts()` → `serial_number` | Auto-collected |

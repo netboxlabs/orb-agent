@@ -344,6 +344,40 @@ drivers without it are silently skipped and fall back to the SVI-name rule.
 shape, and compares against `expected_result.json` when present. Reference
 implementations: `mikrotik_routeros`, `brocade_fastiron`, `junos`.
 
+## The `get_facts` model
+
+`get_facts()["model"]` becomes the device type model, and the Diode plugin binds it
+to a NetBox device type whose model it is or, from plugin 1.18.0, whose part number
+it is. Report the string catalog device types (the community device-type library
+and NDX) carry as their model or part number, and check real captures against both
+before changing what a driver reports.
+
+When the platform reports a description that no catalog type carries
+(`Nexus9000 C93180YC-FX Chassis`) and its inventory carries the chassis's orderable
+part number (`N9K-C93180YC-FX`), report the part number through
+`custom_napalm._part_number.model_from_part_number(driver, host, reported, read)`.
+Your `read` callable:
+
+- **Returns** the part number from the chassis row of the device's own inventory,
+  exactly as the vendor prints it on the order.
+- **Returns `None`** when the inventory lists no chassis part number. The reported
+  model is kept.
+- **Raises `ValueError`** with a short reason when the reply is empty, nothing in it
+  parses, the command is unsupported, or the account's role may not run it. The
+  reported model is kept, with a warning once per host. A reply that cannot be read
+  is the same every run, so the model does not move between device types.
+- **Lets other errors propagate.** Transport errors and bugs are reported as they are
+  from any other getter.
+
+Never report an assembly, board or FRU number (Junos `750-xxxxxx`, Nokia
+`3HE…AARA01`, Huawei BOM codes), and never switch a driver whose reported model
+already binds: its devices would lose their device type. List the driver in
+`docs/backends/device_discovery/supported_platforms.md#chassis-part-number`.
+
+**Tests**: the part number, the `None` case, each `ValueError` case and a
+propagating error, in the driver's `test_driver.py`. Reference implementations:
+`nxos`, `nxos_ssh`, `aruba_aoscx`.
+
 ## Optional method: `get_network_instances`
 
 A driver SHOULD implement the standard NAPALM `get_network_instances()`

@@ -1,0 +1,7 @@
+-----------------------------------------------------------------------------
+Module           Part Number        Serial Number        Asic Rev.    HW Rev.
+-----------------------------------------------------------------------------
+CHASSIS          MSN2700-CS2F       MT0000X00001         N/A          A6
+MGMT             MSN2700-CS2F       MT0000X00001         0            A6
+FAN1             MTEF-FANF-A        MT0000X00002         N/A          A3
+PS1              MTEF-PSF-AC-A      MT0000X00003         N/A          A3

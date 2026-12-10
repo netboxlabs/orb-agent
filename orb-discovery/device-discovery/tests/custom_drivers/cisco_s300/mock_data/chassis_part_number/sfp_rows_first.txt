@@ -1,0 +1,11 @@
+
+NAME: "TengigabitEthernet1/0/1"    DESCR: "SFP-1000Base-LX"    
+PID: GLC-LH-SMD    VID: V01     SN: PSN00000004          
+
+
+NAME: "1"   DESCR: "SG350X-48P 48-Port Gigabit PoE Stackable Managed Switch"   
+PID: SG350X-48P-K9   VID: V04   SN: PSN00000005   
+
+
+NAME: "TengigabitEthernet1/0/3"    DESCR: "SFP-1000Base-SX"    
+PID: SFP-1000-SX    VID: Information Unavailable    SN: PSN00000006             
