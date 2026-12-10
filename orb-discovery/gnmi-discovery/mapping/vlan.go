@@ -125,7 +125,7 @@ type vlanBuilder struct {
 	role   *diode.Role
 	tags   []*diode.Tag
 	desc   string
-	names  config.VlanNames
+	names  map[int64]string
 	cache  map[int64]*diode.VLAN
 	order  []int64
 }
@@ -154,7 +154,10 @@ func newVlanBuilder(dev *diode.Device, defaults *config.Defaults, defs map[int64
 		// all entities, mirroring the Device path).
 		b.tags = toTags(append(append([]string{}, defaults.Tags...), v.Tags...))
 		b.desc = v.Description
-		b.names = v.Names
+		b.names = make(map[int64]string, len(v.Names))
+		for vid, name := range v.Names {
+			b.names[int64(vid)] = name
+		}
 	}
 	return b
 }
@@ -172,7 +175,7 @@ func (b *vlanBuilder) get(vid int64) *diode.VLAN {
 		}
 		status = mapVlanStatus(d.status)
 	}
-	if n, ok := b.names[int(vid)]; ok {
+	if n, ok := b.names[vid]; ok {
 		name = n
 	}
 	v := &diode.VLAN{Vid: &id, Name: strptr(name), Status: strptr(status), Site: b.site}
