@@ -4,6 +4,7 @@
 
 import logging
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -15,11 +16,11 @@ from netboxlabs.diode.sdk import (
     DiodeClient,
     DiodeDryRunClient,
     DiodeOTLPClient,
-    create_message_chunks,
 )
 from netboxlabs.diode.sdk.exceptions import OTLPClientError
 
 from worker.backend import Backend, _implements_describe, load_class
+from worker.chunking import iter_message_chunks
 from worker.entity_metadata import apply_run_id_to_entities
 from worker.exceptions import IngestError, IngestRejected, IngestUnavailable
 from worker.metrics import get_metric
@@ -66,6 +67,34 @@ class _RunOutcome:
 
     entity_count: int
     produce_seconds: float
+
+
+@dataclass
+class _RunTally:
+    """Running totals of a streaming run; read when the run ends or fails."""
+
+    entity_count: int = 0
+    produce_seconds: float = 0.0
+
+
+def _stamped_entities(source: Iterator, run_id, tally: _RunTally) -> Iterator:
+    """
+    Yield each entity of ``source`` with ``run_id`` stamped on it, one at a time.
+
+    ``tally.produce_seconds`` grows by the time spent inside ``next(source)``
+    only, so it keeps measuring the backend, not chunking or sending.
+    """
+    while True:
+        start = time.perf_counter()
+        try:
+            entity = next(source)
+        except StopIteration:
+            return
+        finally:
+            tally.produce_seconds += time.perf_counter() - start
+        tally.entity_count += 1
+        apply_run_id_to_entities((entity,), run_id)
+        yield entity
 
 
 class _PolicyRunnerIngestSink:
@@ -256,76 +285,101 @@ class PolicyRunner:
         FAILED run rather than vanishing before the run is created. Re-raises on
         failure.
 
-        The returned ``_RunOutcome.produce_seconds`` covers the producer call
-        only — not chunking, ingest, or run-store writes — so callers can
-        report truthful production timing.
+        Entities stream: each one is stamped with the run id and added to the
+        current chunk, and a chunk is sent as soon as it is full (see
+        ``iter_message_chunks``). A backend that yields entities lazily is
+        therefore held one chunk at a time; a backend that returns a list sends
+        exactly the same chunks as before. No entities means nothing is sent.
+
+        If the backend or a send fails partway, the chunks sent before the
+        failure stay in Diode, the run is FAILED, and ``entity_count`` is the
+        number of entities produced up to the failure. A suspended generator
+        backend is closed so its cleanup runs.
+
+        The returned ``_RunOutcome.produce_seconds`` covers time spent in the
+        producer (the call and each step of its iterator) only — not chunking,
+        ingest, or run-store writes — so callers can report truthful production
+        timing.
         """
         run = self.run_store.create_run(
             policy_name=self.name, metadata=self._run_metadata()
         )
-        entity_count = 0
+        tally = _RunTally()
+        source = None
         try:
             produce_start = time.perf_counter()
-            entities_list = list(produce_entities())
-            produce_seconds = time.perf_counter() - produce_start
-            entity_count = len(entities_list)
-            apply_run_id_to_entities(entities_list, run.id)
+            source = iter(produce_entities())
+            tally.produce_seconds += time.perf_counter() - produce_start
             metadata = {
                 "policy_name": self.name,
                 "worker_backend": self.metadata.name,
                 "run_id": run.id,
             }
-            self._send_entities(client, entities_list, metadata)
+            for chunk in iter_message_chunks(
+                _stamped_entities(source, run.id, tally)
+            ):
+                self._send_chunk(client, chunk, metadata)
             self.run_store.update_run(
                 policy_name=self.name,
                 run_id=run.id,
                 status=RunStatus.COMPLETED,
                 error=None,
-                entity_count=entity_count,
+                entity_count=tally.entity_count,
             )
-            return _RunOutcome(entity_count, produce_seconds)
+            return _RunOutcome(tally.entity_count, tally.produce_seconds)
         except Exception as exc:
             self.run_store.update_run(
                 policy_name=self.name,
                 run_id=run.id,
                 status=RunStatus.FAILED,
                 error=exc,
-                entity_count=entity_count,
+                entity_count=tally.entity_count,
             )
             raise
+        finally:
+            self._close_source(source)
 
-    def _send_entities(self, client, entities_list: list, metadata: dict) -> None:
+    def _close_source(self, source) -> None:
         """
-        Send entities to the Diode client.
+        Close a generator source so its cleanup runs; never raise.
 
-        An empty entity list is a valid no-op (e.g. an incremental run that
-        found no changes since its watermark) — Diode's ingester rejects an
-        empty batch with ``entities is empty`` — so nothing is sent.
+        The run is already recorded by now, so an error from the backend's
+        cleanup is logged instead of changing the run's outcome or replacing
+        the error that ended it.
+        """
+        close = getattr(source, "close", None)
+        if not callable(close):
+            return
+        try:
+            close()
+        except Exception as exc:
+            logger.warning(
+                "Policy %s: closing the backend's entity iterator failed: %s",
+                self.name,
+                exc,
+            )
 
-        Delegates chunking to the SDK's ``create_message_chunks``, which owns
-        the gRPC message-size threshold (3 MB default, a safe margin below the
-        4 MB ceiling) and returns a single chunk when the payload already fits.
+    def _send_chunk(self, client, chunk: list, metadata: dict) -> None:
+        """
+        Send one chunk of entities to the Diode client.
+
         Transient gRPC failures are raised as ``IngestUnavailable``, other gRPC
         errors as ``IngestError``, and Diode-reported errors as ``IngestRejected``.
         """
-        if not entities_list:
-            return
-        chunks = create_message_chunks(entities_list)
-        for chunk in chunks:
-            try:
-                response = client.ingest(entities=chunk, metadata=metadata)
-            except (grpc.RpcError, OTLPClientError) as exc:
-                # DiodeClient wraps as DiodeClientError (a grpc.RpcError subclass)
-                # and DiodeOTLPClient as OTLPClientError; both carry the status on
-                # .status_code. A bare grpc.RpcError exposes it via .code().
-                code = _grpc_status_code(exc)
-                if code in _TRANSIENT_GRPC_CODES:
-                    raise IngestUnavailable(
-                        f"Transient ingest failure ({code.name}): {exc}"
-                    ) from exc
-                raise IngestError(f"Ingest transport error: {exc}") from exc
-            if response.errors:
-                raise IngestRejected(f"Chunk ingestion failed: {response.errors}")
+        try:
+            response = client.ingest(entities=chunk, metadata=metadata)
+        except (grpc.RpcError, OTLPClientError) as exc:
+            # DiodeClient wraps as DiodeClientError (a grpc.RpcError subclass)
+            # and DiodeOTLPClient as OTLPClientError; both carry the status on
+            # .status_code. A bare grpc.RpcError exposes it via .code().
+            code = _grpc_status_code(exc)
+            if code in _TRANSIENT_GRPC_CODES:
+                raise IngestUnavailable(
+                    f"Transient ingest failure ({code.name}): {exc}"
+                ) from exc
+            raise IngestError(f"Ingest transport error: {exc}") from exc
+        if response.errors:
+            raise IngestRejected(f"Chunk ingestion failed: {response.errors}")
 
     def run(
         self,

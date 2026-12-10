@@ -3,7 +3,7 @@
 """
 Exception hierarchy raised by worker ingestion.
 
-Covers both the scheduled run() path (via PolicyRunner._send_entities)
+Covers both the scheduled run() path (via PolicyRunner._send_chunk)
 and the ingest callback.
 """
 
