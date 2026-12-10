@@ -420,6 +420,8 @@ type VLANDefaults struct {
 	Group       VLANGroupParameters `yaml:"group,omitempty"`
 	Tenant      TenantParameters    `yaml:"tenant,omitempty"`
 	Status      string              `yaml:"status,omitempty"`
+	// Names sets the name sent for a VLAN ID, whatever the device reports.
+	Names VLANNames `yaml:"names,omitempty"`
 }
 
 // Defaults represents the supported default values for a policy
@@ -659,6 +661,9 @@ func MergeDefaults(policyDefaults, overrideDefaults *Defaults) *Defaults {
 	refineTenant(&merged.VLAN.Tenant, &overrideDefaults.VLAN.Tenant)
 	if overrideDefaults.VLAN.Status != "" {
 		merged.VLAN.Status = overrideDefaults.VLAN.Status
+	}
+	if len(overrideDefaults.VLAN.Names) > 0 {
+		merged.VLAN.Names = overrideDefaults.VLAN.Names
 	}
 
 	// Override InterfacePatterns if provided
