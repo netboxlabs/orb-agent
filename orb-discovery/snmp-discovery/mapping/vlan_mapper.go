@@ -335,8 +335,8 @@ func classificationToNetboxMode(m qbridge.Mode) string {
 	return ""
 }
 
-// applyVLANDefaults applies the defaults.VLAN fields (Description, Tags,
-// Tenant, Group, Status) to v. Status is only written when
+// applyVLANDefaults applies the defaults.VLAN fields (Names, Description,
+// Tags, Tenant, Group, Status) to v. Status is only written when
 // defaults.VLAN.Status is explicitly set; callers that already derived
 // a status from dot1qVlanStaticRowStatus rely on that earlier write
 // taking precedence (emitVLANs sets v.Status from row status before
@@ -349,6 +349,11 @@ func applyVLANDefaults(v *diode.VLAN, defaults *config.Defaults) {
 		return
 	}
 	vd := defaults.VLAN
+	if v.Vid != nil {
+		if name, ok := vd.Names[int(*v.Vid)]; ok {
+			v.Name = StringPtr(name)
+		}
+	}
 	if vd.Description != "" {
 		v.Description = StringPtr(vd.Description)
 	}

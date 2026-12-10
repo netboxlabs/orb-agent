@@ -154,6 +154,7 @@ SNMP discovery policies are broken down into two subsections: `config` and `scop
 | ├─ group | string \| map | VLAN group. A bare name attaches every emitted VLAN to an `ipam.vlangroup` scoped to `defaults.site`. The map form takes `name` plus one optional scope: `scope_site`, `scope_site_group`, `scope_region` or `scope_location` (see the [VLAN group map](#vlan-group-map) below). In a per-target `override_defaults`, the group replaces the policy value as a whole |
 | ├─ tenant | string \| map | VLAN tenant, in the same form as the top-level `tenant` |
 | ├─ status | string | VLAN status override (`active`, `reserved`, `deprecated`). When unset, status is derived from `dot1qVlanStaticRowStatus`: `active(1)` → `active`, `notInService(2)` → `reserved`. |
+| ├─ names | map | Name sent for a VLAN ID whatever the device reports, for example `1: "default"`. See [VLAN names](#vlan-names) below. In a per-target `override_defaults`, the map replaces the policy's as a whole |
 
 ##### Tenant Map
 Every tenant default (the top-level `tenant`, `ip_address.tenant`, `prefix.tenant`, `vlan.tenant`, and a VRF map's `tenant`) accepts either a bare string (tenant name) or a map:
@@ -223,6 +224,26 @@ defaults:
 Only one `scope_*` may be set; a map with none behaves like the bare name. Rack and cluster scopes are not supported.
 
 **The group's VID ranges must cover every VLAN discovery sends into it.** NetBox refuses a VLAN whose VID is outside them, and Diode then rejects every interface change that references that VLAN. VLAN 1 is the usual case: most switches report it on many ports, so with ranges starting at 2 those interfaces are never created or updated. Widen the ranges in NetBox.
+
+##### VLAN Names
+
+Switches can report one VLAN under different names, for example VLAN 1 as `default` on one model and as `Default` or `DEFAULT_VLAN` on another. Diode finds the existing VLAN by its VLAN ID before its name, so each switch writes its own name back and the VLAN is renamed on every run. `vlan.names` sets the name sent for a VLAN ID, whatever the switch reports:
+
+```yaml
+defaults:
+  vlan:
+    names:
+      1: "default"
+```
+
+- Every policy that writes these VLANs needs the same map, and so does any other agent or backend that writes them: one without it writes the switch's name back. Policies in one YAML file can share one map through an anchor.
+- It renames only VLANs discovery already sends, the `VLAN<vid>` placeholder included, and adds none: with `create_unknown_vlans: false`, a VLAN the device does not name is still left out.
+- Interfaces and prefixes that reference the VLAN carry the configured name too.
+- Keys are VLAN IDs from 1 to 4094, such as `100` or `"100"`. Write them without a leading zero: YAML reads `0100` as the octal number 64, so `0100: servers` names VLAN 64.
+- Names are text of up to 64 characters, with no control characters; quote one YAML would read as a number or as true or false, such as `"0100"` or `"true"`. Two VLAN IDs cannot share a name, as NetBox allows a name only once in a VLAN group.
+- A policy with a key that is not a VLAN ID from 1 to 4094, or with a name that breaks these rules, is refused.
+- In a per-target `override_defaults`, a map replaces the policy's as a whole; an empty one leaves the policy's in place.
+- Give each VLAN ID a name no other VLAN in its group has. When the group has no VLAN with that ID, Diode looks the VLAN up by its name next, and would change the VLAN ID of the one that has it.
 
 ### Scope Section
 | Parameter | Type | Required | Description |
