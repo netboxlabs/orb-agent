@@ -246,6 +246,8 @@ type VlanDefaults struct {
 	Role        string              `yaml:"role,omitempty"`
 	Tags        []string            `yaml:"tags,omitempty"`
 	Description string              `yaml:"description,omitempty"`
+	// Names sets the name sent for a VLAN ID, whatever the device reports.
+	Names VlanNames `yaml:"names,omitempty"`
 }
 
 // IPAddressDefaults holds NetBox defaults applied to discovered IP addresses.
@@ -586,6 +588,7 @@ func MergeDefaults(policyDefaults, overrideDefaults *Defaults) *Defaults {
 		cp.Device.Tags = cloneStrings(overrideDefaults.Device.Tags)
 		cp.Interface.Tags = cloneStrings(overrideDefaults.Interface.Tags)
 		cp.Vlan.Tags = cloneStrings(overrideDefaults.Vlan.Tags)
+		cp.Vlan.Names = maps.Clone(overrideDefaults.Vlan.Names)
 		cp.Prefix.Tags = cloneStrings(overrideDefaults.Prefix.Tags)
 		cp.IPAddress.Tags = cloneStrings(overrideDefaults.IPAddress.Tags)
 		cp.Vrf.Tags = cloneStrings(overrideDefaults.Vrf.Tags)
@@ -603,6 +606,7 @@ func MergeDefaults(policyDefaults, overrideDefaults *Defaults) *Defaults {
 		cp.Device.Tags = cloneStrings(policyDefaults.Device.Tags)
 		cp.Interface.Tags = cloneStrings(policyDefaults.Interface.Tags)
 		cp.Vlan.Tags = cloneStrings(policyDefaults.Vlan.Tags)
+		cp.Vlan.Names = maps.Clone(policyDefaults.Vlan.Names)
 		cp.Prefix.Tags = cloneStrings(policyDefaults.Prefix.Tags)
 		cp.IPAddress.Tags = cloneStrings(policyDefaults.IPAddress.Tags)
 		cp.Vrf.Tags = cloneStrings(policyDefaults.Vrf.Tags)
@@ -618,6 +622,7 @@ func MergeDefaults(policyDefaults, overrideDefaults *Defaults) *Defaults {
 	merged.Device.Tags = cloneStrings(policyDefaults.Device.Tags)
 	merged.Interface.Tags = cloneStrings(policyDefaults.Interface.Tags)
 	merged.Vlan.Tags = cloneStrings(policyDefaults.Vlan.Tags)
+	merged.Vlan.Names = maps.Clone(policyDefaults.Vlan.Names)
 	merged.Prefix.Tags = cloneStrings(policyDefaults.Prefix.Tags)
 	merged.IPAddress.Tags = cloneStrings(policyDefaults.IPAddress.Tags)
 	merged.Vrf.Tags = cloneStrings(policyDefaults.Vrf.Tags)
@@ -689,6 +694,9 @@ func MergeDefaults(policyDefaults, overrideDefaults *Defaults) *Defaults {
 	}
 	if len(overrideDefaults.Vlan.Tags) > 0 {
 		merged.Vlan.Tags = cloneStrings(overrideDefaults.Vlan.Tags)
+	}
+	if len(overrideDefaults.Vlan.Names) > 0 {
+		merged.Vlan.Names = maps.Clone(overrideDefaults.Vlan.Names)
 	}
 	if overrideDefaults.Prefix.Role != "" {
 		merged.Prefix.Role = overrideDefaults.Prefix.Role

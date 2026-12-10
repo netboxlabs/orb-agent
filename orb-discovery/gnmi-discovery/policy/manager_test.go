@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netboxlabs/orb-agent/orb-discovery/gnmi-discovery/config"
 	"github.com/netboxlabs/orb-agent/orb-discovery/gnmi-discovery/gnmi"
 )
 
@@ -386,4 +387,24 @@ func TestParsePolicies_TenantTemplateCompletedPerTarget(t *testing.T) {
 	_, err = m.ParsePolicies([]byte("policies:\n  p1:\n    config:\n      defaults:\n        vrf:\n          tenant:\n            group: customers\n" +
 		"    scope:\n      targets:\n        - host: 192.0.2.1\n"))
 	require.ErrorContains(t, err, "invalid policy : defaults.vrf.tenant has no name", "no target prefix without an override")
+}
+
+func TestParsePolicies_VlanNames(t *testing.T) {
+	policy := func(defaults, override string) []byte {
+		return []byte("policies:\n  p1:\n    config:\n      defaults:\n        vlan:\n          names:\n" + defaults +
+			"    scope:\n      targets:\n        - host: 192.0.2.1\n" + override)
+	}
+	m := newTestManager(t)
+
+	parsed, err := m.ParsePolicies(policy("            \"1\": default\n            20: users\n", ""))
+	require.NoError(t, err)
+	require.Equal(t, config.VlanNames{1: "default", 20: "users"}, parsed["p1"].Config.Defaults.Vlan.Names,
+		"string keys, as a policy from Fleet arrives, and integer keys")
+
+	_, err = m.ParsePolicies(policy("            0: none\n", ""))
+	require.ErrorContains(t, err, `vlan.names: "0" is not a VLAN ID (1-4094)`)
+
+	_, err = m.ParsePolicies(policy("            1: default\n",
+		"          override_defaults:\n            vlan:\n              names:\n                2: \" \"\n"))
+	require.ErrorContains(t, err, "vlan.names: VLAN 2 has no name")
 }

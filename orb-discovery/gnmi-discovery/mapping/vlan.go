@@ -112,10 +112,11 @@ func setVlanGroupScope(g *diode.VLANGroup, p config.VlanGroupParameters, site *d
 	}
 }
 
-// vlanBuilder constructs deduped *diode.VLAN entities with real-or-placeholder
-// name/status and the policy vlan defaults (scoped group, tenant, role, tags,
-// description). The same rich VLAN is shared between interface refs and the
-// top-level entity (VLAN has no back-ref to Interface/Device -> DAG, no cycle).
+// vlanBuilder constructs deduped *diode.VLAN entities with the name vlan.names
+// gives the VLAN ID, else a real-or-placeholder name, a status and the policy
+// vlan defaults (scoped group, tenant, role, tags, description). The same rich
+// VLAN is shared between interface refs and the top-level entity (VLAN has no
+// back-ref to Interface/Device -> DAG, no cycle).
 type vlanBuilder struct {
 	site   *diode.Site
 	defs   map[int64]vlanDef
@@ -124,6 +125,7 @@ type vlanBuilder struct {
 	role   *diode.Role
 	tags   []*diode.Tag
 	desc   string
+	names  map[int64]string
 	cache  map[int64]*diode.VLAN
 	order  []int64
 }
@@ -152,6 +154,10 @@ func newVlanBuilder(dev *diode.Device, defaults *config.Defaults, defs map[int64
 		// all entities, mirroring the Device path).
 		b.tags = toTags(append(append([]string{}, defaults.Tags...), v.Tags...))
 		b.desc = v.Description
+		b.names = make(map[int64]string, len(v.Names))
+		for vid, name := range v.Names {
+			b.names[int64(vid)] = name
+		}
 	}
 	return b
 }
@@ -168,6 +174,9 @@ func (b *vlanBuilder) get(vid int64) *diode.VLAN {
 			name = n
 		}
 		status = mapVlanStatus(d.status)
+	}
+	if n, ok := b.names[vid]; ok {
+		name = n
 	}
 	v := &diode.VLAN{Vid: &id, Name: strptr(name), Status: strptr(status), Site: b.site}
 	if b.group != nil {
