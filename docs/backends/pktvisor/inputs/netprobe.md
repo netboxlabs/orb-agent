@@ -316,12 +316,21 @@ headers or a body and the target redirects, include the redirect status in
 | Key | Type | Default | Description |
 |:--|:--|:--|:--|
 | `verify` | bool | `true` | Whether to verify the server certificate. |
-| `ca_file` | str | – | CA bundle to verify against. |
+| `ca_file` | str | – | CA bundle to verify against. Without it, the probe verifies against the system CA store of the orb-agent image. |
 | `cert_file` | str | – | Client certificate. |
 | `key_file` | str | – | Client key. |
 
 `cert_file` and `key_file` must be set together, and every file named must
 exist when the input starts.
+
+Up to orb-agent 2.18.0:
+
+- `pktvisord` could crash when two or more netprobe policies probed `https://`
+  `http` targets or `doh` targets at the same time, on arm64 and x86_64 alike.
+- The arm64 image did not read the system CA store: every attempt of an
+  `https://` `http` target or a `doh` target with verification on and no
+  `ca_file` failed, and was counted in `netprobe_connect_failures`. The x86_64
+  image did read it.
 
 ```yaml
 tls:
@@ -537,6 +546,10 @@ that the two differ:
 DNS probes add `netprobe_dns_response_failures` and `netprobe_top_rcodes` too,
 for a reply that was not NOERROR or would not parse, but not the top status
 codes, the TLS certificate expiry gauge or the `http_response_phases` group.
+
+Up to orb-agent 2.18.0, `ping`, `tcp` and `http` targets also wrote
+`netprobe_dns_response_failures`, always 0. From the next release they write
+nothing, so a query of it for those targets gets no data instead of 0.
 
 See [netprobe metrics](../metrics.md#netprobe-metrics) for the full list and
 [the handler page](../handlers/netprobe.md) for enabling metric groups.
