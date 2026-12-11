@@ -23,6 +23,29 @@ on PATH.
   [Checks on a pull request](CONTRIBUTING.md#checks-on-a-pull-request) lists
   every check, what it checks and what to do when one fails.
 
+## Dependency updates
+
+Dependency updates arrive as pull requests from the central Renovate, which runs
+from `netboxlabs/renovate` (every 3 hours on weekdays, opening PRs before 04:00 UTC)
+and reads [`renovate.json5`](renovate.json5). There is no Renovate workflow in this
+repo. Dependabot stays on for security alerts only.
+
+- It covers the Go modules (the agent and each backend), the Python backends'
+  `pyproject.toml`, `agent/docker/Dockerfile` (including `ARG GO_VERSION`),
+  the semantic-release `package.json` files and the GitHub Actions pins.
+- Grouped PRs: non-major Go modules, non-major Python, non-major Docker, non-major
+  GitHub Actions, and the Go toolchain (`go` directive plus the `golang` image).
+  Majors get one PR per package.
+- A new release is held for 7 days before a PR opens. Security fixes skip that wait.
+- Nothing automerges. Review a Renovate PR like any other: it must pass the same
+  checks, and its title already carries an allowlisted scope (`chore(deps)`,
+  `chore(deps-dev)`, `ci(repo)`). `chore(deps)` cuts an agent patch release.
+- The Dependency Dashboard issue lists every pending update. To run Renovate now,
+  start the **Renovate** workflow in `netboxlabs/renovate` with `repository` set
+  to `netboxlabs/orb-agent`.
+- The `pktvisor` and `opentelemetry-infinity` images bundled by the Dockerfile are
+  bumped the same way once they are pinned by version and digest (MON-1083).
+
 ## Commands
 
 ```bash

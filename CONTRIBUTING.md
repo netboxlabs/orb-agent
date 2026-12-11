@@ -66,7 +66,7 @@ aggregated agent release):
 
 Other scopes:
 
-- `deps` / `deps-dev` — dependency bumps (e.g. from Dependabot). `chore(deps)`
+- `deps` / `deps-dev` — dependency bumps (e.g. from Renovate). `chore(deps)`
   cuts a **patch**; `chore(deps-dev)` does not release.
 - `ci` — CI / workflow changes (no release)
 - `docs` — documentation (no release)
