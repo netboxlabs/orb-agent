@@ -44,7 +44,7 @@ repo. Dependabot stays on for security alerts only.
   start the **Renovate** workflow in `netboxlabs/renovate` with `repository` set
   to `netboxlabs/orb-agent`.
 - The `pktvisor` and `opentelemetry-infinity` images bundled by the Dockerfile are
-  bumped the same way once they are pinned by version and digest (MON-1083).
+  bumped the same way once they are pinned by version and digest.
 
 ## Commands
 
