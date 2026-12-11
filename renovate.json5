@@ -1,0 +1,87 @@
+{
+  $schema: 'https://docs.renovatebot.com/renovate-schema.json',
+  // Inherit the org dependency-security standard (7-day window, strict
+  // filtering, CVE bypass). The central Renovate run reads this file; it is
+  // enrolled in netboxlabs/renovate config.js.
+  extends: [
+    'github>netboxlabs/renovate',
+    'config:recommended',
+    'helpers:pinGitHubActionDigests',
+    ':dependencyDashboard',
+    ':semanticCommits',
+  ],
+  baseBranchPatterns: ['develop'],
+  labels: ['dependencies'],
+  rangeStrategy: 'bump',
+  postUpdateOptions: ['gomodTidy'],
+  // The "Validate PR title" check needs `<type>(<scope>)` with a scope from the
+  // allowlist in CONTRIBUTING.md. `chore(deps)` cuts an agent patch release, so
+  // nothing automerges: a person reviews every dependency PR.
+  semanticCommitType: 'chore',
+  semanticCommitScope: 'deps',
+  prConcurrentLimit: 5,
+
+  packageRules: [
+    {
+      description: 'GitHub Actions: group non-major updates (workflow changes do not release)',
+      matchManagers: ['github-actions'],
+      matchUpdateTypes: ['minor', 'patch', 'pin', 'digest'],
+      groupName: 'github-actions non-major',
+      semanticCommitType: 'ci',
+      semanticCommitScope: 'repo',
+    },
+    {
+      description: 'GitHub Actions: majors get their own PR for review',
+      matchManagers: ['github-actions'],
+      matchUpdateTypes: ['major'],
+      groupName: null,
+      semanticCommitType: 'ci',
+      semanticCommitScope: 'repo',
+    },
+    {
+      description: 'Group the Go toolchain: go directive in every go.mod and the golang image (ARG GO_VERSION)',
+      matchPackageNames: ['go', 'golang', 'golang/go'],
+      groupName: 'Go version',
+      groupSlug: 'go-version',
+    },
+    {
+      description: 'Group non-major Go module updates (excludes the Go toolchain)',
+      matchManagers: ['gomod'],
+      matchUpdateTypes: ['minor', 'patch', 'pin', 'digest'],
+      matchPackageNames: ['!go', '!golang'],
+      groupName: 'non-major Go dependencies',
+      groupSlug: 'non-major-go',
+    },
+    {
+      description: 'Group non-major Python dependency updates for the Python backends',
+      matchManagers: ['pep621'],
+      matchUpdateTypes: ['minor', 'patch'],
+      groupName: 'non-major Python dependencies',
+      groupSlug: 'non-major-python',
+    },
+    {
+      description: 'Group non-major Docker updates (excludes the golang image, grouped with Go above)',
+      matchManagers: ['dockerfile'],
+      matchPackageNames: ['!golang'],
+      matchUpdateTypes: ['minor', 'patch', 'pin', 'digest'],
+      groupName: 'non-major Docker dependencies',
+      groupSlug: 'non-major-docker',
+    },
+    {
+      description: 'Release tooling only: semantic-release packages are not shipped, so they do not release',
+      matchManagers: ['npm'],
+      groupName: 'semantic-release tooling',
+      semanticCommitType: 'chore',
+      semanticCommitScope: 'deps-dev',
+    },
+    {
+      description: 'Major updates: one PR per package',
+      matchUpdateTypes: ['major'],
+      groupName: null,
+    },
+  ],
+  vulnerabilityAlerts: {
+    labels: ['security'],
+    minimumReleaseAge: null,
+  },
+}
