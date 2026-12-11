@@ -379,26 +379,31 @@ what the Prometheus summary convention implies.
 ## Netprobe Metrics
 [Check how to activate/deactivate netprobe metrics](handlers/netprobe.md)
 
+Under [`availability`](handlers/netprobe.md#availability) without `counters`, a target's
+failure counters are written only in a window where they are above 0.
+`netprobe_dns_response_failures` and `netprobe_top_rcodes` are written for `doh` and `dns`
+targets only.
+
 | Metric                                                                         | Prometheus Name                       | Metric Groups                        |
 |--------------------------------------------------------------------------------|---------------------------------------|--------------------------------------|
 | Quantiles of Net Probe quantile in microseconds                                | netprobe_response_quantiles_us        | quantiles                            |
 | Total sum of Net Probe quantile in microseconds                                | netprobe_response_quantiles_us_sum    | quantiles                            |
 | Count of Net Probe quantile in microseconds                                    | netprobe_response_quantiles_us_count  | quantiles                            |
-| Total Net Probe attempts                                                       | netprobe_attempts                     | counters                             |
-| Total Net Probe failures when performed DNS lookup                             | netprobe_dns_lookup_failures          | counters                             |
-| Total Net Probe failures when performing a TCP socket connection               | netprobe_connect_failures             | counters                             |
-| Total Net Probe timeout transactions                                           | netprobe_packets_timeout              | counters                             |
+| Total Net Probe attempts                                                       | netprobe_attempts                     | counters or availability             |
+| Total Net Probe failures when performed DNS lookup                             | netprobe_dns_lookup_failures          | counters or availability             |
+| Total Net Probe failures when performing a TCP socket connection               | netprobe_connect_failures             | counters or availability             |
+| Total Net Probe timeout transactions                                           | netprobe_packets_timeout              | counters or availability             |
 | Maximum response time measured in the reporting interval                       | netprobe_response_max_us              | counters + (quantiles or histograms) |
 | Minimum response time measured in the reporting interval                       | netprobe_response_min_us              | counters + (quantiles or histograms) |
-| Total Net Probe successes                                                      | netprobe_successes                    | counters                             |
+| Total Net Probe successes                                                      | netprobe_successes                    | counters or availability             |
 | Cumulative counters for the buckets of Net Probe histogram in microseconds     | netprobe_response_histogram_us_bucket | histograms                           |
 | Count of events of Net Probe histogram in microseconds                         | netprobe_response_histogram_us_count  | histograms                           |
-| Total HTTP/DoH responses whose HTTP status failed the configured status checks | netprobe_http_status_failures         | counters                             |
-| Total HTTP responses whose status passed but a response assertion failed       | netprobe_content_failures             | counters                             |
-| Top HTTP status codes                                                          | netprobe_top_status_codes             | counters                             |
-| Total DNS responses, over UDP or over DoH with a success HTTP status, that were not NOERROR or did not parse | netprobe_dns_response_failures        | counters                             |
+| Total HTTP/DoH responses whose HTTP status failed the configured status checks | netprobe_http_status_failures         | counters or availability             |
+| Total HTTP responses whose status passed but a response assertion failed       | netprobe_content_failures             | counters or availability             |
+| Top HTTP status codes                                                          | netprobe_top_status_codes             | counters or availability             |
+| Total DNS responses, over UDP or over DoH with a success HTTP status, that were not NOERROR or did not parse | netprobe_dns_response_failures        | counters or availability             |
 | Top DNS response codes observed                                                | netprobe_top_rcodes                   | counters                             |
-| Earliest notAfter in the target's presented TLS certificate chain              | netprobe_tls_cert_expiry_epoch_sec    | counters                             |
+| Earliest notAfter in the target's presented TLS certificate chain              | netprobe_tls_cert_expiry_epoch_sec    | counters or availability             |
 | Quantiles of response size in bytes                                            | netprobe_response_size_bytes          | quantiles                            |
 | Total sum of response size in bytes                                            | netprobe_response_size_bytes_sum      | quantiles                            |
 | Count of response size in bytes                                                | netprobe_response_size_bytes_count    | quantiles                            |
