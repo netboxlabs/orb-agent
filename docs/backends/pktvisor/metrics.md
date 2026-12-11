@@ -300,6 +300,9 @@ what the Prometheus summary convention implies.
 ## Flow metrics
 [Check how to activate/deactivate flow metrics](handlers/flow.md)
 
+`flow_records_unknown_sampling_rate` and `flow_top_sampling_rates` need an orb-agent release
+later than 2.18.0; see [`sample_rate_scaling`](handlers/flow.md#sample_rate_scaling).
+
 | Metric                                                                                 | Prometheus Name                   | Metric Groups               |
 |----------------------------------------------------------------------------------------|-----------------------------------|-----------------------------|
 | Conversations cardinality                                                              | flow_cardinality_conversations    | cardinality + conversations |
@@ -333,6 +336,7 @@ what the Prometheus summary convention implies.
 | Count of out UDP by packets                                                            | flow_out_udp_packets              | counters + by_packets       |
 | Count of total flows records seen that did not match the configured filter(s) (if any) | flow_records_filtered             | counters                    |
 | Count of total flows records that match the configured filter(s) (if any)              | flow_records_flows                | counters                    |
+| Count of flow records with no known sampling rate                                     | flow_records_unknown_sampling_rate | counters                    |
 | Top ASNs by IP by bytes                                                                | flow_top_asn_bytes                | top_geo + by_bytes          |
 | Top ASNs by IP by packets                                                              | flow_top_asn_packets              | top_geo + by_packets        |
 | Top source IP addresses and port by bytes                                              | flow_top_conversations_bytes      | conversations + by_bytes    |
@@ -367,6 +371,7 @@ what the Prometheus summary convention implies.
 | Top out source IP addresses by packets                                                 | flow_top_out_src_ips_packets      | top_ips + by_packets        |
 | Top out source ports by bytes                                                          | flow_top_out_src_ports_bytes      | top_ports + by_bytes        |
 | Top out source ports by packets                                                        | flow_top_out_src_ports_packets    | top_ports + by_packets      |
+| Top sampling rates of flow records (1 packet sampled in this many), by number of records | flow_top_sampling_rates           | counters                    |
 | Top in DSCP by bytes                                                                   | flow_top_in_dscp_bytes            | top_tos + by_bytes          |
 | Top out DSCP by bytes                                                                  | flow_top_out_dscp_bytes           | top_tos + by_bytes          |
 | Top in ECN by bytes                                                                    | flow_top_in_ecn_bytes             | top_tos + by_bytes          |
