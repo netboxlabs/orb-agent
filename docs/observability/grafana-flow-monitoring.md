@@ -213,6 +213,10 @@ names.
 - **Top-K (by bytes and packets):** `flow_top_*` — src/dst IPs (and IP+port), ports,
   conversations, interfaces, ASN, GeoIP location.
 - **Volume seen:** `flow_records_flows`, `flow_records_filtered`.
+- **Sampling:** `flow_top_sampling_rates` (records by sampling rate) and
+  `flow_records_unknown_sampling_rate` (records with no known rate). They need an orb-agent
+  release later than 2.18.0. See
+  [`sample_rate_scaling`](../backends/pktvisor/handlers/flow.md#sample_rate_scaling).
 
 Labels include `device`, `device_interface` (enriched from NetBox when enabled), `policy`, `tap`.
 
@@ -223,6 +227,13 @@ Labels include `device`, `device_interface` (enriched from NetBox when enabled),
 - **`asn="Unknown"`:** mount a `GeoLite2-ASN.mmdb` and set `geo_asn`.
 - **orb-agent crashes with `qemu-x86_64 … ld-linux`:** you're on an old image — pull a
   current `netboxlabs/orb-agent:latest` (multi-arch, native arm64).
+- **NetFlow or IPFIX traffic looks far too small:** the exporter samples, and its flows are
+  counted as sent. Up to orb-agent 2.18.0 no NetFlow or IPFIX flow is scaled. Later releases
+  scale a flow whose record or NetFlow v5 header carries the rate, but not yet a rate sent
+  only in options records, as most exporters send it. `flow_records_unknown_sampling_rate`
+  counts the flows with no known rate. Set the device's
+  [`sample_rate`](../backends/pktvisor/handlers/flow.md#sampling-rate-of-a-device) in
+  `device_map`.
 - **Enrichment shows a raw IP:** the `device_map` key must be the device's address: the
   exporter's source IP for NetFlow and IPFIX, the agent address inside the datagrams for
   sFlow (see [device keys](../backends/pktvisor/handlers/flow.md#only_device_interfaces));
