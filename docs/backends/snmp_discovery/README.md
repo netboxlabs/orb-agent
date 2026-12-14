@@ -85,8 +85,8 @@ SNMP discovery policies are broken down into two subsections: `config` and `scop
 | create_unknown_vlans | bool | no | Emit a placeholder VLAN, named `VLAN<vid>`, for each VID the device does not name: one an interface references, or one its VLAN tables list without a name. Placeholders inherit attributes from `defaults.vlan` for stable matching. Defaults to `true`. Set `false` to emit no placeholders: those VLANs are skipped and left out of interface associations. The option does not affect VLANs the device names, including Cisco VTP names. |
 | discover_asset_tags | bool | no | When `true`, walks `ENTITY-MIB::entPhysicalAssetID` and populates each device's `asset_tag` from its chassis row — standalone devices get the chassis tag; each virtual-chassis member gets its own per-member tag. An operator-supplied `defaults.asset_tag` (literal or OID reference) always takes precedence on the target device. Values that are empty, non-printable, well-known placeholders (`UNKNOWN`, `N/A`, `None`, `0`, …), longer than NetBox's 50-character limit, or duplicated across chassis rows of the same target are skipped with a warning — `asset_tag` is unique in NetBox and is the highest-precedence device matcher, so a duplicated tag would merge two devices into one record. The same protection applies across targets of one policy: the first target to report a tag owns it for the lifetime of the policy, and other targets reporting the same value (vendor-cloned EEPROM data) are skipped with a warning. Defaults to `false` — the column is not even walked when off. |
 | discover_cables | bool | no | Read LLDP neighbors and send a cable for each link between two devices of this policy. Defaults to `false`. See [Cables](#cables). |
-| discover_modules | string | no | Controls emission of `Module` / `ModuleBay` entities on modular chassis. One of `off` (default — no modules emitted, zero behaviour change), `linecards` (one Module per chassis slot — line cards and supervisors; PSU / fan recognised by the PID classifier but never emitted), or `full` (linecards plus one Module per transceiver sub-bay; interfaces are linked to the optic or line module holding them when the device populates `entAliasMappingTable`, and a port holding a transceiver is [typed as a cage](./interface.md#ports-holding-a-transceiver)). Detection is vendor-neutral via `ENTITY-MIB::entPhysicalTable` — see the [supported platforms page](./supported_platforms.md#modules--modulebays). See [Modules / ModuleBays](#modules--modulebays) for the emission shape and current sub-bay rendering trade-off. |
 | cables_require_both_ends | bool | no | Send a cable only when both ends report each other. Has no effect unless `discover_cables` is on. Defaults to `false`. |
+| discover_modules | string | no | Controls emission of `Module` / `ModuleBay` entities on modular chassis. One of `off` (default — no modules emitted, zero behaviour change), `linecards` (one Module per chassis slot — line cards and supervisors; PSU / fan recognised by the PID classifier but never emitted), or `full` (linecards plus one Module per transceiver sub-bay; interfaces are linked to the optic or line module holding them when the device populates `entAliasMappingTable`, and a port holding a transceiver is [typed as a cage](./interface.md#ports-holding-a-transceiver)). Detection is vendor-neutral via `ENTITY-MIB::entPhysicalTable` — see the [supported platforms page](./supported_platforms.md#modules--modulebays). See [Modules / ModuleBays](#modules--modulebays) for the emission shape and current sub-bay rendering trade-off. |
 | discover_vrfs | bool | no | When `true`, discovers VRFs from the device's VRF MIB tables and attaches them to the IP addresses of each VRF's member interfaces (matched by `ifIndex`). A discovered VRF takes precedence over the `vrf` / `vrf_ipv4` / `vrf_ipv6` defaults for those interfaces; other addresses keep the configured defaults. Defaults to `false` — the VRF tables are not even walked when off. See [VRFs](#vrfs) for the MIB tiers, route-distinguisher handling, and limitations. |
 | emit_prefixes | bool | no | Derive one `Prefix` entity per unique (network, VRF) from the discovered IP addresses, matching device-discovery's behavior. **Defaults to `true`** — set `false` to opt out. See [Prefixes](#prefixes). |
 | emit_host_prefixes | bool | no | Derive a `Prefix` from IPv4 `/32` and IPv6 `/128` addresses. **Defaults to `false`** (the opposite of `emit_prefixes`): a host prefix only restates the address, which is already emitted as an `IPAddress` entity unless `emit_ip_addresses` is `false`. Set `true` to derive them anyway, e.g. when loopback `/32`s are deliberately tracked as prefixes in NetBox. IPv6 link-local prefixes (`fe80::/10`) are never derived and are unaffected by this option. See [Prefixes](#prefixes). |
@@ -626,23 +626,29 @@ With `discover_cables: true` the backend reads LLDP-MIB from each target and sen
 
 A discovered cable is two ports that hear each other. Patch panels, media converters and unmanaged switches between them cannot be seen, so the cables are a first picture of the network for a NetBox that has no cabling yet, not a survey of it.
 
-**What it needs.** LLDP enabled on the link, both devices in one policy, and diode-netbox-plugin v1.14.0 or later. Reading neighbors is one more SNMP session per device on each run.
+**What it needs.** LLDP enabled on the link, both devices in one policy, and diode-netbox-plugin v1.14.0 or later. Reading neighbors is one more SNMP session per device on each run, and that pass is given at most half of the time the crawl has left.
 
-**When a cable is sent.** A cable is sent when one port hears exactly one neighbor, the neighbor is a device of the policy, and its port is identified. By default one end's report is enough. When the neighbor identifies the far port only by its description, or through a sub-interface of it, the far end must report the link too, and a far port that reports no neighbor gets no cable. Set `cables_require_both_ends: true` to ask for both ends. The first cable for a link goes out with the read of whichever end is read second. Cables go to Diode in a request of their own, after the device's request was accepted, so a request with cables that fails does not fail the device's run.
+**When a cable is sent.** A cable is sent when one port hears exactly one neighbor, the neighbor is a device of the policy, and its port is identified. By default one end's report is enough. When the neighbor identifies the far port only by text someone typed (its description, or a port ID that is an interface alias or a port component and is not the far port's own LLDP port ID), or names a sub-interface of it, the far end must report the link too, and a far port that reports no neighbor gets no cable. Set `cables_require_both_ends: true` to ask for both ends. The first cable for a link goes out with the read of whichever end is read second. Cables go to Diode in a request of their own, after the device's request was accepted, so a request with cables that fails does not fail the device's run.
 
-**What is sent.** The two interfaces, the policy's `defaults.tags` and nothing else, so a status, type or label someone set on the cable in NetBox is kept. A tag in `defaults.tags` is the way to tell discovered cables from documented ones. A target's `override_defaults` does not change a cable's tags, because a cable belongs to two targets.
+**Trust.** LLDP is not authenticated, so with the default a cable can stand on what one device says it heard. `cables_require_both_ends: true` is the stricter setting.
+
+**What is sent.** The two interfaces, the policy's `defaults.tags` and nothing else, so a status, type or label someone set on the cable in NetBox is kept. A tag in `defaults.tags` is the way to tell discovered cables from documented ones. There is no tag for cables alone: the same tags go on the devices, interfaces, IP addresses, prefixes, VLANs and VRFs the policy sends. A target's `override_defaults` does not change a cable's tags, because a cable belongs to two targets.
+
+**What it keeps.** What each device heard is kept in memory, per policy. Editing the policy or restarting the agent empties it, and the cables are sent again once both ends of a link have been read.
 
 **What it never does.** It never reads NetBox, moves a cable or removes one. If a port already has a cable to somewhere else, NetBox refuses the new one and keeps the old one; the refusal shows in Diode on every run. Sites that model patch panels should expect that refusal for links that run through a panel.
 
-**Devices it leaves out.** A device that gives no `sysName` and has no `netbox_id` or asset tag; the members of a stack that gives no `sysName`; and a device listed twice in the policy with settings that make NetBox see two devices (a `netbox_id` on one entry only, or different sites).
+**Devices it leaves out.** A device that gives no `sysName` and has no `netbox_id` or asset tag, and the members of a stack that gives no `sysName`. A device listed twice in the policy with settings that make NetBox see two devices (a `netbox_id` on one entry only, or different sites) is not left out, but a neighbor that leads to it is counted as `device_ambiguous`, and each of its entries logs its own `cables` line.
 
-**The log line.** A read that completes, meaning the device's request was accepted, logs one info line with the message `cables`, unless the device is one the section leaves out (see above). A read that fails, and a read of a policy that is being stopped, log no `cables` line. The line carries the crawl's own `policy`, `host`, `port` and `entry`:
+**The log line.** A read that completes, meaning the device's request was accepted, logs one info line with the message `cables`, unless the device is one of the two kinds the section leaves out (see above). A read that fails, a read whose neighbor data could not be read at all (the `neighbor data could not be read` warning below), and a read of a policy that is being stopped log no `cables` line. A read whose neighbor walk failed still logs one, since its ports can still be the far end of a cable. The line carries the crawl's own `policy`, `host`, `port` and `entry`. The backend prints it in text form:
 
 ```
-{"time":"2026-01-01T00:00:00Z","level":"INFO","msg":"cables","policy":"lab","host":"192.0.2.1","port":161,"entry":1,"sent":1,"one_end":0,"no_cable_device_not_found":1}
+time=2026-01-01T00:00:00.000Z level=INFO msg=cables policy=lab host=192.0.2.1 port=161 entry=1 sent=1 one_end=0 no_cable_device_not_found=1
 ```
 
-`sent` is the number of cables Diode accepted in that read, which is not the number applied in NetBox; it is 0 when the request was refused. `one_end` is how many of those cables stand on one end's report. Each `no_cable_<reason>` attribute appears only when it occurred in that read, with the number of neighbors it covers:
+The agent's own log carries the same attributes in the agent's log format.
+
+`sent` is the number of cables in the read's request when Diode accepted the request whole, which is not the number applied in NetBox. It is 0 whenever the request failed or Diode reported an error for it, even if Diode accepted part of it. `one_end` is how many of those cables stand on one end's report. Each `no_cable_<reason>` attribute appears only when it occurred in that read, with the number of neighbors it covers:
 
 | Reason | Meaning |
 |---|---|
@@ -655,17 +661,27 @@ A discovered cable is two ports that hear each other. Patch panels, media conver
 | `port_ambiguous` | The neighbor's port could be more than one port of the far device. |
 | `contradicted` | The far port's own neighbors deny the link. |
 | `port_claimed_twice` | Another link also takes one of the link's ports. |
-| `not_confirmed` | The far port reported no neighbor, and the link needs its report: either `cables_require_both_ends` is on, or the far port was identified only by its description or through a parent interface. |
+| `not_confirmed` | The far port reported no neighbor, and the link needs its report: either `cables_require_both_ends` is on, or the neighbor identifies the far port only by text someone typed (its description, or a port ID that is an interface alias or a port component and is not the far port's own LLDP port ID), or names a sub-interface of it. |
 | `self` | The neighbor leads back to the port it was heard on. |
 
 At debug level the backend also logs one line per cable sent on one end's word (`cable on one end's word`, with `a_device`, `a_port`, `b_device`, `b_port` and `why`) and one line per neighbor without a cable (`neighbor without a cable`, with `local_port`, `reason`, `chassis_id`, `port_ids` and `system_names`). Look there for the detail behind a counter. The `why` of a one-end cable is `far_port_silent` (the far port reports no neighbor), `far_device_not_read` (the far device's neighbors were not read) or `far_device_unplaced` (the far device has neighbors on ports it did not send).
+
+**Warnings.** The device is sent in every case below.
+
+| Warning | Meaning | What still happens |
+|---|---|---|
+| `neighbor walk failed; the device is sent without cables` | The LLDP tables could not be read whole: the device did not answer, the walk failed or ended short, or its time ran out. When the SNMP layer logged its own warning for the same failure (`error walking object ID` or `could not connect to host`), that line comes just before this one and belongs to it. | The device's ports can still be the far end of a cable another device reports. |
+| `neighbor data could not be read; the device is sent without cables` | What was walked could not be turned into the device's neighbors and ports. | No cable goes out with this read, and the device is left out of matching until its next read. |
+| `neighbor table over the row limit; the device is sent without cables` | The device reported more than 10,000 LLDP neighbor rows; `rows` says how many and `limit` gives the limit. It is read as a device whose neighbors were not read. | As for a failed neighbor walk. |
+| `cables not accepted` | The cable request failed, or Diode reported an error for it (`error`, and the number of cables in `cables`). The read's `cables` line has `sent=0`. | The cables are sent again with the device's next read. |
+| `cable step failed; the device was sent without cables` | The cable step itself failed. | As for neighbor data that could not be read. |
 
 **Dry-run mode** writes the cables to its output like any other entity, which gives a preview.
 
 ```yaml
 config:
   defaults:
-    tags: ["discovered-cable"]
+    tags: ["discovered"]
   options:
     discover_cables: true
     cables_require_both_ends: false

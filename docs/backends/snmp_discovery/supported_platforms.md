@@ -122,7 +122,7 @@ Member-port → aggregate associations (`Interface.lag`) come from the standard 
 Cables (`discover_cables`) come from LLDP-MIB: `lldpLocChassisId`, `lldpLocPortTable` and `lldpRemTable`. No vendor MIB is read, so any device that implements LLDP-MIB is covered. The option and its rules are in the [Cables](./README.md#cables) section of the README.
 
 * A device that hides LLDP-MIB can still be the far end of a link that another device finds by name.
-* A port ID that is a plain number is placed only where the device's other ports prove the numbering.
+* A port ID that is a plain number is placed only where the device's other ports prove the numbering, and not where two proven numberings disagree on it; on a device whose `sysObjectID` is under `1.3.6.1.4.1.2636` the number is read as the ifIndex.
 * LLDP-V2-MIB is not read.
 
 ## Interface ↔ VLAN associations
