@@ -205,4 +205,19 @@ func TestPlaceLocalPorts(t *testing.T) {
 		delete(d.LocPorts, 5)
 		assert.Empty(t, PlaceLocalPorts(d, sent, false))
 	})
+
+	t.Run("mac of an interface that is not sent breaks the proof", func(t *testing.T) {
+		d := SNMPData{
+			Interfaces: map[int]WalkedInterface{
+				5: named("Ethernet5"), 6: named("Ethernet6"), 7: {MAC: mac},
+			},
+			LocPorts: map[int]ID{
+				5: {Subtype: 5, Value: "Ethernet5"},
+				3: macID,
+			},
+			Rem: []RemRow{{PortNum: 6, HasPortNum: true}},
+		}
+		sent := []SentInterface{sentPort(5), sentPort(6)}
+		assert.Equal(t, map[int]int{5: 5}, PlaceLocalPorts(d, sent, false))
+	})
 }
