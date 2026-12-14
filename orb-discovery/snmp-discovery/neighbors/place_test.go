@@ -238,3 +238,31 @@ func TestPlaceLocalPorts(t *testing.T) {
 		assert.Equal(t, map[int]int{5: 5}, PlaceLocalPorts(d, sent, false))
 	})
 }
+
+// Port 5 proves both numberings at once. A number the bridge port table maps
+// to another interface is then not placed, since the device has not shown
+// which reading holds; a number the table does not have is an ifIndex.
+func TestBothNumberingsProvenAndDisagreeing(t *testing.T) {
+	tests := []struct {
+		name        string
+		bridgePort6 int
+		want        map[int]int
+	}{
+		{"the bridge table maps 6 to another interface", 7, map[int]int{5: 5, 8: 8}},
+		{"the bridge table maps 6 to itself", 6, map[int]int{5: 5, 6: 6, 8: 8}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := SNMPData{
+				Interfaces: map[int]WalkedInterface{
+					5: named("Ethernet5"), 6: named("Ethernet6"), 7: named("Ethernet7"), 8: named("Ethernet8"),
+				},
+				BasePorts: map[int]int{5: 5, 6: tt.bridgePort6},
+				LocPorts:  map[int]ID{5: {Subtype: 5, Value: "Ethernet5"}},
+				Rem:       []RemRow{{PortNum: 6, HasPortNum: true}, {PortNum: 8, HasPortNum: true}},
+			}
+			sent := []SentInterface{sentPort(5), sentPort(6), sentPort(7), sentPort(8)}
+			assert.Equal(t, tt.want, PlaceLocalPorts(d, sent, false))
+		})
+	}
+}
