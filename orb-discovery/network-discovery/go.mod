@@ -1,6 +1,6 @@
 module github.com/netboxlabs/orb-agent/orb-discovery/network-discovery
 
-go 1.26.11
+go 1.27.4
 
 require (
 	github.com/Ullaakut/nmap/v3 v3.0.4
