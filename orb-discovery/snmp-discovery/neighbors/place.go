@@ -128,8 +128,14 @@ func placeByMAC(n int, id ID, d SNMPData, sent []SentInterface, placed, tied map
 	return true
 }
 
-// valueRule is step 3: it returns how a number with no port ID of its own is
-// read by value, or a rule that places nothing when no proof stands.
+// valueRule is step 3: how a number with no port ID of its own is read. For a
+// vendor whose numbers are ifIndexes, every number is one. Otherwise the
+// numbers steps 1 and 2 tied to an interface are the proof: when each equals
+// its interface's ifIndex, a number is an ifIndex; when the bridge port table
+// maps each to its interface, the table gives a number's ifIndex. When both
+// proofs stand, a number the table maps to another interface is not placed,
+// since the device has not shown which reading holds. Without a proof,
+// nothing is placed.
 func valueRule(d SNMPData, tied map[int]int, numberIsIfIndex bool) func(int) (int, bool) {
 	if numberIsIfIndex {
 		return func(n int) (int, bool) { return n, true }
@@ -144,6 +150,11 @@ func valueRule(d SNMPData, tied map[int]int, numberIsIfIndex bool) func(int) (in
 		isBasePort = isBasePort && ok && bp == ifIndex
 	}
 	switch {
+	case isIfIndex && isBasePort:
+		return func(n int) (int, bool) {
+			ifIndex, inTable := d.BasePorts[n]
+			return n, !inTable || ifIndex == n
+		}
 	case isIfIndex:
 		return func(n int) (int, bool) { return n, true }
 	case isBasePort:
