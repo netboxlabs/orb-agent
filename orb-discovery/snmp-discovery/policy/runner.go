@@ -25,6 +25,7 @@ import (
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/data"
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/mapping"
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/metrics"
+	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/neighbors"
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/snmp"
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/targets"
 )
@@ -91,6 +92,7 @@ type Runner struct {
 	activeHostJobsMu sync.Mutex
 	assetTagOwners   map[string]string
 	assetTagOwnersMu sync.Mutex
+	neighborStore    *neighbors.Store // nil unless discover_cables is on
 	// An unscoped VLAN is a config mistake, not an event: the policy either
 	// sets a scope or it does not. Warn once per runner rather than once per
 	// target per cycle, which on a large estate would be thousands of
@@ -149,6 +151,11 @@ func NewRunner(ctx context.Context, logger *slog.Logger, name string, policy con
 	}
 	runner.scope = policy.Scope
 	runner.config = policy.Config
+	if runner.config.Options.CableDiscoveryEnabled() {
+		runner.neighborStore = neighbors.NewStore(mapping.ExtractParentInterfaceName, neighbors.Options{
+			RequireBothEnds: runner.config.Options.CablesRequireBothEndsEnabled(),
+		})
+	}
 
 	// Normalised once per policy rather than per member per poll: a bad
 	// template is an operator mistake to fix, and a warning repeated on
@@ -691,6 +698,18 @@ func (r *Runner) runWithMetadata(entry int, target config.Target, parentTarget s
 	run := r.runStore.CreateRun(policyName, targetHost, targetPort, parentTarget)
 	discovered := false
 	defer r.finishCrawl(log, targetHost, targetPort, run.ID, &discovered)
+	// A read's neighbor record stays only when its cable step stored it after
+	// a completed run; any other way out, a panic included, takes it out.
+	var cableKey string
+	cablesStored := false
+	if r.neighborStore != nil {
+		cableKey = neighborKey(entry, target)
+		defer func() {
+			if !cablesStored {
+				r.neighborStore.Remove(cableKey)
+			}
+		}()
+	}
 
 	// Track policy execution
 	if rMetric := metrics.GetPolicyExecutions(); rMetric != nil {
@@ -723,7 +742,7 @@ func (r *Runner) runWithMetadata(entry int, target config.Target, parentTarget s
 		return true
 	}
 
-	entities, primaryHits, _, err := r.queryTarget(ctx, entry, target)
+	entities, primaryHits, read, err := r.queryTarget(ctx, entry, target)
 	if err != nil {
 		var walkPanic *panicError
 		if errors.As(err, &walkPanic) {
@@ -819,6 +838,7 @@ func (r *Runner) runWithMetadata(entry int, target config.Target, parentTarget s
 	} else {
 		log.Info("entities ingested successfully", "entity_count", len(entities))
 		r.runStore.UpdateRun(policyName, targetHost, targetPort, run.ID, RunStatusCompleted, nil, len(entities))
+		cablesStored = r.sendCables(log, cableKey, run.ID, entities, read)
 	}
 }
 
