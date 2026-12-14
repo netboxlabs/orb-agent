@@ -723,7 +723,7 @@ func (r *Runner) runWithMetadata(entry int, target config.Target, parentTarget s
 		return true
 	}
 
-	entities, primaryHits, err := r.queryTarget(ctx, entry, target)
+	entities, primaryHits, _, err := r.queryTarget(ctx, entry, target)
 	if err != nil {
 		var walkPanic *panicError
 		if errors.As(err, &walkPanic) {
@@ -974,10 +974,12 @@ func sendWalkPanic(h *walkHandoff) {
 // IP entities (the top-level ipam.ipaddress entities that set a device's
 // primary IP). The hits are returned by value — never stashed on the
 // shared Runner, which serves targets concurrently — so the caller can
-// thread them into PruneNestedRefs for this target only.
-func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Target) ([]diode.Entity, map[*diode.IPAddress]bool, error) {
+// thread them into PruneNestedRefs for this target only. With
+// discover_cables on it also returns what the cable step reads of the
+// device; nil otherwise, or when that could not be built.
+func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Target) ([]diode.Entity, map[*diode.IPAddress]bool, *neighborRead, error) {
 	if ctx.Err() != nil {
-		return nil, nil, context.Cause(ctx)
+		return nil, nil, nil, context.Cause(ctx)
 	}
 
 	targetDefaults := r.resolveTargetDefaults(target)
@@ -986,7 +988,7 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 	mappingConfig, err := mapping.NewConfig(r.mappingConfig.Entries, log, r.manufacturers, r.deviceLookup, targetDefaults, r.config.Options)
 	if err != nil {
 		log.Error("error creating mapping config", "error", err)
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	targetHost := strings.TrimSpace(target.Host)
 
@@ -1027,22 +1029,22 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 	case <-ctx.Done():
 		generic.abandon()
 		r.countTimeout(policyName, ctx.Err())
-		return nil, nil, context.Cause(ctx)
+		return nil, nil, nil, context.Cause(ctx)
 	case res := <-generic.ch:
 		var walkPanic *panicError
 		switch {
 		case errors.As(res.err, &walkPanic):
 			// Logged once, with its stack, by the crawl.
 			r.countDiscoveryFailure(policyName, "panic")
-			return nil, nil, res.err
+			return nil, nil, nil, res.err
 		case res.err != nil && r.ctx.Err() != nil:
 			// The walk ended with the stop and was heard first: the crawl was
 			// stopped, as in the branch above, not failed.
-			return nil, nil, context.Cause(r.ctx)
+			return nil, nil, nil, context.Cause(r.ctx)
 		case res.err != nil:
 			log.Warn("error crawling host", "error", res.err)
 			r.countDiscoveryFailure(policyName, res.err.Error())
-			return nil, nil, res.err
+			return nil, nil, nil, res.err
 		}
 		oids = res.oids
 	}
@@ -1070,17 +1072,17 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 				// queryTarget exits, so we deliberately don't record
 				// latency here.
 				r.countTimeout(policyName, ctx.Err())
-				return nil, nil, context.Cause(ctx)
+				return nil, nil, nil, context.Cause(ctx)
 			case res := <-vendorWalk.ch:
 				var walkPanic *panicError
 				switch {
 				case errors.As(res.err, &walkPanic):
 					// A panic fails the crawl, as one in the first phase does.
 					r.countDiscoveryFailure(policyName, "panic")
-					return nil, nil, res.err
+					return nil, nil, nil, res.err
 				case res.err != nil && r.ctx.Err() != nil:
 					// Stopped, as in the first phase.
-					return nil, nil, context.Cause(r.ctx)
+					return nil, nil, nil, context.Cause(r.ctx)
 				case res.err != nil:
 					log.Warn("phase 2 walk failed; continuing with generic only", "vendor", vendor, "error", res.err)
 				default:
@@ -1099,6 +1101,17 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 		rMetric.Record(r.ctx, time.Since(startTime).Seconds(),
 			metric.WithAttributes(
 				attribute.String("policy", policyName)))
+	}
+
+	// A pass of its own, after the device's: nothing in it may cost the
+	// device, so only a stopped policy ends the crawl here.
+	var lldp mapping.ObjectIDValueMap
+	var lldpWalked bool
+	if r.config.Options.CableDiscoveryEnabled() {
+		lldp, lldpWalked, err = r.walkNeighbors(ctx, log, host)
+		if err != nil {
+			return nil, nil, nil, err
+		}
 	}
 
 	// Normalise the walk before any consumer reads it. On the Junos platforms
@@ -1240,10 +1253,15 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 				attribute.String("policy", policyName)))
 	}
 
+	var read *neighborRead
+	if r.config.Options.CableDiscoveryEnabled() {
+		read = r.readNeighbors(log, oids, lldp, lldpWalked, vendor, entities, ifIndexByIface)
+	}
+
 	// Capture the per-target cycle-closer primary IP hits and return them
 	// by value so the caller can thread them into PruneNestedRefs without
 	// any shared Runner state (concurrency-safe).
-	return entities, mapper.PrimaryIPHits(), nil
+	return entities, mapper.PrimaryIPHits(), read, nil
 }
 
 func (r *Runner) expandTargetRanges(configuredTargets []config.Target) []expandedTargetGroup {
