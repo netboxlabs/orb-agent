@@ -94,12 +94,14 @@ func portOf(rec *Record, i int) port {
 
 // rowRef names one row of a stored record.
 type rowRef struct {
-	key string
-	i   int
+	key      string
+	i        int
+	unplaced bool
 }
 
 // neighbor is one cleaned neighbor and the rows it was made of.
 type neighbor struct {
+	first  Neighbor
 	rows   []rowRef
 	heard  Heard
 	placed bool // heard on a port; else refused as local_port_not_sent
@@ -107,10 +109,53 @@ type neighbor struct {
 	far    *farEnd
 }
 
-func newNeighbor(ref rowRef, row Neighbor) *neighbor {
-	n := &neighbor{heard: Heard{ChassisID: row.ChassisID}}
-	n.add(ref, row)
-	return n
+func newNeighbor(first Neighbor) *neighbor {
+	return &neighbor{first: first, heard: Heard{ChassisID: first.ChassisID}}
+}
+
+func (n *neighbor) hasRowOf(key string) bool {
+	return slices.ContainsFunc(n.rows, func(r rowRef) bool { return r.key == key })
+}
+
+// dropped is a row that names nothing to look for.
+func dropped(row Neighbor) bool {
+	return row.ChassisID == nil && row.SystemName == ""
+}
+
+// sameChassis returns the first neighbor whose first row has the row's chassis ID.
+func sameChassis(ns []*neighbor, row Neighbor) *neighbor {
+	if row.ChassisID == nil {
+		return nil
+	}
+	for _, n := range ns {
+		if n.heard.ChassisID != nil && SameID(*n.heard.ChassisID, *row.ChassisID, ChassisSubtypeMAC) {
+			return n
+		}
+	}
+	return nil
+}
+
+// joinable returns the neighbor of a port a row joins. A row without a chassis
+// ID joins only an equal row of another record: two records of one device
+// report the same neighbor, while one record reporting it twice has two.
+func joinable(ns []*neighbor, key string, row Neighbor) *neighbor {
+	if row.ChassisID != nil {
+		return sameChassis(ns, row)
+	}
+	for _, n := range ns {
+		if n.heard.ChassisID == nil && !n.hasRowOf(key) && n.first.SystemName == row.SystemName &&
+			n.first.PortDesc == row.PortDesc && samePortID(n.first.PortID, row.PortID) {
+			return n
+		}
+	}
+	return nil
+}
+
+func samePortID(a, b *ID) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }
 
 func (n *neighbor) add(ref rowRef, row Neighbor) {
@@ -130,8 +175,23 @@ func (n *neighbor) add(ref rowRef, row Neighbor) {
 type view struct {
 	key   string
 	rec   *Record
-	local []int // per row of Neighbors: the index of its port, or -1
-	own   map[rowRef]*neighbor
+	local []int                // per row of Neighbors: the index of its port, or unresolved
+	own   map[rowRef]*neighbor // the neighbors of the rows on no port, dropped rows left out
+}
+
+// unresolved is the local port of a row that leads to no port.
+const unresolved = -1
+
+// keep files a row on no port under a neighbor of the record's own.
+func (v *view) keep(ns []*neighbor, ref rowRef, row Neighbor) []*neighbor {
+	n := sameChassis(ns, row)
+	if n == nil {
+		n = newNeighbor(row)
+		ns = append(ns, n)
+	}
+	n.add(ref, row)
+	v.own[ref] = n
+	return ns
 }
 
 // farEnd is where a neighbor leads.
@@ -187,7 +247,7 @@ func (m *matcher) result(key string) Result {
 	for _, f := range v.rec.Interfaces {
 		for _, c := range m.claimsOn(port{f.Device, f.Name}) {
 			ends := c.ends()
-			if seen[ends] {
+			if seen[ends] || m.verdict(c) != "" {
 				continue
 			}
 			seen[ends] = true
@@ -205,21 +265,27 @@ func (m *matcher) result(key string) Result {
 	})
 
 	reported := map[*neighbor]bool{}
-	for i, row := range v.rec.Neighbors {
-		n := m.neighborOfRow(v, i)
+	report := func(n *neighbor, localPort string) {
 		if n == nil || reported[n] {
-			continue
+			return
 		}
 		reported[n] = true
 		if reason := m.reasonOf(n); reason != "" {
-			res.NoCable = append(res.NoCable, NoCable{LocalPort: row.LocalPort, Heard: n.heard, Reason: reason})
+			res.NoCable = append(res.NoCable, NoCable{LocalPort: localPort, Heard: n.heard, Reason: reason})
 		}
+	}
+	for i, row := range v.rec.Neighbors {
+		report(m.neighborOfRow(v, i), row.LocalPort)
+	}
+	for i, row := range v.rec.Unplaced {
+		report(v.own[rowRef{key: key, i: i, unplaced: true}], row.LocalPort)
 	}
 	return res
 }
 
+// neighborOfRow returns the neighbor a row of Neighbors went to, nil for a dropped row.
 func (m *matcher) neighborOfRow(v *view, i int) *neighbor {
-	if v.local[i] < 0 {
+	if v.local[i] == unresolved {
 		return v.own[rowRef{key: v.key, i: i}]
 	}
 	m.neighborsOf(portOf(v.rec, v.local[i]))
@@ -227,14 +293,13 @@ func (m *matcher) neighborOfRow(v *view, i int) *neighbor {
 }
 
 func (m *matcher) reasonOf(n *neighbor) string {
-	if !n.placed {
+	switch {
+	case !n.placed:
 		return ReasonLocalPortNotSent
+	case len(m.neighborsOf(n.port)) > 1:
+		return ReasonSeveralNeighbors
 	}
-	c := m.candidate(n.port)
-	if c == nil {
-		return ""
-	}
-	return c.reason
+	return m.verdict(m.candidate(n.port))
 }
 
 func (m *matcher) view(key string) *view {
@@ -244,11 +309,21 @@ func (m *matcher) view(key string) *view {
 	rec := m.s.record(key)
 	v := &view{key: key, rec: rec, local: make([]int, len(rec.Neighbors)), own: map[rowRef]*neighbor{}}
 	m.views[key] = v
+	byLocal := map[[2]string][]*neighbor{}
 	for i, row := range rec.Neighbors {
-		v.local[i] = m.byName(rec, row.LocalPort).idx
-		if v.local[i] < 0 {
-			ref := rowRef{key: key, i: i}
-			v.own[ref] = newNeighbor(ref, row)
+		v.local[i] = unresolved
+		if dropped(row) {
+			continue
+		}
+		if v.local[i] = m.byName(rec, row.LocalPort).idx; v.local[i] == unresolved {
+			at := [2]string{row.LocalDevice, row.LocalPort}
+			byLocal[at] = v.keep(byLocal[at], rowRef{key: key, i: i}, row)
+		}
+	}
+	var unplaced []*neighbor
+	for i, row := range rec.Unplaced {
+		if !dropped(row) {
+			unplaced = v.keep(unplaced, rowRef{key: key, i: i, unplaced: true}, row)
 		}
 	}
 	return v
@@ -263,13 +338,17 @@ func (m *matcher) neighborsOf(p port) []*neighbor {
 	for _, key := range m.s.keysWithInterface(p.device, p.name) {
 		v := m.view(key)
 		for i, row := range v.rec.Neighbors {
-			if v.local[i] < 0 || portOf(v.rec, v.local[i]) != p {
+			if v.local[i] == unresolved || portOf(v.rec, v.local[i]) != p {
 				continue
 			}
 			ref := rowRef{key: key, i: i}
-			n := newNeighbor(ref, row)
-			n.placed, n.port = true, p
-			ns = append(ns, n)
+			n := joinable(ns, key, row)
+			if n == nil {
+				n = newNeighbor(row)
+				n.placed, n.port = true, p
+				ns = append(ns, n)
+			}
+			n.add(ref, row)
 			m.rowNbr[ref] = n
 		}
 	}
@@ -370,15 +449,33 @@ func (m *matcher) candidate(p port) *candidate {
 	var c *candidate
 	if ns := m.neighborsOf(p); len(ns) == 1 {
 		c = &candidate{near: p}
-		if fe := m.farEnd(ns[0]); fe.reason != "" {
+		switch fe := m.farEnd(ns[0]); {
+		case fe.reason != "":
 			c.reason = fe.reason
-		} else {
+		case fe.port == p:
+			c.reason = ReasonSelf
+		default:
 			c.far = fe.port
 			m.checkFarPort(c)
 		}
 	}
 	m.candidates[p] = c
 	return c
+}
+
+// verdict adds check 3 to checks 1 and 2: "" when the link gets a cable.
+func (m *matcher) verdict(c *candidate) string {
+	if c.reason != "" {
+		return c.reason
+	}
+	for _, p := range [2]port{c.near, c.far} {
+		for _, other := range m.claimsOn(p) {
+			if other.ends() != c.ends() {
+				return ReasonPortClaimedTwice
+			}
+		}
+	}
+	return ""
 }
 
 // checkFarPort is check 2: what the far port's own neighbors say.
@@ -398,13 +495,17 @@ func (m *matcher) checkFarPort(c *candidate) {
 	}
 }
 
+// why tells a far port that is silent from one whose device may have heard
+// the near port without saying where.
 func (m *matcher) why(p port) string {
-	for _, key := range m.s.keysWithInterface(p.device, p.name) {
-		if m.view(key).rec.LLDPRead {
-			return WhyFarPortSilent
-		}
+	keys := m.s.keysWithInterface(p.device, p.name)
+	switch {
+	case !slices.ContainsFunc(keys, func(k string) bool { return m.view(k).rec.LLDPRead }):
+		return WhyFarDeviceNotRead
+	case slices.ContainsFunc(keys, func(k string) bool { return len(m.view(k).own) > 0 }):
+		return WhyFarDeviceUnplaced
 	}
-	return WhyFarDeviceNotRead
+	return WhyFarPortSilent
 }
 
 // claimsOn returns the links that passed checks 1 and 2 and have an end on p.
