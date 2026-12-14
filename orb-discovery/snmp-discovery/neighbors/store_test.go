@@ -109,6 +109,25 @@ func TestCopiesThatFindTwoPortsGiveNoCable(t *testing.T) {
 	assert.Equal(t, []string{"Ethernet1 " + ReasonPortAmbiguous}, reasonsOf(res))
 }
 
+// Two records of one device that hear a neighbor without a chassis ID
+// differently hear two neighbors.
+func TestCopiesJoinOnlyEqualRowsWithoutChassisID(t *testing.T) {
+	otherPort := recordA(nil, [2]string{"sw-b", "Ethernet8"})
+	otherDesc := recordA(nil, hearsB)
+	otherDesc.Neighbors[0].PortDesc = "to sw-a"
+	for name, copyOfA := range map[string]Record{"port id": otherPort, "description": otherDesc} {
+		t.Run(name, func(t *testing.T) {
+			s := NewStore(noParent, Options{})
+			s.Put("t2", recordB(nil))
+			s.Put("t1", recordA(nil, hearsB))
+
+			res := s.Put("t4", copyOfA)
+			assert.Empty(t, res.Links)
+			assert.Equal(t, []string{"Ethernet1 " + ReasonSeveralNeighbors}, reasonsOf(res))
+		})
+	}
+}
+
 func TestRemoveDropsLinks(t *testing.T) {
 	s := NewStore(noParent, Options{})
 	s.Put("t1", recordA(nil, hearsB))
