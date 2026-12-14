@@ -204,6 +204,24 @@ func TestFleetRefresh_DoesNotReplaceCurrentPublisher(t *testing.T) {
 	expectNoRequest(t, oldPub)
 }
 
+// RequestBundleList sends a bundle_list_req through the function it is given
+// but keeps the connect-time publisher for later refreshes.
+func TestFleetRequestBundleList_KeepsRegisteredPublisher(t *testing.T) {
+	clk := &refreshClock{t: time.Unix(1_800_000_000, 0)}
+	f, connectPub := newRefreshFleet(t, &mockEngine{}, clk)
+
+	joinPub := make(chan []byte, 8)
+	f.RequestBundleList(context.Background(), func(_ context.Context, payload []byte) error {
+		joinPub <- payload
+		return nil
+	})
+	expectRequest(t, joinPub)
+
+	f.requestFreshBundleList()
+	expectRequest(t, connectPub)
+	expectNoRequest(t, joinPub)
+}
+
 func engineFailingWith(err error) *mockEngine {
 	eng := &mockEngine{}
 	eng.On("Ensure", mock.Anything, mock.Anything).Return("", err)

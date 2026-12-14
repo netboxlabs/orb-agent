@@ -9,6 +9,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"github.com/netboxlabs/orb-agent/agent/backend"
 	"github.com/netboxlabs/orb-agent/agent/config"
 	"github.com/netboxlabs/orb-agent/agent/configmgr/fleet/messages"
+	"github.com/netboxlabs/orb-agent/agent/filesmgr"
 	"github.com/netboxlabs/orb-agent/agent/policies"
 	"github.com/netboxlabs/orb-agent/agent/policymgr"
 )
@@ -659,6 +662,77 @@ func TestMessageHandlers_handleGroupMemberships_SendsAgentPoliciesRequest(t *tes
 	var agentPoliciesReq messages.SendAgentPoliciesRequest
 	err = json.Unmarshal(payloadBytes, &agentPoliciesReq)
 	assert.NoError(t, err, "RPC payload should be a SendAgentPoliciesRequest")
+}
+
+// A group membership message that adds groups sends one bundle_list_req to the
+// agent outbox, after every group subscribe, so Fleet delivers again a bundle
+// it pushed on a group topic before the agent was subscribed. A message that
+// only removes groups, or a files manager that is not the fleet type, sends
+// none.
+func TestMessageHandlers_handleGroupMemberships_BundleListRequest(t *testing.T) {
+	tests := []struct {
+		name           string
+		filesManager   filesmgr.Manager
+		knownGroups    []messages.GroupMembershipData
+		payload        messages.GroupMembershipRPCPayload
+		wantBundleReqs int
+	}{
+		{
+			name:         "adding groups sends one request after the subscribes",
+			filesManager: &mockBundleListRequester{},
+			payload: messages.GroupMembershipRPCPayload{Groups: []messages.GroupMembershipData{
+				{GroupID: "group1", Name: "Group 1"},
+				{GroupID: "group2", Name: "Group 2"},
+			}},
+			wantBundleReqs: 1,
+		},
+		{
+			name:         "full list that only removes groups sends none",
+			filesManager: &mockBundleListRequester{},
+			knownGroups:  []messages.GroupMembershipData{{GroupID: "group1", Name: "Group 1"}},
+			payload:      messages.GroupMembershipRPCPayload{FullList: true},
+		},
+		{
+			name:         "non-fleet files manager sends none",
+			filesManager: &mockFilesManager{},
+			payload: messages.GroupMembershipRPCPayload{Groups: []messages.GroupMembershipData{
+				{GroupID: "group1", Name: "Group 1"},
+			}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			messaging := newTestMessagingWithFiles(tt.filesManager)
+			for _, g := range tt.knownGroups {
+				messaging.groupManager.Add(g)
+			}
+
+			var events []string
+			messaging.handleGroupMemberships(context.Background(), tt.payload, "org123", "agent123", TopicActions{
+				Subscribe: func(topic string) error {
+					events = append(events, "subscribe "+topic)
+					return nil
+				},
+				Publish: func(_ context.Context, topic string, payload []byte) error {
+					var rpc messages.RPC
+					require.NoError(t, json.Unmarshal(payload, &rpc))
+					events = append(events, "publish "+topic+" "+rpc.Func)
+					return nil
+				},
+				Unsubscribe: func(topic string) error {
+					events = append(events, "unsubscribe "+topic)
+					return nil
+				},
+			})
+
+			bundleReq := "publish orgs/org123/agents/agent123/outbox " + messages.BundleListReqRPCFunc
+			assert.Equal(t, tt.wantBundleReqs, countOf(events, bundleReq), "events: %v", events)
+			if tt.wantBundleReqs > 0 {
+				assert.Greater(t, slices.Index(events, bundleReq), lastIndexWithPrefix(events, "subscribe "),
+					"bundle_list_req must follow every subscribe; events: %v", events)
+			}
+		})
+	}
 }
 
 func TestNewMessageHandlers(t *testing.T) {
@@ -2006,4 +2080,23 @@ func TestMessageHandlers_handleAgentPolicies_MergeBesideComplexKeyDoesNotPanic(t
 	}}
 	assert.NotPanics(t, func() { handlers.handleAgentPolicies(policies, false) })
 	mockPMgr.AssertExpectations(t)
+}
+
+func lastIndexWithPrefix(events []string, prefix string) int {
+	for i := len(events) - 1; i >= 0; i-- {
+		if strings.HasPrefix(events[i], prefix) {
+			return i
+		}
+	}
+	return -1
+}
+
+func countOf(events []string, want string) int {
+	n := 0
+	for _, e := range events {
+		if e == want {
+			n++
+		}
+	}
+	return n
 }
