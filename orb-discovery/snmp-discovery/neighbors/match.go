@@ -107,14 +107,14 @@ type neighbor struct {
 	placed bool // heard on a port; else refused as local_port_not_sent
 	port   port
 	far    *farEnd
+	// What heard already holds, so that adding a row costs the same however
+	// many came before it.
+	names, descs map[string]struct{}
+	portIDs      map[ID]struct{}
 }
 
 func newNeighbor(first Neighbor) *neighbor {
 	return &neighbor{first: first, heard: Heard{ChassisID: first.ChassisID}}
-}
-
-func (n *neighbor) hasRowOf(key string) bool {
-	return slices.ContainsFunc(n.rows, func(r rowRef) bool { return r.key == key })
 }
 
 // dropped is a row that names nothing to look for.
@@ -122,53 +122,189 @@ func dropped(row Neighbor) bool {
 	return row.ChassisID == nil && row.SystemName == ""
 }
 
+// neighborList is the neighbors of one port, or of a record's rows on no
+// port, in the order rows started them. A row finds the neighbor it joins by
+// map, so cleaning is linear in the rows.
+type neighborList struct {
+	ns      []*neighbor
+	byID    chassisIndex           // those with a chassis ID
+	byEqual map[noIDRow]*equalRows // those without one, by their first row
+}
+
+// start adds a neighbor that a row of the record key started.
+func (l *neighborList) start(n *neighbor, key string) {
+	at := len(l.ns)
+	l.ns = append(l.ns, n)
+	if n.heard.ChassisID != nil {
+		l.byID.file(*n.heard.ChassisID, at)
+		return
+	}
+	row := noIDRowOf(n.first)
+	if l.byEqual == nil {
+		l.byEqual = map[noIDRow]*equalRows{}
+	}
+	b := l.byEqual[row]
+	if b == nil {
+		b = &equalRows{key: key}
+		l.byEqual[row] = b
+	}
+	b.at = append(b.at, at)
+}
+
 // sameChassis returns the first neighbor whose first row has the row's chassis ID.
-func sameChassis(ns []*neighbor, row Neighbor) *neighbor {
+func (l *neighborList) sameChassis(row Neighbor) *neighbor {
 	if row.ChassisID == nil {
 		return nil
 	}
-	for _, n := range ns {
-		if n.heard.ChassisID != nil && SameID(*n.heard.ChassisID, *row.ChassisID, ChassisSubtypeMAC) {
-			return n
-		}
+	if at, ok := l.byID.first(*row.ChassisID); ok {
+		return l.ns[at]
 	}
 	return nil
 }
 
-// joinable returns the neighbor of a port a row joins. A row without a chassis
-// ID joins only an equal row of another record: two records of one device
-// report the same neighbor, while one record reporting it twice has two.
-func joinable(ns []*neighbor, key string, row Neighbor) *neighbor {
+// joinable returns the neighbor of a port a row of the record key joins. A
+// row without a chassis ID joins only an equal row of another record: two
+// records of one device report the same neighbor, while one record reporting
+// it twice has two.
+func (l *neighborList) joinable(key string, row Neighbor) *neighbor {
 	if row.ChassisID != nil {
-		return sameChassis(ns, row)
+		return l.sameChassis(row)
 	}
-	for _, n := range ns {
-		if n.heard.ChassisID == nil && !n.hasRowOf(key) && n.first.SystemName == row.SystemName &&
-			n.first.PortDesc == row.PortDesc && samePortID(n.first.PortID, row.PortID) {
-			return n
+	if b := l.byEqual[noIDRowOf(row)]; b != nil {
+		if at, ok := b.take(key); ok {
+			return l.ns[at]
 		}
 	}
 	return nil
 }
 
-func samePortID(a, b *ID) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
+// noIDRow is what two rows without a chassis ID must share to be equal.
+type noIDRow struct {
+	systemName, portDesc string
+	hasPortID            bool
+	portID               ID
+}
+
+func noIDRowOf(row Neighbor) noIDRow {
+	r := noIDRow{systemName: row.SystemName, portDesc: row.PortDesc}
+	if row.PortID != nil {
+		r.hasPortID, r.portID = true, *row.PortID
 	}
-	return *a == *b
+	return r
+}
+
+// equalRows are the neighbors that equal rows without a chassis ID started,
+// by their place in the list. Rows come record by record, and the rows of one
+// record join them in order, one each, among those started before it.
+type equalRows struct {
+	at          []int
+	key         string // the record whose rows are being joined
+	next, until int    // at[next:until] have no row of key yet
+}
+
+func (b *equalRows) take(key string) (int, bool) {
+	if b.key != key {
+		b.key, b.next, b.until = key, 0, len(b.at)
+	}
+	if b.next == b.until {
+		return 0, false
+	}
+	b.next++
+	return b.at[b.next-1], true
+}
+
+// chassisIndex finds the first of a list's neighbors whose chassis ID SameID
+// calls the same as a row's. No one key does: (7,"x") and (8,"x") are each
+// the same as (0,"x"), not as each other. Two IDs that are not None are the
+// same when their values are equal and their subtypes are equal or one is 0,
+// or when both are the same MAC; each map keeps the first place filed under it.
+type chassisIndex struct {
+	exact map[ID]int     // by subtype and value
+	value map[string]int // by value, any subtype: what an ID without a subtype finds
+	bare  map[string]int // by value, without a subtype: what an ID with one finds
+	mac   map[string]int // by MAC
+}
+
+func (x *chassisIndex) file(id ID, at int) {
+	if id.None(ChassisSubtypeMAC) {
+		return
+	}
+	if x.exact == nil {
+		x.exact, x.value, x.bare, x.mac = map[ID]int{}, map[string]int{}, map[string]int{}, map[string]int{}
+	}
+	fileFirst(x.exact, id, at)
+	fileFirst(x.value, id.Value, at)
+	if id.Subtype == 0 {
+		fileFirst(x.bare, id.Value, at)
+	}
+	if mac, ok := id.MAC(ChassisSubtypeMAC); ok {
+		fileFirst(x.mac, mac, at)
+	}
+}
+
+func (x *chassisIndex) first(id ID) (int, bool) {
+	if id.None(ChassisSubtypeMAC) {
+		return 0, false
+	}
+	found, ok := 0, false
+	look := func(at int, has bool) {
+		if has && (!ok || at < found) {
+			found, ok = at, true
+		}
+	}
+	if id.Subtype == 0 {
+		look(lookUp(x.value, id.Value))
+	} else {
+		look(lookUp(x.exact, id))
+		look(lookUp(x.bare, id.Value))
+	}
+	if mac, isMAC := id.MAC(ChassisSubtypeMAC); isMAC {
+		look(lookUp(x.mac, mac))
+	}
+	return found, ok
+}
+
+func fileFirst[K comparable](m map[K]int, k K, at int) {
+	if _, ok := m[k]; !ok {
+		m[k] = at
+	}
+}
+
+func lookUp[K comparable](m map[K]int, k K) (int, bool) {
+	at, ok := m[k]
+	return at, ok
 }
 
 func (n *neighbor) add(ref rowRef, row Neighbor) {
 	n.rows = append(n.rows, ref)
-	if row.SystemName != "" && !slices.Contains(n.heard.SystemNames, row.SystemName) {
-		n.heard.SystemNames = append(n.heard.SystemNames, row.SystemName)
+	if row.SystemName != "" {
+		n.heard.SystemNames = addOnce(n.heard.SystemNames, &n.names, row.SystemName)
 	}
-	if row.PortID != nil && !slices.Contains(n.heard.PortIDs, *row.PortID) {
-		n.heard.PortIDs = append(n.heard.PortIDs, *row.PortID)
+	if row.PortID != nil {
+		n.heard.PortIDs = addOnce(n.heard.PortIDs, &n.portIDs, *row.PortID)
 	}
-	if row.PortDesc != "" && !slices.Contains(n.heard.PortDescs, row.PortDesc) {
-		n.heard.PortDescs = append(n.heard.PortDescs, row.PortDesc)
+	if row.PortDesc != "" {
+		n.heard.PortDescs = addOnce(n.heard.PortDescs, &n.descs, row.PortDesc)
 	}
+}
+
+// addOnce appends v to list unless seen, the set of list's values, holds it.
+// The set is made only once list has a value.
+func addOnce[T comparable](list []T, seen *map[T]struct{}, v T) []T {
+	if len(list) == 0 {
+		return append(list, v)
+	}
+	if *seen == nil {
+		*seen = make(map[T]struct{}, len(list))
+		for _, have := range list {
+			(*seen)[have] = struct{}{}
+		}
+	}
+	if _, dup := (*seen)[v]; dup {
+		return list
+	}
+	(*seen)[v] = struct{}{}
+	return append(list, v)
 }
 
 // view is a stored record with the local port of each of its rows.
@@ -184,15 +320,14 @@ type view struct {
 const unresolved = -1
 
 // keep files a row on no port under a neighbor of the record's own.
-func (v *view) keep(ns []*neighbor, ref rowRef, row Neighbor) []*neighbor {
-	n := sameChassis(ns, row)
+func (v *view) keep(l *neighborList, ref rowRef, row Neighbor) {
+	n := l.sameChassis(row)
 	if n == nil {
 		n = newNeighbor(row)
-		ns = append(ns, n)
+		l.start(n, ref.key)
 	}
 	n.add(ref, row)
 	v.own[ref] = n
-	return ns
 }
 
 // farEnd is where a neighbor leads.
@@ -317,7 +452,7 @@ func (m *matcher) view(key string) *view {
 		own:   map[rowRef]*neighbor{},
 	}
 	m.views[key] = v
-	byLocal := map[[2]string][]*neighbor{}
+	byLocal := map[[2]string]*neighborList{}
 	for i, row := range rec.Neighbors {
 		row = withoutNoneIDs(row)
 		v.rows[i], v.local[i] = row, unresolved
@@ -326,13 +461,16 @@ func (m *matcher) view(key string) *view {
 		}
 		if v.local[i] = m.localPort(rec, row); v.local[i] == unresolved {
 			at := [2]string{row.LocalDevice, row.LocalPort}
-			byLocal[at] = v.keep(byLocal[at], rowRef{key: key, i: i}, row)
+			if byLocal[at] == nil {
+				byLocal[at] = &neighborList{}
+			}
+			v.keep(byLocal[at], rowRef{key: key, i: i}, row)
 		}
 	}
-	var unplaced []*neighbor
+	unplaced := &neighborList{}
 	for i, row := range rec.Unplaced {
 		if row = withoutNoneIDs(row); !dropped(row) {
-			unplaced = v.keep(unplaced, rowRef{key: key, i: i, unplaced: true}, row)
+			v.keep(unplaced, rowRef{key: key, i: i, unplaced: true}, row)
 		}
 	}
 	return v
@@ -366,7 +504,7 @@ func (m *matcher) neighborsOf(p port) []*neighbor {
 	if ns, ok := m.ports[p]; ok {
 		return ns
 	}
-	var ns []*neighbor
+	var l neighborList
 	for _, key := range m.s.keysWithInterface(p.device, p.name) {
 		v := m.view(key)
 		for i, row := range v.rows {
@@ -374,18 +512,18 @@ func (m *matcher) neighborsOf(p port) []*neighbor {
 				continue
 			}
 			ref := rowRef{key: key, i: i}
-			n := joinable(ns, key, row)
+			n := l.joinable(key, row)
 			if n == nil {
 				n = newNeighbor(row)
 				n.placed, n.port = true, p
-				ns = append(ns, n)
+				l.start(n, key)
 			}
 			n.add(ref, row)
 			m.rowNbr[ref] = n
 		}
 	}
-	m.ports[p] = ns
-	return ns
+	m.ports[p] = l.ns
+	return l.ns
 }
 
 // hit is where a lookup on one record leads.
