@@ -3,13 +3,21 @@ package policy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"iter"
 	"log/slog"
+	"maps"
 	"runtime/debug"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/netboxlabs/diode-sdk-go/diode"
 
+	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/config"
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/mapping"
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/neighbors"
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/snmp"
@@ -18,6 +26,11 @@ import (
 const (
 	neighborWalkFailedMsg = "neighbor walk failed; the device is sent without cables"
 	neighborReadFailedMsg = "neighbor data could not be read; the device is sent without cables"
+	cablesMsg             = "cables"
+	cableOnOneEndMsg      = "cable on one end's word"
+	neighborNoCableMsg    = "neighbor without a cable"
+	cablesNotAcceptedMsg  = "cables not accepted"
+	cableStepFailedMsg    = "cable step failed; the device was sent without cables"
 )
 
 // neighborRead is what a crawl hands to the cable step.
@@ -125,4 +138,296 @@ func oidValues(sets ...mapping.ObjectIDValueMap) iter.Seq2[string, string] {
 			}
 		}
 	}
+}
+
+// neighborKey is the store key of one crawl job: its entry in scope.targets and its address.
+func neighborKey(entry int, target config.Target) string {
+	return fmt.Sprintf("%d::%s", entry, normalizeTarget(target.Host, target.Port))
+}
+
+// sentInterfaces gives every interface the entities send, by ifIndex: those
+// sent on their own and those that go out nested in an address.
+func sentInterfaces(entities []diode.Entity, read *neighborRead) map[int]*diode.Interface {
+	// Pruning gave each address a stub of its interface; with
+	// emit_ip_addresses off that stub is sent in the address's place.
+	stubIfIndex := map[*diode.Interface]int{}
+	for addr, ifIndex := range read.ifIndexByIP {
+		if iface, ok := addr.AssignedObject.(*diode.Interface); ok && iface != nil {
+			stubIfIndex[iface] = ifIndex
+		}
+	}
+
+	sent := map[int]*diode.Interface{}
+	keep := func(ifIndex int, iface *diode.Interface) {
+		if _, dup := sent[ifIndex]; !dup {
+			sent[ifIndex] = iface
+		}
+	}
+	for _, e := range entities {
+		switch v := e.(type) {
+		case *diode.Interface:
+			if v == nil {
+				continue
+			}
+			if ifIndex, ok := read.ifIndexByIface[v]; ok {
+				keep(ifIndex, v)
+			} else if ifIndex, ok := stubIfIndex[v]; ok {
+				keep(ifIndex, v)
+			}
+		case *diode.IPAddress:
+			ifIndex, ok := read.ifIndexByIP[v]
+			if !ok {
+				continue
+			}
+			if iface, isIface := v.AssignedObject.(*diode.Interface); isIface && iface != nil {
+				keep(ifIndex, iface)
+			}
+		}
+	}
+	return sent
+}
+
+// buildNeighborRecord turns the entities of one read and what the crawl
+// collected into a record. ok is false when no interface of the read can be referenced.
+func buildNeighborRecord(entities []diode.Entity, read *neighborRead) (rec neighbors.Record, ok bool) {
+	sent := sentInterfaces(entities, read)
+	ifIndexes := slices.Sorted(maps.Keys(sent))
+
+	// Without a neighbor pass of its own the record holds no LLDP data, even
+	// when the device pass walked some.
+	placed := map[int]int{} // LLDP local port number -> ifIndex
+	portOn := map[int]int{} // ifIndex -> LLDP local port number
+	if read.lldpRead {
+		described := make([]neighbors.SentInterface, 0, len(ifIndexes))
+		for _, ifIndex := range ifIndexes {
+			described = append(described, neighbors.SentInterface{
+				IfIndex: ifIndex,
+				Type:    sent[ifIndex].GetType(),
+				MAC:     read.data.Interfaces[ifIndex].MAC,
+			})
+		}
+		placed = neighbors.PlaceLocalPorts(read.data, described, read.numberIsIfIndex)
+		for n, ifIndex := range placed {
+			portOn[ifIndex] = n
+		}
+	}
+
+	unnamed := read.data.SysName == ""
+	at := map[int]int{} // ifIndex -> its place in rec.Interfaces
+	for _, ifIndex := range ifIndexes {
+		f, keep := recordInterface(sent[ifIndex], read.data.Interfaces[ifIndex], unnamed)
+		if !keep {
+			continue
+		}
+		if n, isPlaced := portOn[ifIndex]; isPlaced {
+			if id, has := read.data.LocPorts[n]; has {
+				f.PortID = &id
+			}
+		}
+		at[ifIndex] = len(rec.Interfaces)
+		rec.Interfaces = append(rec.Interfaces, f)
+	}
+	if len(rec.Interfaces) == 0 {
+		return neighbors.Record{}, false
+	}
+
+	if !unnamed {
+		rec.Names = []string{read.data.SysName}
+	}
+	rec.LLDPRead = read.lldpRead
+	if !read.lldpRead {
+		return rec, true
+	}
+	rec.ChassisID = copyID(read.data.LocChassis)
+	for _, row := range read.data.Rem {
+		n := neighbors.Neighbor{
+			ChassisID:  copyID(row.Chassis),
+			SystemName: row.SysName,
+			PortID:     copyID(row.Port),
+			PortDesc:   row.PortDesc,
+		}
+		if i, onRecord := placedOn(row, placed, at); onRecord {
+			n.LocalPort, n.LocalDevice = rec.Interfaces[i].Name, rec.Interfaces[i].Device
+			rec.Neighbors = append(rec.Neighbors, n)
+			continue
+		}
+		rec.Unplaced = append(rec.Unplaced, n)
+	}
+	return rec, true
+}
+
+// recordInterface describes a sent interface to the store. keep is false for
+// one the store cannot reference.
+func recordInterface(iface *diode.Interface, walked neighbors.WalkedInterface, unnamedDevice bool) (f neighbors.Interface, keep bool) {
+	if iface.GetName() == "" || iface.GetType() == "" {
+		return f, false
+	}
+	// A device that gave no sysName was named from a template, which two
+	// such stacks in one site would share.
+	if unnamedDevice && iface.Device != nil && iface.Device.Name != nil && strings.TrimSpace(*iface.Device.Name) != "" {
+		return f, false
+	}
+	key := mapping.DeviceKey(iface.Device)
+	if key == "" {
+		return f, false
+	}
+
+	f = neighbors.Interface{Device: key, Name: iface.GetName(), Type: iface.GetType(), MAC: walked.MAC}
+	if iface.Parent != nil {
+		f.Parent = iface.Parent.GetName()
+	}
+	for _, alt := range []string{walked.Descr, walked.Name} {
+		if alt != "" && alt != f.Name && !slices.Contains(f.AltNames, alt) {
+			f.AltNames = append(f.AltNames, alt)
+		}
+	}
+	if neighbors.CanCable(f.Type) {
+		f.Payload = mapping.CableEnd(iface)
+	}
+	return f, true
+}
+
+// placedOn returns where in the record the interface a row was heard on is.
+func placedOn(row neighbors.RemRow, placed, at map[int]int) (int, bool) {
+	if !row.HasPortNum {
+		return 0, false
+	}
+	ifIndex, ok := placed[row.PortNum]
+	if !ok {
+		return 0, false
+	}
+	i, ok := at[ifIndex]
+	return i, ok
+}
+
+// copyID returns a copy of id: the store keeps the record it is given, so
+// nothing in it may be shared with the read.
+func copyID(id *neighbors.ID) *neighbors.ID {
+	if id == nil {
+		return nil
+	}
+	c := *id
+	return &c
+}
+
+// sendCables stores what a completed read heard and sends the cables of its
+// links in a request of their own. It never fails the run. It reports
+// whether the read's record is in the store.
+func (r *Runner) sendCables(log *slog.Logger, key, runID string, entities []diode.Entity, read *neighborRead) (stored bool) {
+	if r.neighborStore == nil || read == nil || r.ctx.Err() != nil {
+		return false
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			p := &panicError{value: recovered, stack: debug.Stack()}
+			log.Warn(cableStepFailedMsg, "error", p, "stack", string(p.stack))
+			stored = false
+		}
+	}()
+
+	rec, ok := buildNeighborRecord(entities, read)
+	if !ok {
+		return false
+	}
+	res := r.neighborStore.Put(key, rec)
+	stored = true
+
+	var cables []diode.Entity
+	var links []neighbors.Link
+	for _, l := range res.Links {
+		a, aIsIface := l.A.Payload.(*diode.Interface)
+		b, bIsIface := l.B.Payload.(*diode.Interface)
+		if !aIsIface || !bIsIface || a == nil || b == nil {
+			continue
+		}
+		// The policy's tags, not a target's: both reads must send the same cable.
+		cables = append(cables, mapping.NewCable(a, b, r.config.Defaults.Tags, runID))
+		links = append(links, l)
+	}
+	if r.ctx.Err() != nil {
+		return stored
+	}
+	if len(cables) == 0 {
+		logCables(log, nil, res.NoCable)
+		return stored
+	}
+
+	policyName, _ := r.ctx.Value(policyKey).(string)
+	resp, err := r.ingest(log, cables, diode.WithIngestMetadata(diode.Metadata{
+		"policy_name": policyName,
+		"run_id":      runID,
+	}))
+	if err == nil && resp != nil && len(resp.Errors) > 0 {
+		err = fmt.Errorf("ingestion errors: %v", resp.Errors)
+	}
+	if err != nil {
+		if r.ctx.Err() != nil {
+			return stored
+		}
+		log.Warn(cablesNotAcceptedMsg, "error", err, "cables", len(cables))
+		links = nil
+	}
+	logCables(log, links, res.NoCable)
+	return stored
+}
+
+// logCables logs what one read's cable step did: sent are the links whose
+// cables Diode accepted.
+func logCables(log *slog.Logger, sent []neighbors.Link, noCable []neighbors.NoCable) {
+	oneEnd := 0
+	for _, l := range sent {
+		if l.Confirmed == neighbors.ConfirmedOneEnd {
+			oneEnd++
+		}
+	}
+	reasons := map[string]int{}
+	for _, n := range noCable {
+		reasons[n.Reason]++
+	}
+	args := []any{"sent", len(sent), "one_end", oneEnd}
+	for _, reason := range slices.Sorted(maps.Keys(reasons)) {
+		args = append(args, "no_cable_"+reason, reasons[reason])
+	}
+	log.Info(cablesMsg, args...)
+
+	for _, l := range sent {
+		if l.Confirmed != neighbors.ConfirmedOneEnd {
+			continue
+		}
+		log.Debug(cableOnOneEndMsg,
+			"a_device", deviceText(l.A.Device), "a_port", logText(l.A.Port),
+			"b_device", deviceText(l.B.Device), "b_port", logText(l.B.Port),
+			"why", l.Why)
+	}
+	for _, n := range noCable {
+		var chassisID string
+		if n.Heard.ChassisID != nil {
+			chassisID = n.Heard.ChassisID.Text(neighbors.ChassisSubtypeMAC)
+		}
+		portIDs := make([]string, 0, len(n.Heard.PortIDs))
+		for _, id := range n.Heard.PortIDs {
+			portIDs = append(portIDs, id.Text(neighbors.PortSubtypeMAC))
+		}
+		systemNames := make([]string, 0, len(n.Heard.SystemNames))
+		for _, name := range n.Heard.SystemNames {
+			systemNames = append(systemNames, logText(name))
+		}
+		log.Debug(neighborNoCableMsg,
+			"local_port", logText(n.LocalPort), "reason", n.Reason,
+			"chassis_id", chassisID, "port_ids", portIDs, "system_names", systemNames)
+	}
+}
+
+// deviceText is a device key as logged, its separators shown as "/".
+func deviceText(key string) string {
+	return logText(strings.ReplaceAll(key, "\x00", "/"))
+}
+
+// logText is s as it is when it is valid UTF-8 and printable, otherwise
+// quoted: a neighbor's text is whatever bytes it sent.
+func logText(s string) string {
+	if utf8.ValidString(s) && strings.IndexFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) < 0 {
+		return s
+	}
+	return strconv.Quote(s)
 }

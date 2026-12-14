@@ -110,7 +110,11 @@ func TestCrawlLogLinesNamePolicyAndHost(t *testing.T) {
 		// A subinterface, whose parent the mapper resolves and reports.
 		rows[".1.3.6.1.2.1.2.2.1.2.2"] = snmp.PDU{Type: gosnmp.OctetString, Value: "eth0.100"}
 		rows[".1.3.6.1.2.1.2.2.1.3.2"] = snmp.PDU{Type: gosnmp.Integer, Value: 135}
-		return &rowWalker{rows: rows}, nil
+		// A neighbor walk that fails: the device is still sent, and its
+		// cable step still runs.
+		return &scriptedWalker{rowWalker: rowWalker{rows: rows}, script: map[string]walkScript{
+			oidLLDP: {err: errors.New("request timeout (after 0 retries)")},
+		}}, nil
 	}
 	r, _ := newPolicyRunner(t, `
 policies:
@@ -121,6 +125,7 @@ policies:
       snmp_probe_timeout: 1
       options:
         emit_device_name: false
+        discover_cables: true
     scope:
       authentication:
         protocol_version: SNMPv2c
@@ -171,6 +176,8 @@ policies:
 		"error querying target",
 		mapping.InvalidUTF8Warning,
 		mapping.UnscopedVLANWarning,
+		"cables",
+		"neighbor walk failed; the device is sent without cables",
 	} {
 		assert.Positive(t, logged[msg], "expected a line %q", msg)
 	}
