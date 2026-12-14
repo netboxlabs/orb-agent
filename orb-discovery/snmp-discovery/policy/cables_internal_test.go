@@ -33,8 +33,9 @@ const (
 	oidLLDPRemote = ".1.0.8802.1.1.2.1.4.1.1."
 	oidLLDP       = ".1.0.8802"
 
-	neighborWalkFailed = "neighbor walk failed; the device is sent without cables"
-	neighborReadFailed = "neighbor data could not be read; the device is sent without cables"
+	neighborWalkFailed     = "neighbor walk failed; the device is sent without cables"
+	neighborReadFailed     = "neighbor data could not be read; the device is sent without cables"
+	neighborTableOverLimit = "neighbor table over the row limit; the device is sent without cables"
 )
 
 // lldpID is an LLDP chassis or port ID as an agent serves it. A zero subtype
@@ -510,6 +511,67 @@ func TestReadNeighborsNeedsTheNeighborWalk(t *testing.T) {
 	read := (&Runner{}).readNeighbors(slog.New(slog.DiscardHandler), oids, nil, false, "", nil, nil)
 	require.NotNil(t, read)
 	assert.False(t, read.lldpRead)
+}
+
+// readOfRows is a read of sw-a, whose Ethernet1 hears rows neighbors, each
+// under a system name of its own. It logs as JSON to logs.
+func readOfRows(logs *lockedBuffer, rows int) ([]diode.Entity, *neighborRead) {
+	dev := &diode.Device{Name: diode.String("sw-a")}
+	eth1 := &diode.Interface{Name: diode.String("Ethernet1"), Type: diode.String("1000base-t"), Device: dev}
+	oids := mapping.ObjectIDValueMap{
+		".1.3.6.1.2.1.1.5.0":        {Value: "sw-a"},
+		".1.3.6.1.2.1.2.2.1.2.1":    {Value: "Ethernet1"},
+		".1.3.6.1.2.1.31.1.1.1.1.1": {Value: "Ethernet1"},
+	}
+	lldp := mapping.ObjectIDValueMap{
+		oidLLDPLocal + "1.0":     {Value: "4"},
+		oidLLDPLocal + "2.0":     {Value: rawMAC(chassisA)},
+		oidLLDPLocal + "7.1.2.1": {Value: "5"},
+		oidLLDPLocal + "7.1.3.1": {Value: "Ethernet1"},
+	}
+	for i := range rows {
+		lldp[oidLLDPRemote+"9.0.1."+strconv.Itoa(i+1)] = mapping.Value{Value: fmt.Sprintf("sw-%05d", i)}
+	}
+	entities := []diode.Entity{dev, eth1}
+	read := (&Runner{}).readNeighbors(jsonLogger(logs), oids, lldp, true, "", entities, map[*diode.Interface]int{eth1: 1})
+	return entities, read
+}
+
+// A neighbor table over the row limit is not read: the device goes without
+// cables, as when its neighbors could not be read, and one warning says why.
+func TestNeighborTableOverTheLimitIsNotRead(t *testing.T) {
+	logs := &lockedBuffer{}
+	entities, read := readOfRows(logs, neighbors.MaxRemoteRows+1)
+	require.NotNil(t, read)
+
+	rec, ok := buildNeighborRecord(entities, read)
+	require.True(t, ok)
+	assert.False(t, rec.LLDPRead)
+	assert.Nil(t, rec.ChassisID)
+	assert.Empty(t, rec.Neighbors)
+	assert.Empty(t, rec.Unplaced)
+	require.Len(t, rec.Interfaces, 1, "its port can still be a far end")
+	assert.Nil(t, rec.Interfaces[0].PortID)
+
+	records := recordsWithMessage(t, logs, neighborTableOverLimit)
+	require.Len(t, records, 1)
+	assert.Equal(t, "WARN", records[0]["level"])
+	assert.InDelta(t, neighbors.MaxRemoteRows+1, records[0]["rows"], 0)
+	assert.InDelta(t, neighbors.MaxRemoteRows, records[0]["limit"], 0)
+	assert.Len(t, logRecords(t, logs.String()), 1)
+}
+
+func TestNeighborTableAtTheLimitIsRead(t *testing.T) {
+	logs := &lockedBuffer{}
+	entities, read := readOfRows(logs, neighbors.MaxRemoteRows)
+	require.NotNil(t, read)
+
+	rec, ok := buildNeighborRecord(entities, read)
+	require.True(t, ok)
+	assert.True(t, rec.LLDPRead)
+	assert.NotNil(t, rec.ChassisID)
+	assert.Len(t, rec.Neighbors, neighbors.MaxRemoteRows)
+	assert.Empty(t, logs.String())
 }
 
 // The lines the cable step logs.
