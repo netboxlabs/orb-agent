@@ -1,0 +1,173 @@
+package mapping
+
+import (
+	"testing"
+
+	"github.com/netboxlabs/diode-sdk-go/diode"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
+)
+
+func cableTestDevice(name string) *diode.Device {
+	return &diode.Device{
+		Name: diode.String(name),
+		Site: &diode.Site{Name: diode.String("site-1")},
+	}
+}
+
+func TestCableEnd(t *testing.T) {
+	iface := &diode.Interface{
+		Name:              diode.String("Ethernet1"),
+		Type:              diode.String("1000base-t"),
+		Description:       diode.String("uplink"),
+		Speed:             diode.Int64(1000000),
+		Mtu:               diode.Int64(1500),
+		Enabled:           diode.Bool(true),
+		PrimaryMacAddress: &diode.MACAddress{MacAddress: diode.String("00:00:5E:00:53:01")},
+		Tags:              []*diode.Tag{{Name: diode.String("discovered")}},
+		Parent:            &diode.Interface{Name: diode.String("Ethernet0")},
+		Lag:               &diode.Interface{Name: diode.String("Port-Channel1")},
+		Metadata:          diode.Metadata{"run_id": "r1"},
+		Device: &diode.Device{
+			Name:       diode.String("sw-a"),
+			Site:       &diode.Site{Name: diode.String("site-1")},
+			Role:       &diode.DeviceRole{Name: diode.String("switch")},
+			DeviceType: &diode.DeviceType{Model: diode.String("model-1")},
+			PrimaryIp4: &diode.IPAddress{Address: diode.String("192.0.2.1/24")},
+			Metadata:   diode.Metadata{"source_match": diode.Metadata{"netbox_id": 7}, "run_id": "r1"},
+		},
+	}
+	before := proto.Clone(iface.ConvertToProtoMessage())
+
+	end := CableEnd(iface)
+
+	assert.Equal(t, newInterfaceStub(iface, newDeviceStub(iface.Device)), end)
+	assert.Nil(t, end.Tags)
+	assert.Nil(t, end.Parent)
+	assert.Nil(t, end.Lag)
+	assert.Nil(t, end.Metadata)
+	require.NotNil(t, end.Device)
+	assert.Nil(t, end.Device.PrimaryIp4)
+	assert.Equal(t, diode.Metadata{"source_match": diode.Metadata{"netbox_id": 7}}, end.Device.Metadata)
+	assert.True(t, proto.Equal(before, iface.ConvertToProtoMessage()), "input must stay unchanged")
+}
+
+func TestDeviceKey(t *testing.T) {
+	named := func(name, site, tenant string) *diode.Device {
+		d := &diode.Device{Name: diode.String(name)}
+		if site != "" {
+			d.Site = &diode.Site{Name: diode.String(site)}
+		}
+		if tenant != "" {
+			d.Tenant = &diode.Tenant{Name: diode.String(tenant)}
+		}
+		return d
+	}
+	match := func(id int) diode.Metadata {
+		return diode.Metadata{"source_match": diode.Metadata{"netbox_id": id}}
+	}
+
+	base := named("sw-a", "site-1", "tenant-1")
+	require.NotEmpty(t, DeviceKey(base))
+
+	t.Run("same name, site and tenant", func(t *testing.T) {
+		other := named("sw-a", "site-1", "tenant-1")
+		assert.Equal(t, DeviceKey(base), DeviceKey(other))
+
+		other.AssetTag = diode.String("tag-1")
+		assert.Equal(t, DeviceKey(base), DeviceKey(other))
+
+		other = named("sw-a", "site-1", "tenant-1")
+		other.Role = &diode.DeviceRole{Name: diode.String("router")}
+		assert.Equal(t, DeviceKey(base), DeviceKey(other))
+
+		other = named("sw-a", "site-1", "tenant-1")
+		other.DeviceType = &diode.DeviceType{Model: diode.String("model-2")}
+		assert.Equal(t, DeviceKey(base), DeviceKey(other))
+	})
+
+	t.Run("different name, site or tenant", func(t *testing.T) {
+		assert.NotEqual(t, DeviceKey(base), DeviceKey(named("sw-b", "site-1", "tenant-1")))
+		assert.NotEqual(t, DeviceKey(base), DeviceKey(named("sw-a", "site-2", "tenant-1")))
+		assert.NotEqual(t, DeviceKey(base), DeviceKey(named("sw-a", "site-1", "tenant-2")))
+		assert.NotEqual(t, DeviceKey(base), DeviceKey(named("sw-a", "site-1", "")))
+	})
+
+	t.Run("same asset tag, different names", func(t *testing.T) {
+		a := named("sw-a", "site-1", "")
+		a.AssetTag = diode.String("tag-1")
+		b := named("sw-b", "site-1", "")
+		b.AssetTag = diode.String("tag-1")
+		assert.NotEqual(t, DeviceKey(a), DeviceKey(b))
+	})
+
+	t.Run("source_match alone", func(t *testing.T) {
+		a := named("sw-a", "site-1", "")
+		a.Metadata = match(1)
+		b := named("sw-b", "site-2", "")
+		b.AssetTag = diode.String("tag-1")
+		b.Metadata = match(1)
+		assert.Equal(t, DeviceKey(a), DeviceKey(b))
+
+		b.Metadata = match(2)
+		assert.NotEqual(t, DeviceKey(a), DeviceKey(b))
+	})
+
+	t.Run("source_match and name only", func(t *testing.T) {
+		a := named("sw-a", "site-1", "")
+		a.Metadata = match(1)
+		assert.NotEqual(t, DeviceKey(a), DeviceKey(named("sw-a", "site-1", "")))
+	})
+
+	t.Run("blank source_match is absent", func(t *testing.T) {
+		a := named("sw-a", "site-1", "")
+		for _, v := range []any{nil, "", "  ", diode.Metadata{}, map[string]any{}} {
+			a.Metadata = diode.Metadata{"source_match": v}
+			assert.Equal(t, DeviceKey(named("sw-a", "site-1", "")), DeviceKey(a), "%#v", v)
+		}
+	})
+
+	t.Run("asset tag only", func(t *testing.T) {
+		a := &diode.Device{AssetTag: diode.String("tag-1")}
+		b := &diode.Device{AssetTag: diode.String("tag-2")}
+		assert.NotEmpty(t, DeviceKey(a))
+		assert.NotEqual(t, DeviceKey(a), DeviceKey(b))
+		assert.Equal(t, DeviceKey(a), DeviceKey(&diode.Device{AssetTag: diode.String("tag-1")}))
+	})
+
+	t.Run("nothing to match on", func(t *testing.T) {
+		assert.Empty(t, DeviceKey(&diode.Device{}))
+		assert.Empty(t, DeviceKey(&diode.Device{Name: diode.String(" "), AssetTag: diode.String("")}))
+		assert.Empty(t, DeviceKey(nil))
+	})
+
+	t.Run("run_id and primary IP change nothing", func(t *testing.T) {
+		a := named("sw-a", "site-1", "tenant-1")
+		a.Metadata = diode.Metadata{"run_id": "r1"}
+		a.PrimaryIp4 = &diode.IPAddress{Address: diode.String("192.0.2.1/24")}
+		assert.Equal(t, DeviceKey(base), DeviceKey(a))
+	})
+}
+
+func TestNewCable(t *testing.T) {
+	a := &diode.Interface{Name: diode.String("Ethernet1"), Device: cableTestDevice("sw-a")}
+	b := &diode.Interface{Name: diode.String("Ethernet2"), Device: cableTestDevice("sw-b")}
+
+	cable := NewCable(a, b, []string{"discovered"}, "r1")
+
+	assert.Equal(t, &diode.Cable{
+		ATerminations: []*diode.GenericObject{{Object: a}},
+		BTerminations: []*diode.GenericObject{{Object: b}},
+		Tags:          []*diode.Tag{{Name: diode.String("discovered")}},
+		Metadata:      diode.Metadata{"run_id": "r1"},
+	}, cable)
+
+	assert.Nil(t, NewCable(a, b, nil, "r1").Tags)
+
+	got := cable.ConvertToProtoEntity().GetCable()
+	require.Len(t, got.ATerminations, 1)
+	require.Len(t, got.BTerminations, 1)
+	assert.Equal(t, "Ethernet1", got.ATerminations[0].GetObjectInterface().GetName())
+	assert.Equal(t, "Ethernet2", got.BTerminations[0].GetObjectInterface().GetName())
+}
