@@ -181,9 +181,11 @@ func expectedLinks(c contractCase, r contractRecord) []linkTuple {
 		if !r.hasInterface(l.A) && !r.hasInterface(l.B) {
 			continue
 		}
+		// The contract's own literals, not the package's constants: a changed
+		// constant must fail here as it would for another backend.
 		why := l.Why
-		if l.Confirmed == neighbors.ConfirmedOneEnd && why == "" {
-			why = neighbors.WhyFarPortSilent
+		if l.Confirmed == "one_end" && why == "" {
+			why = "far_port_silent"
 		}
 		out = append(out, linkTuple{A: l.A, B: l.B, Confirmed: l.Confirmed, Why: why})
 	}
