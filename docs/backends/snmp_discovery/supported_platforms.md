@@ -2,7 +2,7 @@
 
 This page lists the vendors with bundled device model coverage for the [SNMP discovery](./README.md) backend.
 
-The backend works with **any SNMPv1, SNMPv2c, or SNMPv3 capable device**. Entity discovery (interfaces, IP addresses, VLANs, LAG membership) is derived from standard MIBs (IF-MIB, IP-MIB, LLDP-MIB, BRIDGE-MIB, etc.) and is therefore vendor-agnostic.
+The backend works with **any SNMPv1, SNMPv2c, or SNMPv3 capable device**. Entity discovery (interfaces, IP addresses, VLANs, LAG membership, and cables when `discover_cables` is on) is derived from standard MIBs (IF-MIB, IP-MIB, LLDP-MIB, BRIDGE-MIB, etc.) and is therefore vendor-agnostic.
 
 What differs by vendor is the **device model name** populated in NetBox. snmp-discovery resolves a device's `sysObjectID` OID against a library of bundled YAML lookup extensions, turning the raw OID into a recognizable model name (for example `catalyst2955C12` instead of `.1.3.6.1.4.1.9.1.489`). Where NDX catalogs the model unambiguously, the name is the NDX device type's model (`Catalyst 9300-48H`), so the device binds to the type imported from NDX; other models keep their existing name. When no match is found, the raw OID is kept. For Cisco, HP ProCurve and ArubaOS-Switch, Palo Alto Networks, Arista and Aruba CX, a standalone device whose chassis row reports its part number in ENTITY-MIB `entPhysicalModelName` is named after that instead (see [Device Model Lookup](./README.md#device-model-lookup) for the exact `sysObjectID` arcs).
 
@@ -116,6 +116,14 @@ Member-port → aggregate associations (`Interface.lag`) come from the standard 
 |---|---|
 | Juniper Junos (QFX5100, EX4550 — logical-unit members) | Vendor-neutral via IEEE8023-LAG-MIB — tested against device walks |
 | Any platform publishing `dot3adAggPortAttachedAggID` / `dot3adAggPortSelectedAggID` keyed by physical-port `ifIndex` | Vendor-neutral via IEEE8023-LAG-MIB |
+
+## Cables
+
+Cables (`discover_cables`) come from LLDP-MIB: `lldpLocChassisId`, `lldpLocPortTable` and `lldpRemTable`. No vendor MIB is read, so any device that implements LLDP-MIB is covered. The option and its rules are in the [Cables](./README.md#cables) section of the README.
+
+* A device that hides LLDP-MIB can still be the far end of a link that another device finds by name.
+* A port ID that is a plain number is placed only where the device's other ports prove the numbering.
+* LLDP-V2-MIB is not read.
 
 ## Interface ↔ VLAN associations
 
