@@ -628,7 +628,7 @@ A discovered cable is two ports that hear each other. Patch panels, media conver
 
 **What it needs.** LLDP enabled on the link, both devices in one policy, and diode-netbox-plugin v1.14.0 or later. Reading neighbors is one more SNMP session per device on each run.
 
-**When a cable is sent.** A cable is sent when one port hears exactly one neighbor, the neighbor is a device of the policy, and its port is identified. By default one end's report is enough. Set `cables_require_both_ends: true` to ask for both ends. The first cable for a link goes out with the read of whichever end is read second. Cables go to Diode in a request of their own, after the device's request was accepted, so a request with cables that fails does not fail the device's run.
+**When a cable is sent.** A cable is sent when one port hears exactly one neighbor, the neighbor is a device of the policy, and its port is identified. By default one end's report is enough. When the neighbor identifies the far port only by its description, or through a sub-interface of it, the far end must report the link too, and a far port that reports no neighbor gets no cable. Set `cables_require_both_ends: true` to ask for both ends. The first cable for a link goes out with the read of whichever end is read second. Cables go to Diode in a request of their own, after the device's request was accepted, so a request with cables that fails does not fail the device's run.
 
 **What is sent.** The two interfaces, the policy's `defaults.tags` and nothing else, so a status, type or label someone set on the cable in NetBox is kept. A tag in `defaults.tags` is the way to tell discovered cables from documented ones. A target's `override_defaults` does not change a cable's tags, because a cable belongs to two targets.
 
@@ -636,7 +636,7 @@ A discovered cable is two ports that hear each other. Patch panels, media conver
 
 **Devices it leaves out.** A device that gives no `sysName` and has no `netbox_id` or asset tag; the members of a stack that gives no `sysName`; and a device listed twice in the policy with settings that make NetBox see two devices (a `netbox_id` on one entry only, or different sites).
 
-**The log line.** Each read of a device logs one info line with the message `cables`, next to the crawl's own `policy`, `host`, `port` and `entry`:
+**The log line.** A read that completes, meaning the device's request was accepted, logs one info line with the message `cables`, unless the device is one the section leaves out (see above). A read that fails, and a read of a policy that is being stopped, log no `cables` line. The line carries the crawl's own `policy`, `host`, `port` and `entry`:
 
 ```
 {"time":"2026-01-01T00:00:00Z","level":"INFO","msg":"cables","policy":"lab","host":"192.0.2.1","port":161,"entry":1,"sent":1,"one_end":0,"no_cable_device_not_found":1}
@@ -655,7 +655,7 @@ A discovered cable is two ports that hear each other. Patch panels, media conver
 | `port_ambiguous` | The neighbor's port could be more than one port of the far device. |
 | `contradicted` | The far port's own neighbors deny the link. |
 | `port_claimed_twice` | Another link also takes one of the link's ports. |
-| `not_confirmed` | The link rests on one end's report and `cables_require_both_ends` asks for the other. |
+| `not_confirmed` | The far port reported no neighbor, and the link needs its report: either `cables_require_both_ends` is on, or the far port was identified only by its description or through a parent interface. |
 | `self` | The neighbor leads back to the port it was heard on. |
 
 At debug level the backend also logs one line per cable sent on one end's word (`cable on one end's word`, with `a_device`, `a_port`, `b_device`, `b_port` and `why`) and one line per neighbor without a cable (`neighbor without a cable`, with `local_port`, `reason`, `chassis_id`, `port_ids` and `system_names`). Look there for the detail behind a counter. The `why` of a one-end cable is `far_port_silent` (the far port reports no neighbor), `far_device_not_read` (the far device's neighbors were not read) or `far_device_unplaced` (the far device has neighbors on ports it did not send).
