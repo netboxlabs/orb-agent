@@ -108,12 +108,19 @@ func placeByMAC(n int, id ID, d SNMPData, sent []SentInterface, placed, tied map
 	}
 	switch len(hits) {
 	case 0:
-		for _, w := range d.Interfaces {
+		var walked []int
+		for ifIndex, w := range d.Interfaces {
 			if w.MAC == mac {
-				return true
+				walked = append(walked, ifIndex)
 			}
 		}
-		return false
+		if len(walked) == 0 {
+			return false
+		}
+		if len(walked) == 1 {
+			tied[n] = walked[0]
+		}
+		return true
 	case 1:
 		tied[n] = hits[0]
 		placed[n] = hits[0]
