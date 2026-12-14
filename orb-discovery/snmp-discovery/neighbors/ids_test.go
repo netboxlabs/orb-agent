@@ -89,12 +89,3 @@ func TestIDText(t *testing.T) {
 	assert.Equal(t, "657468ff", ID{5, "eth\xff"}.Text(3))
 	assert.Equal(t, "610a62", ID{5, "a\nb"}.Text(3))
 }
-
-func TestCanCable(t *testing.T) {
-	for _, s := range []string{"virtual", "lag", "bridge", "ieee802.11n", "ieee802.11ax", "ieee802.15.4", "other-wireless"} {
-		assert.False(t, CanCable(s), s)
-	}
-	for _, s := range []string{"1000base-t", "other", ""} {
-		assert.True(t, CanCable(s), s)
-	}
-}

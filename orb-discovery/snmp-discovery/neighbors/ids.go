@@ -116,12 +116,3 @@ func (id ID) Text(macSubtype int) string {
 	}
 	return hex.EncodeToString([]byte(id.Value))
 }
-
-// CanCable reports whether a NetBox interface type can carry a cable.
-func CanCable(netboxType string) bool {
-	switch netboxType {
-	case "virtual", "lag", "bridge", "other-wireless":
-		return false
-	}
-	return !strings.HasPrefix(netboxType, "ieee802.11") && !strings.HasPrefix(netboxType, "ieee802.15")
-}

@@ -1,5 +1,7 @@
 package neighbors
 
+import "strings"
+
 // Interface is one interface of a device, as the matcher needs to know it.
 type Interface struct {
 	Device   string   // identity of the NetBox device this interface belongs to
@@ -30,4 +32,13 @@ type Record struct {
 	Interfaces []Interface
 	Neighbors  []Neighbor // not cleaned; the store cleans them
 	Unplaced   []Neighbor
+}
+
+// CanCable reports whether a NetBox interface type can carry a cable.
+func CanCable(netboxType string) bool {
+	switch netboxType {
+	case "virtual", "lag", "bridge", "other-wireless":
+		return false
+	}
+	return !strings.HasPrefix(netboxType, "ieee802.11") && !strings.HasPrefix(netboxType, "ieee802.15")
 }

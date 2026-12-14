@@ -13,3 +13,12 @@ func TestRecordZeroValue(t *testing.T) {
 	assert.Empty(t, r.Neighbors)
 	assert.Empty(t, r.Unplaced)
 }
+
+func TestCanCable(t *testing.T) {
+	for _, s := range []string{"virtual", "lag", "bridge", "ieee802.11n", "ieee802.11ax", "ieee802.15.4", "other-wireless"} {
+		assert.False(t, CanCable(s), s)
+	}
+	for _, s := range []string{"1000base-t", "other", ""} {
+		assert.True(t, CanCable(s), s)
+	}
+}
