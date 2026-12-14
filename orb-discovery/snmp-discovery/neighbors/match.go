@@ -324,7 +324,7 @@ func (m *matcher) view(key string) *view {
 		if dropped(row) {
 			continue
 		}
-		if v.local[i] = m.byName(rec, row.LocalPort).idx; v.local[i] == unresolved {
+		if v.local[i] = m.localPort(rec, row); v.local[i] == unresolved {
 			at := [2]string{row.LocalDevice, row.LocalPort}
 			byLocal[at] = v.keep(byLocal[at], rowRef{key: key, i: i}, row)
 		}
@@ -336,6 +336,18 @@ func (m *matcher) view(key string) *view {
 		}
 	}
 	return v
+}
+
+// localPort returns the index of the port a row was heard on, or unresolved.
+func (m *matcher) localPort(rec *Record, row Neighbor) int {
+	if row.LocalDevice == "" {
+		return m.byName(rec, row.LocalPort).idx
+	}
+	// The backend already said which interface it means: no name rule applies.
+	h, _ := pick(rec, interfacesWhere(rec, func(f Interface) bool {
+		return f.Device == row.LocalDevice && f.Name == row.LocalPort
+	}))
+	return h.idx
 }
 
 // withoutNoneIDs drops the IDs of a row that are no ID.
@@ -380,6 +392,7 @@ func (m *matcher) neighborsOf(p port) []*neighbor {
 type hit struct {
 	idx       int // the port's index in Interfaces, or -1
 	ambiguous bool
+	viaParent bool // reached through an interface's Parent or through parentName
 }
 
 var noHit = hit{idx: -1}
@@ -415,28 +428,61 @@ func pick(rec *Record, found []int) (h hit, ok bool) {
 	return hit{idx: unresolved, ambiguous: true}, true
 }
 
-// toPort goes from an interface to the port it stands for.
+// toPort goes from an interface to the port it stands for: itself, or the
+// parent it names on its own device when that is a port and no MAC says the
+// two are different hardware.
 func toPort(rec *Record, i int) hit {
-	if CanCable(rec.Interfaces[i].Type) {
+	f := rec.Interfaces[i]
+	if CanCable(f.Type) {
 		return hit{idx: i}
 	}
-	return noHit
+	if f.Parent == "" {
+		return noHit
+	}
+	parents := interfacesWhere(rec, func(g Interface) bool { return g.Device == f.Device && g.Name == f.Parent })
+	if len(parents) != 1 || !CanCable(rec.Interfaces[parents[0]].Type) {
+		return noHit
+	}
+	if a, b := macOf(f), macOf(rec.Interfaces[parents[0]]); a != "" && b != "" && a != b {
+		return noHit
+	}
+	return hit{idx: parents[0], viaParent: true}
 }
 
-// byName finds the port a text names in one record.
+// byName finds the port a text names in one record: among the ports first,
+// then among the other interfaces, then once more for the parent of the name.
 func (m *matcher) byName(rec *Record, text string) hit {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return noHit
 	}
-	h, _ := pick(rec, nameGroup(rec, text))
-	return h
+	if h, ok := byNameOnce(rec, text); ok {
+		return h
+	}
+	if parent := m.s.parentName(text); parent != "" {
+		if h, ok := byNameOnce(rec, strings.TrimSpace(parent)); ok {
+			h.viaParent = true
+			return h
+		}
+	}
+	return noHit
 }
 
-// nameGroup returns the first group of ports that is not empty: those named
-// text exactly, those all of whose names match it by the port name rule, and
-// those one of whose names does.
-func nameGroup(rec *Record, text string) []int {
+// byNameOnce is steps 1 and 2 of the name procedure. ok is false when no
+// interface matched.
+func byNameOnce(rec *Record, text string) (h hit, ok bool) {
+	for _, ports := range [...]bool{true, false} {
+		if h, ok := pick(rec, nameGroup(rec, text, ports)); ok {
+			return h, true
+		}
+	}
+	return noHit, false
+}
+
+// nameGroup returns the first group of interfaces that is not empty, among the
+// ports or among the others: those named text exactly, those all of whose
+// names match it by the port name rule, and those one of whose names does.
+func nameGroup(rec *Record, text string, ports bool) []int {
 	tests := [...]func(Interface) bool{
 		func(f Interface) bool { return strings.EqualFold(strings.TrimSpace(f.Name), text) },
 		func(f Interface) bool {
@@ -449,7 +495,7 @@ func nameGroup(rec *Record, text string) []int {
 		},
 	}
 	for _, test := range tests {
-		if found := interfacesWhere(rec, func(f Interface) bool { return CanCable(f.Type) && test(f) }); len(found) > 0 {
+		if found := interfacesWhere(rec, func(f Interface) bool { return CanCable(f.Type) == ports && test(f) }); len(found) > 0 {
 			return found
 		}
 	}
@@ -531,13 +577,16 @@ func (m *matcher) farPortIn(rec *Record, h Heard) (idx int, confirm bool, reason
 		}
 		return true
 	}
+	direct := false
 	for _, pid := range h.PortIDs {
-		if !take(m.byPortID(rec, pid)) {
+		x := m.byPortID(rec, pid)
+		if !take(x) {
 			return unresolved, false, ReasonPortAmbiguous
 		}
+		direct = direct || x.idx != unresolved && !x.viaParent
 	}
 	if found != unresolved {
-		return found, false, ""
+		return found, !direct, ""
 	}
 	// What an operator typed is tried last, and a link found by it needs confirming.
 	for _, text := range operatorTexts(h) {
