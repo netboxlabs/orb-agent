@@ -175,6 +175,7 @@ func (n *neighbor) add(ref rowRef, row Neighbor) {
 type view struct {
 	key   string
 	rec   *Record
+	rows  []Neighbor           // rec.Neighbors without the IDs that are no ID
 	local []int                // per row of Neighbors: the index of its port, or unresolved
 	own   map[rowRef]*neighbor // the neighbors of the rows on no port, dropped rows left out
 }
@@ -307,11 +308,18 @@ func (m *matcher) view(key string) *view {
 		return v
 	}
 	rec := m.s.record(key)
-	v := &view{key: key, rec: rec, local: make([]int, len(rec.Neighbors)), own: map[rowRef]*neighbor{}}
+	v := &view{
+		key:   key,
+		rec:   rec,
+		rows:  make([]Neighbor, len(rec.Neighbors)),
+		local: make([]int, len(rec.Neighbors)),
+		own:   map[rowRef]*neighbor{},
+	}
 	m.views[key] = v
 	byLocal := map[[2]string][]*neighbor{}
 	for i, row := range rec.Neighbors {
-		v.local[i] = unresolved
+		row = withoutNoneIDs(row)
+		v.rows[i], v.local[i] = row, unresolved
 		if dropped(row) {
 			continue
 		}
@@ -322,11 +330,22 @@ func (m *matcher) view(key string) *view {
 	}
 	var unplaced []*neighbor
 	for i, row := range rec.Unplaced {
-		if !dropped(row) {
+		if row = withoutNoneIDs(row); !dropped(row) {
 			unplaced = v.keep(unplaced, rowRef{key: key, i: i, unplaced: true}, row)
 		}
 	}
 	return v
+}
+
+// withoutNoneIDs drops the IDs of a row that are no ID.
+func withoutNoneIDs(row Neighbor) Neighbor {
+	if row.ChassisID != nil && row.ChassisID.None(ChassisSubtypeMAC) {
+		row.ChassisID = nil
+	}
+	if row.PortID != nil && row.PortID.None(PortSubtypeMAC) {
+		row.PortID = nil
+	}
+	return row
 }
 
 // neighborsOf returns the neighbors heard on a port.
@@ -337,7 +356,7 @@ func (m *matcher) neighborsOf(p port) []*neighbor {
 	var ns []*neighbor
 	for _, key := range m.s.keysWithInterface(p.device, p.name) {
 		v := m.view(key)
-		for i, row := range v.rec.Neighbors {
+		for i, row := range v.rows {
 			if v.local[i] == unresolved || portOf(v.rec, v.local[i]) != p {
 				continue
 			}
@@ -364,35 +383,101 @@ type hit struct {
 
 var noHit = hit{idx: -1}
 
+// macOf returns an interface's MAC, "" when it has none.
+func macOf(f Interface) string {
+	if f.MAC == zeroMACText {
+		return ""
+	}
+	return f.MAC
+}
+
+// interfacesWhere returns the indexes of the interfaces keep accepts.
+func interfacesWhere(rec *Record, keep func(Interface) bool) []int {
+	var found []int
+	for i, f := range rec.Interfaces {
+		if keep(f) {
+			found = append(found, i)
+		}
+	}
+	return found
+}
+
+// pick takes the one interface a lookup found to its port. ok is false when
+// the lookup found none.
+func pick(rec *Record, found []int) (h hit, ok bool) {
+	switch len(found) {
+	case 0:
+		return noHit, false
+	case 1:
+		return toPort(rec, found[0]), true
+	}
+	return hit{idx: unresolved, ambiguous: true}, true
+}
+
+// toPort goes from an interface to the port it stands for.
+func toPort(rec *Record, i int) hit {
+	if CanCable(rec.Interfaces[i].Type) {
+		return hit{idx: i}
+	}
+	return noHit
+}
+
 // byName finds the port a text names in one record.
 func (m *matcher) byName(rec *Record, text string) hit {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return noHit
 	}
-	var group []int
-	for i, f := range rec.Interfaces {
-		if CanCable(f.Type) && strings.EqualFold(strings.TrimSpace(f.Name), text) {
-			group = append(group, i)
+	h, _ := pick(rec, interfacesWhere(rec, func(f Interface) bool {
+		return CanCable(f.Type) && strings.EqualFold(strings.TrimSpace(f.Name), text)
+	}))
+	return h
+}
+
+// byPortID finds the port a port ID leads to in one record.
+func (m *matcher) byPortID(rec *Record, pid ID) hit {
+	if h, ok := pick(rec, interfacesWhere(rec, func(f Interface) bool {
+		return f.PortID != nil && SameID(*f.PortID, pid, PortSubtypeMAC)
+	})); ok {
+		return h
+	}
+	if mac, isMAC := pid.MAC(PortSubtypeMAC); isMAC {
+		if h, ok := pick(rec, interfacesWhere(rec, func(f Interface) bool {
+			return CanCable(f.Type) && macOf(f) == mac
+		})); ok {
+			return h
 		}
 	}
-	switch len(group) {
-	case 0:
-		return noHit
-	case 1:
-		return hit{idx: group[0]}
-	}
-	return hit{idx: -1, ambiguous: true}
+	return m.byName(rec, pid.Value)
 }
 
 // farDevice returns the records of the device a neighbor leads to.
 func (m *matcher) farDevice(n *neighbor) ([]string, string) {
+	id := n.heard.ChassisID
 	var keys []string
-	for _, name := range n.heard.SystemNames {
-		keys = append(keys, m.s.keysNamed(name)...)
+	if id != nil {
+		if keys = m.s.keysWithChassisID(*id); len(keys) == 0 {
+			if mac, ok := id.MAC(ChassisSubtypeMAC); ok {
+				keys = m.s.keysWithMAC(mac)
+			}
+		}
 	}
-	slices.Sort(keys)
-	keys = slices.Compact(keys)
+	if len(keys) == 0 {
+		var named []string
+		for _, name := range n.heard.SystemNames {
+			named = append(named, m.s.keysNamed(name)...)
+		}
+		slices.Sort(named)
+		// A device that gave a chassis ID is not one heard under another.
+		for _, key := range slices.Compact(named) {
+			if id == nil || !m.gaveChassisID(key) {
+				keys = append(keys, key)
+			}
+		}
+		if len(named) > 0 && len(keys) == 0 {
+			return nil, ReasonChassisIDMismatch
+		}
+	}
 	switch {
 	case len(keys) == 0:
 		return nil, ReasonDeviceNotFound
@@ -402,11 +487,16 @@ func (m *matcher) farDevice(n *neighbor) ([]string, string) {
 	return keys, ""
 }
 
+func (m *matcher) gaveChassisID(key string) bool {
+	id := m.view(key).rec.ChassisID
+	return id != nil && !id.None(ChassisSubtypeMAC)
+}
+
 // farPortIn returns the index of the port a neighbor leads to in one record.
 func (m *matcher) farPortIn(rec *Record, h Heard) (int, string) {
 	found := -1
 	for _, pid := range h.PortIDs {
-		x := m.byName(rec, pid.Value)
+		x := m.byPortID(rec, pid)
 		switch {
 		case x.ambiguous, x.idx >= 0 && found >= 0 && x.idx != found:
 			return -1, ReasonPortAmbiguous
@@ -539,8 +629,17 @@ func (m *matcher) hearersOf(key string) []string {
 	if keys, ok := m.hearers[key]; ok {
 		return keys
 	}
+	rec := m.view(key).rec
 	var keys []string
-	for _, name := range m.view(key).rec.Names {
+	if id := rec.ChassisID; id != nil && !id.None(ChassisSubtypeMAC) {
+		keys = append(keys, m.s.keysHearingID(*id)...)
+	}
+	for _, f := range rec.Interfaces {
+		if mac := macOf(f); mac != "" {
+			keys = append(keys, m.s.keysHearingMAC(mac)...)
+		}
+	}
+	for _, name := range rec.Names {
 		keys = append(keys, m.s.keysHearingName(name)...)
 	}
 	slices.Sort(keys)
