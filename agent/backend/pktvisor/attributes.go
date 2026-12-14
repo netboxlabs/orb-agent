@@ -53,7 +53,7 @@ func reservedAttribute(name string) bool {
 var handlerLabels = map[string][]string{
 	"dhcp":     {"client", "server"},
 	"dns":      {"direction", "lat", "lon", "geo_loc", "asn", "ecs", "qname", "port", "qtype", "rcode"},
-	"flow":     {"device", "device_interface", "lat", "lon", "conversation", "geo_loc", "asn", "ip", "port", "ip_port", "dscp", "ecn", "interface"},
+	"flow":     {"device", "device_interface", "lat", "lon", "conversation", "geo_loc", "asn", "ip", "port", "ip_port", "dscp", "ecn", "interface", "sampling_rate"},
 	"net":      {"direction", "lat", "lon", "geo_loc", "asn", "ipv4", "ipv6"},
 	"netprobe": {"target", "status_code", "rcode"},
 }

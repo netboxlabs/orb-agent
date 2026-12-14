@@ -236,11 +236,13 @@ when:
   |------------|--------|
   | `dhcp`     | `client`, `server` |
   | `dns`      | `direction`, `lat`, `lon`, `geo_loc`, `asn`, `ecs`, `qname`, `port`, `qtype`, `rcode` |
-  | `flow`     | `device`, `device_interface`, `lat`, `lon`, `conversation`, `geo_loc`, `asn`, `ip`, `port`, `ip_port`, `dscp`, `ecn`, `interface` |
+  | `flow`     | `device`, `device_interface`, `lat`, `lon`, `conversation`, `geo_loc`, `asn`, `ip`, `port`, `ip_port`, `dscp`, `ecn`, `interface`, `sampling_rate` |
   | `net`      | `direction`, `lat`, `lon`, `geo_loc`, `asn`, `ipv4`, `ipv6` |
   | `netprobe` | `target`, `status_code`, `rcode` |
 
   Only version 2 of `dns` and `net` sets `direction`, but the agent refuses it for every version.
+  The agent refuses `sampling_rate` from the first release after 2.18.0, for the `pktvisord`
+  versions that set it on the flow handler's sampling-rate series.
 
 A refused edit sends nothing, so the running version keeps running; see [Edits](#edits). A first
 version that is refused never starts. `pktvisord` checks the policy again when it loads it.
