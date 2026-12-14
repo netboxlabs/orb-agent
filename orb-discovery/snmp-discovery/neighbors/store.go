@@ -71,6 +71,20 @@ func (s *Store) keysWhere(keep func(*Record) bool) []string {
 	return keys
 }
 
+// keysWithChassisID returns the records whose own chassis ID is id.
+func (s *Store) keysWithChassisID(id ID) []string {
+	return s.keysWhere(func(r *Record) bool {
+		return r.ChassisID != nil && SameID(*r.ChassisID, id, ChassisSubtypeMAC)
+	})
+}
+
+// keysWithMAC returns the records that have an interface with this MAC.
+func (s *Store) keysWithMAC(mac string) []string {
+	return s.keysWhere(func(r *Record) bool {
+		return slices.ContainsFunc(r.Interfaces, func(i Interface) bool { return macOf(i) == mac })
+	})
+}
+
 // keysNamed returns the records one of whose names matches name by the device
 // name rule.
 func (s *Store) keysNamed(name string) []string {
@@ -85,6 +99,28 @@ func (s *Store) keysWithInterface(device, name string) []string {
 	return s.keysWhere(func(r *Record) bool {
 		return slices.ContainsFunc(r.Interfaces, func(i Interface) bool {
 			return i.Device == device && i.Name == name
+		})
+	})
+}
+
+// keysHearingID returns the records with a row whose chassis ID is id.
+func (s *Store) keysHearingID(id ID) []string {
+	return s.keysWhere(func(r *Record) bool {
+		return slices.ContainsFunc(r.Neighbors, func(n Neighbor) bool {
+			return n.ChassisID != nil && SameID(*n.ChassisID, id, ChassisSubtypeMAC)
+		})
+	})
+}
+
+// keysHearingMAC returns the records with a row whose chassis ID is this MAC.
+func (s *Store) keysHearingMAC(mac string) []string {
+	return s.keysWhere(func(r *Record) bool {
+		return slices.ContainsFunc(r.Neighbors, func(n Neighbor) bool {
+			if n.ChassisID == nil {
+				return false
+			}
+			heard, ok := n.ChassisID.MAC(ChassisSubtypeMAC)
+			return ok && heard == mac
 		})
 	})
 }
