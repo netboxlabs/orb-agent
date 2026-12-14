@@ -2,6 +2,7 @@ package neighbors
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -107,6 +108,94 @@ func TestRemoveDropsLinks(t *testing.T) {
 
 	s.Remove("t9")
 	assert.Equal(t, res, s.Match("t1"))
+}
+
+// entriesOf lists an index as sorted "kind text name -> key" lines.
+func entriesOf(ix map[lookup]map[string]struct{}) []string {
+	var out []string
+	for l, keys := range ix {
+		for key := range keys {
+			out = append(out, fmt.Sprintf("%d %q %q -> %s", l.kind, l.text, l.name, key))
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// entriesFiledFor lists, the same way, what the stored records are filed under.
+func entriesFiledFor(records map[string]*Record) []string {
+	ix := map[lookup]map[string]struct{}{}
+	for key, rec := range records {
+		for _, l := range lookupsOf(rec) {
+			if ix[l] == nil {
+				ix[l] = map[string]struct{}{}
+			}
+			ix[l][key] = struct{}{}
+		}
+	}
+	return entriesOf(ix)
+}
+
+func TestRemoveIsExactAfterTheRecordChanged(t *testing.T) {
+	changes := []struct {
+		name    string
+		put     func(t *testing.T, s *Store) // puts t1, then changes what the caller still holds
+		next    func() Record                // a record whose Put reads what t1 was filed under
+		reasons []string
+	}{
+		{
+			name: "name",
+			put: func(_ *testing.T, s *Store) {
+				a := recordA(nil)
+				s.Put("t1", a)
+				a.Names[0] = "sw-z"
+			},
+			next:    func() Record { return recordB(nil, hearsA) },
+			reasons: []string{"Ethernet7 " + ReasonDeviceNotFound},
+		},
+		{
+			name: "heard chassis ID",
+			put: func(t *testing.T, s *Store) {
+				a := recordA(nil)
+				a.Neighbors = []Neighbor{{
+					LocalPort: "Ethernet1",
+					ChassisID: &ID{Subtype: ChassisSubtypeMAC, Value: "00:00:5e:00:53:02"},
+					PortID:    &ID{Value: "Ethernet7"},
+				}}
+				res := s.Put("t1", a)
+				require.Len(t, res.NoCable, 1)
+				// The ID a result hands back is the caller's own.
+				*res.NoCable[0].Heard.ChassisID = ID{Value: "changed"}
+			},
+			next: func() Record {
+				b := recordB(nil)
+				b.ChassisID = &ID{Subtype: ChassisSubtypeMAC, Value: "00:00:5e:00:53:02"}
+				return b
+			},
+		},
+	}
+	ways := []struct {
+		name  string
+		leave func(s *Store)
+	}{
+		{"removed", func(s *Store) { s.Remove("t1") }},
+		{"replaced", func(s *Store) { s.Put("t1", testRecord("dev-c", "sw-c", "Ethernet3", "00005e005333", nil)) }},
+	}
+	for _, c := range changes {
+		for _, w := range ways {
+			t.Run(c.name+" changed, then "+w.name, func(t *testing.T) {
+				s := NewStore(noParent, Options{})
+				c.put(t, s)
+				w.leave(s)
+
+				var res Result
+				require.NotPanics(t, func() { res = s.Put("t2", c.next()) })
+				assert.Empty(t, res.Links)
+				assert.Equal(t, c.reasons, reasonsOf(res))
+				assert.Equal(t, entriesFiledFor(s.records), entriesOf(s.index), "the index holds more than the stored records")
+			})
+		}
+	}
 }
 
 func TestPayloadsComeBackUntouched(t *testing.T) {

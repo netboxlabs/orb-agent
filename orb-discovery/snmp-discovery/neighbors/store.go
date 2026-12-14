@@ -21,7 +21,10 @@ type Store struct {
 	opts       Options
 	records    map[string]*Record
 	index      map[lookup]map[string]struct{} // the keys of the records filed under each lookup
-	examined   int                            // records read through record; a test checks a Put reads few
+	// What each key was filed under when put: a caller may yet change the
+	// record it holds, and removal must still find every entry.
+	filed    map[string][]lookup
+	examined int // records read through record; a test checks a Put reads few
 }
 
 // NewStore makes an empty store. parentName gives the parent of a
@@ -32,6 +35,7 @@ func NewStore(parentName func(string) string, opts Options) *Store {
 		opts:       opts,
 		records:    map[string]*Record{},
 		index:      map[lookup]map[string]struct{}{},
+		filed:      map[string][]lookup{},
 	}
 }
 
@@ -42,8 +46,8 @@ func (s *Store) Put(key string, rec Record) Result {
 	defer s.mu.Unlock()
 	s.drop(key)
 	// Stored and filed before matching, so a panic in matching leaves a record Remove can drop.
-	s.records[key] = &rec
-	for _, l := range lookupsOf(&rec) {
+	s.records[key], s.filed[key] = &rec, lookupsOf(&rec)
+	for _, l := range s.filed[key] {
 		keys := s.index[l]
 		if keys == nil {
 			keys = map[string]struct{}{}
@@ -63,16 +67,13 @@ func (s *Store) Remove(key string) {
 
 // drop takes the record stored under key out of the store and its index.
 func (s *Store) drop(key string) {
-	rec := s.record(key)
-	if rec == nil {
-		return
-	}
-	for _, l := range lookupsOf(rec) {
+	for _, l := range s.filed[key] {
 		delete(s.index[l], key)
 		if len(s.index[l]) == 0 {
 			delete(s.index, l)
 		}
 	}
+	delete(s.filed, key)
 	delete(s.records, key)
 }
 
