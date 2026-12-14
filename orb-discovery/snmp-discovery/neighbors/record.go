@@ -1,0 +1,33 @@
+package neighbors
+
+// Interface is one interface of a device, as the matcher needs to know it.
+type Interface struct {
+	Device   string   // identity of the NetBox device this interface belongs to
+	Name     string   // the name this read sends
+	AltNames []string // other names the device gives it
+	Type     string   // NetBox interface type
+	MAC      string   // 12 lower-case hex digits; "" when none, and all zeros is none
+	Parent   string   // name of its parent interface on the same Device, "" when none
+	PortID   *ID      // its own LLDP port ID, when known
+	Payload  any      // what the cable builder needs to reference it; never read here
+}
+
+// Neighbor is one row heard on a local port, as collected.
+type Neighbor struct {
+	LocalPort   string // "" in Record.Unplaced
+	LocalDevice string // the Device of the local port when the backend knows it, else ""
+	ChassisID   *ID
+	SystemName  string
+	PortID      *ID
+	PortDesc    string
+}
+
+// Record is what one read of a device contributes to a policy's store.
+type Record struct {
+	Names      []string
+	ChassisID  *ID
+	LLDPRead   bool // false: the neighbor data was not read, and the record then carries no rows
+	Interfaces []Interface
+	Neighbors  []Neighbor // not cleaned; the store cleans them
+	Unplaced   []Neighbor
+}
