@@ -103,6 +103,13 @@ func (s *Store) keysWithInterface(device, name string) []string {
 	})
 }
 
+// keysWithDevice returns the records that have an interface on this device.
+func (s *Store) keysWithDevice(device string) []string {
+	return s.keysWhere(func(r *Record) bool {
+		return slices.ContainsFunc(r.Interfaces, func(i Interface) bool { return i.Device == device })
+	})
+}
+
 // keysHearingID returns the records with a row whose chassis ID is id.
 func (s *Store) keysHearingID(id ID) []string {
 	return s.keysWhere(func(r *Record) bool {
