@@ -59,6 +59,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 		}
 		sent := []SentInterface{sentPort(3), sentPort(5), sentPort(6)}
 		assert.Equal(t, map[int]int{5: 5}, PlaceLocalPorts(d, sent, false))
+		assert.Equal(t, map[int]int{5: 5, 6: 6}, PlaceLocalPorts(d, sent, true))
 	})
 
 	t.Run("mac port id", func(t *testing.T) {
