@@ -736,6 +736,15 @@ type Options struct {
 	// tags within one target are suppressed rather than emitted.
 	DiscoverAssetTags *bool `yaml:"discover_asset_tags,omitempty"`
 
+	// DiscoverCables reads LLDP neighbors and sends one cable per link
+	// between two devices of the same policy. Unset or false: no neighbor
+	// requests are made.
+	DiscoverCables *bool `yaml:"discover_cables,omitempty"`
+
+	// CablesRequireBothEnds sends a cable only when both devices report
+	// the link. Unset or false: one report is enough.
+	CablesRequireBothEnds *bool `yaml:"cables_require_both_ends,omitempty"`
+
 	// Tri-state pointer; unset defaults to TRUE — Prefix entities are
 	// derived from every discovered IP address (network of address/len),
 	// matching device-discovery's behavior. Set false to opt out.
@@ -873,6 +882,18 @@ func (o *Options) VrfDiscoveryEnabled() bool {
 // toggle, defaulting to false.
 func (o *Options) AssetTagDiscoveryEnabled() bool {
 	return o != nil && o.DiscoverAssetTags != nil && *o.DiscoverAssetTags
+}
+
+// CableDiscoveryEnabled returns the effective discover_cables toggle,
+// defaulting to false.
+func (o *Options) CableDiscoveryEnabled() bool {
+	return o != nil && o.DiscoverCables != nil && *o.DiscoverCables
+}
+
+// CablesRequireBothEndsEnabled returns the effective
+// cables_require_both_ends toggle, defaulting to false.
+func (o *Options) CablesRequireBothEndsEnabled() bool {
+	return o != nil && o.CablesRequireBothEnds != nil && *o.CablesRequireBothEnds
 }
 
 // ModuleDiscoveryMode returns the effective mode, defaulting to "off".
