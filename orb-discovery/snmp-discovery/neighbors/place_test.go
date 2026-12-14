@@ -160,6 +160,22 @@ func TestPlaceLocalPorts(t *testing.T) {
 		assert.Equal(t, map[int]int{5: 5, 7: 9}, PlaceLocalPorts(d, sent, false))
 	})
 
+	t.Run("bridge port proof broken by one port", func(t *testing.T) {
+		d := SNMPData{
+			Interfaces: map[int]WalkedInterface{
+				101: named("Ethernet1"), 102: named("Ethernet2"), 109: named("Ethernet9"),
+			},
+			BasePorts: map[int]int{1: 101, 2: 102, 7: 107},
+			LocPorts: map[int]ID{
+				1: {Subtype: 5, Value: "Ethernet1"},
+				7: {Subtype: 5, Value: "Ethernet9"},
+			},
+			Rem: []RemRow{{PortNum: 2, HasPortNum: true}},
+		}
+		sent := []SentInterface{sentPort(101), sentPort(102), sentPort(109)}
+		assert.Equal(t, map[int]int{1: 101, 7: 109}, PlaceLocalPorts(d, sent, false))
+	})
+
 	t.Run("two numbers on one interface", func(t *testing.T) {
 		d := SNMPData{
 			Interfaces: map[int]WalkedInterface{2: {MAC: mac}},
