@@ -403,16 +403,24 @@ func TestNeighborListFilesRowsAsAScanWould(t *testing.T) {
 	}
 }
 
-// timedPut times the Put a shape builds a store for.
-func timedPut(put func() Result) time.Duration {
+// timedPuts times n Puts of rows rows back to back, each with a store built
+// before the clock starts.
+func timedPuts(put func(rows int) func() Result, rows, n int) time.Duration {
+	puts := make([]func() Result, n)
+	for i := range puts {
+		puts[i] = put(rows)
+	}
 	runtime.GC()
 	start := time.Now()
-	put()
+	for _, p := range puts {
+		p()
+	}
 	return time.Since(start)
 }
 
-// A Put's work grows with the rows as the rows do, not as their square: a
-// sixteenth of the rows takes about a sixteenth of the time. Each shape
+// A Put's work grows with the rows as the rows do, not as their square: 64
+// Puts of a 64th of the rows take about as long as one Put of them all. Both
+// sides span the same time, so a loaded host slows both alike. Each shape
 // builds a store of rows rows and returns the Put to time.
 func TestPutWorkGrowsWithTheRows(t *testing.T) {
 	chassis := func(i int) *ID { return &ID{Subtype: 7, Value: fmt.Sprintf("chassis-%05d", i)} }
@@ -473,24 +481,39 @@ func TestPutWorkGrowsWithTheRows(t *testing.T) {
 				assert.Len(t, res.NoCable[0].Heard.PortIDs, rows)
 			},
 		},
+		{
+			name: "no chassis ID and distinct names on one port",
+			put: func(rows int) func() Result {
+				s := NewStore(noParent, Options{})
+				rec := recordA(nil)
+				for i := range rows {
+					rec.Neighbors = append(rec.Neighbors, Neighbor{LocalPort: "Ethernet1", SystemName: fmt.Sprintf("sw-%05d", i)})
+				}
+				return func() Result { return s.Put("t1", rec) }
+			},
+			check: func(t *testing.T, res Result, rows int) {
+				assert.Len(t, res.NoCable, rows)
+			},
+		},
 	}
-	const few = MaxRemoteRows / 16
+	// Linear work gives a ratio near 1, a scan put back 16 or more.
+	const few, puts, bound = MaxRemoteRows / 64, 64, 5.0
 	for _, sh := range shapes {
 		t.Run(sh.name, func(t *testing.T) {
 			sh.check(t, sh.put(few)(), few)
 
-			small := timedPut(sh.put(few))
-			for range 2 {
-				small = min(small, timedPut(sh.put(few)))
+			var small, large time.Duration
+			ratio := bound
+			// A loaded host can skew one measure, while a scan is over the bound every time.
+			for try := 0; try < 3 && ratio >= bound; try++ {
+				small, large = timedPuts(sh.put, few, puts), timedPuts(sh.put, MaxRemoteRows, 1)
+				for range 2 {
+					small = min(small, timedPuts(sh.put, few, puts))
+					large = min(large, timedPuts(sh.put, MaxRemoteRows, 1))
+				}
+				ratio = float64(large) / float64(small)
 			}
-			// Four times what sixteen times the rows take when the work is linear.
-			bound := 64 * small
-			large := timedPut(sh.put(MaxRemoteRows))
-			// A Put twice over the bound is not noise: no point in trying again.
-			for try := 1; try < 3 && large >= bound && large < 2*bound; try++ {
-				large = min(large, timedPut(sh.put(MaxRemoteRows)))
-			}
-			assert.Less(t, large, bound, "%d rows took %v, %d took %v", MaxRemoteRows, large, few, small)
+			assert.Less(t, ratio, bound, "one Put of %d rows took %v, %d Puts of %d rows took %v", MaxRemoteRows, large, puts, few, small)
 		})
 	}
 }
