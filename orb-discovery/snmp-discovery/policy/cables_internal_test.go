@@ -496,6 +496,22 @@ func TestReadNeighborsPanicIsOneWarning(t *testing.T) {
 	assert.Len(t, logRecords(t, logs.String()), 1)
 }
 
+// LLDP objects in the device's own walk are no neighbor read: only a
+// complete neighbor walk reads the device.
+func TestReadNeighborsNeedsTheNeighborWalk(t *testing.T) {
+	oids := mapping.ObjectIDValueMap{
+		oidLLDPLocal + "1.0":      {Value: "4"},
+		oidLLDPLocal + "2.0":      {Value: chassisA},
+		oidLLDPRemote + "4.0.1.1": {Value: "4"},
+		oidLLDPRemote + "5.0.1.1": {Value: chassisB},
+		oidLLDPRemote + "6.0.1.1": {Value: "5"},
+		oidLLDPRemote + "7.0.1.1": {Value: "Ethernet7"},
+	}
+	read := (&Runner{}).readNeighbors(slog.New(slog.DiscardHandler), oids, nil, false, "", nil, nil)
+	require.NotNil(t, read)
+	assert.False(t, read.lldpRead)
+}
+
 // The lines the cable step logs.
 const (
 	cablesLine      = "cables"
