@@ -127,7 +127,18 @@ func NewHost(host string, port uint16, retries int, timeout time.Duration, authe
 // Walk walks the SNMP host
 func (s *Host) Walk(ctx context.Context, objectIDs map[string]int) (mapping.ObjectIDValueMap, error) {
 	s.logger.Info("scanning")
+	return s.walk(ctx, objectIDs, true)
+}
 
+// WalkComplete walks like Walk, but a table that ended short (the row cap, a
+// repeated OID) is an error too: the caller needs every row or none.
+func (s *Host) WalkComplete(ctx context.Context, objectIDs map[string]int) (mapping.ObjectIDValueMap, error) {
+	return s.walk(ctx, objectIDs, false)
+}
+
+// walk walks every table of objectIDs. keepShort keeps a table ended short by
+// one of the walk's bounds, with a warning; otherwise it fails the walk.
+func (s *Host) walk(ctx context.Context, objectIDs map[string]int, keepShort bool) (mapping.ObjectIDValueMap, error) {
 	snmpClient, err := s.ClientFactory(s.address, s.port, s.retries, s.timeout, s.authentication, s.logger)
 	if err != nil {
 		return nil, err
@@ -163,9 +174,9 @@ func (s *Host) Walk(ctx context.Context, objectIDs map[string]int) (mapping.Obje
 			// The policy's timeout ended the walk: nothing more is owed to
 			// this target, and the runner has stopped waiting for it.
 			return nil, err
-		case errors.Is(err, ErrWalkTruncated):
+		case keepShort && errors.Is(err, ErrWalkTruncated):
 			s.logger.Warn("table walk truncated at the row cap; keeping what was collected", "object_id", objectID, "rows", len(pdu))
-		case errors.Is(err, ErrWalkRepeated):
+		case keepShort && errors.Is(err, ErrWalkRepeated):
 			s.logger.Warn("table walk ended at a repeated OID; keeping what was collected", "object_id", objectID, "rows", len(pdu))
 		default:
 			s.logger.Warn("error walking object ID", "object_id", objectID, "error", err)
