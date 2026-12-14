@@ -88,7 +88,7 @@ jobs:
         with:
           go-version-file: '${{ matrix.dir }}/go.mod'
       - name: Lint
-        uses: golangci/golangci-lint-action@db582008a42febd596419635a5abc9d9815daa9c # v9.2.1
+        uses: golangci/golangci-lint-action@82606bf257cbaff209d206a39f5134f0cfbfd2ee # v9.2.1
         with:
           version: ${{ matrix.version }}
           working-directory: ${{ matrix.dir }}
