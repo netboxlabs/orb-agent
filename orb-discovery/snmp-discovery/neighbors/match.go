@@ -622,7 +622,7 @@ func byNameOnce(rec *Record, text string) (h hit, ok bool) {
 // names match it by the port name rule, and those one of whose names does.
 func nameGroup(rec *Record, text string, ports bool) []int {
 	tests := [...]func(Interface) bool{
-		func(f Interface) bool { return strings.EqualFold(strings.TrimSpace(f.Name), text) },
+		func(f Interface) bool { return equalFoldASCII(strings.TrimSpace(f.Name), text) },
 		func(f Interface) bool {
 			return PortNamesMatch(f.Name, text) &&
 				!slices.ContainsFunc(f.AltNames, func(n string) bool { return !PortNamesMatch(n, text) })

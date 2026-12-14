@@ -2,9 +2,7 @@ package neighbors
 
 import (
 	"slices"
-	"strings"
 	"sync"
-	"unicode"
 )
 
 // Options tunes how a Store matches neighbors into links.
@@ -158,9 +156,9 @@ func nameFilings(whole, cut indexKind, name string) []lookup {
 	if name == "" {
 		return nil
 	}
-	ls := []lookup{{kind: whole, text: foldName(name)}}
+	ls := []lookup{{kind: whole, text: foldASCII(name)}}
 	for _, i := range dotCuts(name) {
-		ls = append(ls, lookup{kind: cut, text: foldName(name[:i])})
+		ls = append(ls, lookup{kind: cut, text: foldASCII(name[:i])})
 	}
 	return ls
 }
@@ -171,10 +169,10 @@ func nameLookups(whole, cut indexKind, name string) []lookup {
 	if name == "" {
 		return nil
 	}
-	folded := foldName(name)
+	folded := foldASCII(name)
 	ls := []lookup{{kind: whole, text: folded}, {kind: cut, text: folded}}
 	for _, i := range dotCuts(name) {
-		ls = append(ls, lookup{kind: whole, text: foldName(name[:i])})
+		ls = append(ls, lookup{kind: whole, text: foldASCII(name[:i])})
 	}
 	return ls
 }
@@ -189,18 +187,6 @@ func dotCuts(name string) []int {
 		}
 	}
 	return cuts
-}
-
-// foldName lower-cases a name so that names strings.EqualFold calls equal get
-// one key: each rune becomes the lower case of the least rune it folds with.
-func foldName(name string) string {
-	return strings.Map(func(r rune) rune {
-		least := r
-		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-			least = min(least, f)
-		}
-		return unicode.ToLower(least)
-	}, name)
 }
 
 // keysWhere returns, in key order, the keys of the records filed under any of

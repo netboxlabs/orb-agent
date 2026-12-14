@@ -19,6 +19,12 @@ func TestDeviceNamesMatch(t *testing.T) {
 		{"sw1", "sw10", false},
 		{"sw1", "sw1.", false},
 		{"", "", false},
+		// Only ASCII letters have a case; every other byte must be equal.
+		{"SW-A", "sw-a", true},
+		{"sw-\xff", "sw-\xfe", false},
+		{"sw-É", "sw-é", false},
+		{"sw-K", "sw-k", false},
+		{"sw-É.example.net", "sw-é", false},
 	}
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, DeviceNamesMatch(tt.a, tt.b), "%q %q", tt.a, tt.b)
@@ -42,6 +48,11 @@ func TestPortNamesMatch(t *testing.T) {
 		{"Eth1", "Ethernet2", false},
 		{"Ethernet", "Eth", false},
 		{"", "", false},
+		// Only ASCII letters have a case; every other byte must be equal.
+		{"SW-A", "sw-a", true},
+		{"eth\xff1", "eth\xfe1", false},
+		{"sw-É", "sw-é", false},
+		{"sw-K", "sw-k", false},
 	}
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, PortNamesMatch(tt.a, tt.b), "%q %q", tt.a, tt.b)
