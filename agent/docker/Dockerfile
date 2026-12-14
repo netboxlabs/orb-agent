@@ -124,7 +124,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 FROM netboxlabs/pktvisor:${PKTVISOR_TAG} AS pktvisor
 
 ########################################################################
-FROM python:3.14-alpine AS python-builder
+FROM python:3.15-alpine AS python-builder
 
 # Install the Python backends from in-repo source (was: published PyPI packages
 # netboxlabs-device-discovery / netboxlabs-orb-worker). Console scripts
@@ -154,7 +154,7 @@ RUN pip3 install --no-cache-dir /src/device-discovery /src/worker && \
 ########################################################################
 # Stage name is referenced by no-cache-filters in the build workflows so
 # the apk upgrade layer below is never served from a stale build cache.
-FROM python:3.14-alpine AS final
+FROM python:3.15-alpine AS final
 
 ENV TZ=UTC
 
