@@ -18,6 +18,11 @@ const (
 	oidIfPhysAddr  = "1.3.6.1.2.1.2.2.1.6."
 	oidIfName      = "1.3.6.1.2.1.31.1.1.1.1."
 	oidBasePortIdx = "1.3.6.1.2.1.17.1.4.1.2."
+
+	// LLDP caps a chassis ID, a port ID, a system name and a port description
+	// at 255 octets, and SNMP caps sysName: a longer value is left out. Walked
+	// octet strings arrive here as their bytes, so len counts octets.
+	maxValueOctets = 255
 )
 
 // LLDPObjectIDs are the objects of the neighbor pass, with the size of each index.
@@ -33,6 +38,12 @@ func LLDPObjectIDs() map[string]int {
 	}
 	return ids
 }
+
+// MaxRemoteRows is the most LLDP remote rows a read may hand to the store.
+// Matching runs under the policy's one lock, and every Put that reaches a
+// record cleans its rows again, so a device that sends more is read as one
+// whose neighbors were not read.
+const MaxRemoteRows = 10000
 
 // WalkedInterface is what the device pass reads of one interface.
 type WalkedInterface struct{ Descr, Name, MAC string }
@@ -122,7 +133,9 @@ func ParseSNMP(values iter.Seq2[string, string]) SNMPData {
 	for key, val := range values {
 		oid := strings.TrimPrefix(key, ".")
 		if oid == oidSysName {
-			d.SysName = trimText(val)
+			if len(val) <= maxValueOctets {
+				d.SysName = trimText(val)
+			}
 			continue
 		}
 		if rest, ok := strings.CutPrefix(oid, lldpLocalPrefix); ok {
@@ -169,7 +182,9 @@ func parseLocal(rest, val string, chassis *idParts, ports map[int]idParts) {
 	case "1.0":
 		chassis.subtype = val
 	case "2.0":
-		chassis.value = val
+		if len(val) <= maxValueOctets {
+			chassis.value = val
+		}
 	default:
 		col, ok := strings.CutPrefix(rest, "7.1.")
 		if !ok {
@@ -188,6 +203,9 @@ func parseLocal(rest, val string, chassis *idParts, ports map[int]idParts) {
 		case "2":
 			p.subtype = val
 		case "3":
+			if len(val) > maxValueOctets {
+				return
+			}
 			p.value = val
 		default:
 			return
@@ -202,7 +220,11 @@ func parseRemote(rest, val string, rows map[string]*remParts) {
 		return
 	}
 	switch col {
-	case "4", "5", "6", "7", "8", "9":
+	case "4", "6":
+	case "5", "7", "8", "9":
+		if len(val) > maxValueOctets {
+			return
+		}
 	default:
 		return
 	}

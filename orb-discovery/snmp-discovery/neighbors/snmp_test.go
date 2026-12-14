@@ -1,7 +1,9 @@
 package neighbors
 
 import (
+	"fmt"
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -154,6 +156,59 @@ func TestParseSNMPTrimMatchesMapper(t *testing.T) {
 		"\vx\f":          "\vx\f",
 	} {
 		assert.Equal(t, want, trimText(in), "%q", in)
+	}
+}
+
+// LLDP caps each of these values at 255 octets, and SNMP caps sysName: a
+// longer one is left out as if it had not been sent, and the rest is kept.
+func TestParseSNMPLeavesOutOverlongValues(t *testing.T) {
+	full := func() map[string]string {
+		in := remCols("0.5.1", macRaw, "Ethernet7")
+		in[lldpLoc+"1.0"] = "4"
+		in[lldpLoc+"2.0"] = macRaw2
+		in[lldpLoc+"7.1.2.5"] = "5"
+		in[lldpLoc+"7.1.3.5"] = "Ethernet1"
+		in[sysNameOID] = "sw-a"
+		return in
+	}
+	idOf := func(subtype int, v string) *ID {
+		if v == "" {
+			return nil
+		}
+		return &ID{subtype, v}
+	}
+	values := []struct {
+		name string
+		oid  string
+		set  func(d *SNMPData, v string) // v as parsed; "" for left out
+	}{
+		{"remote chassis ID", lldpRem + "5.0.5.1", func(d *SNMPData, v string) { d.Rem[0].Chassis = idOf(4, v) }},
+		{"remote port ID", lldpRem + "7.0.5.1", func(d *SNMPData, v string) { d.Rem[0].Port = idOf(5, v) }},
+		{"remote port description", lldpRem + "8.0.5.1", func(d *SNMPData, v string) { d.Rem[0].PortDesc = v }},
+		{"remote system name", lldpRem + "9.0.5.1", func(d *SNMPData, v string) { d.Rem[0].SysName = v }},
+		{"own chassis ID", lldpLoc + "2.0", func(d *SNMPData, v string) { d.LocChassis = idOf(4, v) }},
+		{"own port ID", lldpLoc + "7.1.3.5", func(d *SNMPData, v string) {
+			delete(d.LocPorts, 5)
+			if v != "" {
+				d.LocPorts[5] = ID{5, v}
+			}
+		}},
+		{"sysName", sysNameOID, func(d *SNMPData, v string) { d.SysName = v }},
+	}
+	for _, c := range values {
+		for _, n := range []int{255, 256} {
+			t.Run(fmt.Sprintf("%s of %d octets", c.name, n), func(t *testing.T) {
+				v := strings.Repeat("x", n)
+				in := full()
+				in[c.oid] = v
+				want := ParseSNMP(maps.All(full()))
+				if n > 255 {
+					v = ""
+				}
+				c.set(&want, v)
+				assert.Equal(t, want, ParseSNMP(maps.All(in)))
+			})
+		}
 	}
 }
 

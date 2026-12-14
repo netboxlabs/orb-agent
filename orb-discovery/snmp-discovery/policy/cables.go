@@ -26,6 +26,7 @@ import (
 const (
 	neighborWalkFailedMsg = "neighbor walk failed; the device is sent without cables"
 	neighborReadFailedMsg = "neighbor data could not be read; the device is sent without cables"
+	neighborOverLimitMsg  = "neighbor table over the row limit; the device is sent without cables"
 	cablesMsg             = "cables"
 	cableOnOneEndMsg      = "cable on one end's word"
 	neighborNoCableMsg    = "neighbor without a cable"
@@ -118,9 +119,15 @@ func (r *Runner) readNeighbors(log *slog.Logger, oids, lldp mapping.ObjectIDValu
 		}
 	}
 
+	lldpRead := walked && data.LLDPAnswered()
+	if lldpRead && len(data.Rem) > neighbors.MaxRemoteRows {
+		log.Warn(neighborOverLimitMsg, "rows", len(data.Rem), "limit", neighbors.MaxRemoteRows)
+		lldpRead = false
+	}
+
 	return &neighborRead{
 		data:            data,
-		lldpRead:        walked && data.LLDPAnswered(),
+		lldpRead:        lldpRead,
 		numberIsIfIndex: vendor == "juniper",
 		ifIndexByIface:  ifIndexByIface,
 		ifIndexByIP:     ifIndexByIP,
