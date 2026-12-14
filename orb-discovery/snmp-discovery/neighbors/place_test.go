@@ -177,4 +177,32 @@ func TestPlaceLocalPorts(t *testing.T) {
 		sent := []SentInterface{sentPort(5), sentPort(6)}
 		assert.Equal(t, map[int]int{5: 5}, PlaceLocalPorts(d, sent, false))
 	})
+
+	t.Run("mac port id that is no mac goes by proof", func(t *testing.T) {
+		d := SNMPData{
+			Interfaces: map[int]WalkedInterface{5: named("Ethernet5"), 6: named("Ethernet6")},
+			LocPorts: map[int]ID{
+				5: {Subtype: 5, Value: "Ethernet5"},
+				6: {Subtype: PortSubtypeMAC, Value: "not-a-mac"},
+			},
+		}
+		sent := []SentInterface{sentPort(5), sentPort(6)}
+		assert.Equal(t, map[int]int{5: 5, 6: 6}, PlaceLocalPorts(d, sent, false))
+		delete(d.LocPorts, 5)
+		assert.Empty(t, PlaceLocalPorts(d, sent, false))
+	})
+
+	t.Run("all-zero mac port id goes by proof", func(t *testing.T) {
+		d := SNMPData{
+			Interfaces: map[int]WalkedInterface{5: named("Ethernet5"), 6: named("Ethernet6")},
+			LocPorts: map[int]ID{
+				5: {Subtype: 5, Value: "Ethernet5"},
+				6: {Subtype: PortSubtypeMAC, Value: "\x00\x00\x00\x00\x00\x00"},
+			},
+		}
+		sent := []SentInterface{sentPort(5), sentPort(6)}
+		assert.Equal(t, map[int]int{5: 5, 6: 6}, PlaceLocalPorts(d, sent, false))
+		delete(d.LocPorts, 5)
+		assert.Empty(t, PlaceLocalPorts(d, sent, false))
+	})
 }

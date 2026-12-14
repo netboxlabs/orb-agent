@@ -97,8 +97,8 @@ func placeByName(n int, id ID, d SNMPData, sent map[int]SentInterface, placed, t
 func placeByMAC(n int, id ID, d SNMPData, sent []SentInterface, placed, tied map[int]int) bool {
 	mac, ok := id.MAC(PortSubtypeMAC)
 	if !ok || mac == zeroMACText {
-		// Not an address, so nothing to find it by; a guess would be worse.
-		return true
+		// No address to look for: the ID points nowhere, so the number goes by value.
+		return false
 	}
 	var hits []int
 	for _, s := range sent {
