@@ -628,7 +628,7 @@ A discovered cable is two ports that hear each other. Patch panels, media conver
 
 **What it needs.** LLDP enabled on the link, both devices in one policy, and diode-netbox-plugin v1.14.0 or later. Reading neighbors is one more SNMP session per device on each run, and that pass is given at most half of the time the crawl has left.
 
-**When a cable is sent.** A cable is sent when one port hears exactly one neighbor, the neighbor is a device of the policy, and its port is identified. By default one end's report is enough. When the neighbor identifies the far port only by text someone typed (its description, or a port ID that is an interface alias or a port component and is not the far port's own LLDP port ID), or reaches the far port only through a sub-interface of it, the far end must report the link too, and a far port that reports no neighbor gets no cable. Set `cables_require_both_ends: true` to ask for both ends. The first cable for a link goes out with the read of whichever end is read second. Cables go to Diode in a request of their own, after the device's request was accepted, so a request with cables that fails does not fail the device's run.
+**When a cable is sent.** A cable is sent when one port hears exactly one neighbor, the neighbor is a device of the policy, and its port is identified. By default one end's report is enough. That does not hold when the far device heard the same port on another of its ports: such a link waits until both ends agree. When the neighbor identifies the far port only by text someone typed (its description, or a port ID that is an interface alias or a port component and is not the far port's own LLDP port ID), or reaches the far port only through a sub-interface of it, the far end must report the link too, and a far port that reports no neighbor gets no cable. Set `cables_require_both_ends: true` to ask for both ends. The first cable for a link goes out with the read of whichever end is read second. Cables go to Diode in a request of their own, after the device's request was accepted, so a request with cables that fails does not fail the device's run.
 
 **Trust.** LLDP is not authenticated, so with the default a cable can stand on what one device says it heard. `cables_require_both_ends: true` is the stricter setting.
 
@@ -659,7 +659,7 @@ The agent's own log carries the same attributes in the agent's log format.
 | `device_ambiguous` | More than one device of the policy answers to the neighbor. |
 | `port_not_found` | The far device does not have the neighbor's port. |
 | `port_ambiguous` | The neighbor's port could be more than one port of the far device. |
-| `contradicted` | The far port's own neighbors deny the link. |
+| `contradicted` | The far port hears something other than this port, or it hears nothing while its device heard this port on a different port. |
 | `port_claimed_twice` | Another link also takes one of the link's ports. |
 | `not_confirmed` | The far port reported no neighbor, and the link needs its report: either `cables_require_both_ends` is on, or the neighbor identifies the far port only by text someone typed (its description, or a port ID that is an interface alias or a port component and is not the far port's own LLDP port ID), or reaches the far port only through a sub-interface of it. |
 | `self` | The neighbor leads back to the port it was heard on. |

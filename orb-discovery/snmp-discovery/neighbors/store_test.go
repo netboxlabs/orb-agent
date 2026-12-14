@@ -130,6 +130,52 @@ func TestCopiesJoinOnlyEqualRowsWithoutChassisID(t *testing.T) {
 	}
 }
 
+// A cable moved between two reads leaves an old row on one side and a fresh
+// one on the other. The two disagree on where the near port is plugged, so
+// no cable goes out until the other side is read again.
+func TestAMovedCableWaitsForBothReads(t *testing.T) {
+	macA, macB := &ID{Subtype: ChassisSubtypeMAC, Value: "\x00\x00\x5e\x00\x53\x01"}, &ID{Subtype: ChassisSubtypeMAC, Value: "\x00\x00\x5e\x00\x53\x02"}
+	portID := func(name string) *ID { return &ID{Subtype: PortSubtypeInterfaceName, Value: name} }
+	read := func(device, name string, chassis *ID, macs []string, hears map[string]Neighbor) Record {
+		rec := Record{Names: []string{name}, ChassisID: chassis, LLDPRead: true}
+		for i, mac := range macs {
+			port := fmt.Sprintf("Ethernet%d", i+1)
+			rec.Interfaces = append(rec.Interfaces, Interface{Device: device, Name: port, Type: "1000base-t", MAC: mac, PortID: portID(port)})
+			if row, ok := hears[port]; ok {
+				row.LocalPort, row.LocalDevice = port, device
+				rec.Neighbors = append(rec.Neighbors, row)
+			}
+		}
+		return rec
+	}
+	readA := func(hears map[string]Neighbor) Record {
+		return read("dev-a", "sw-a", macA, []string{"00005e005311", "00005e005312"}, hears)
+	}
+	readB := func(hears map[string]Neighbor) Record {
+		return read("dev-b", "sw-b", macB, []string{"00005e005321", "00005e005322"}, hears)
+	}
+	s := NewStore(noParent, Options{})
+
+	// B is read while its Ethernet1 is plugged into A's Ethernet1.
+	res := s.Put("t2", readB(map[string]Neighbor{"Ethernet1": {ChassisID: macA, SystemName: "sw-a", PortID: portID("Ethernet1")}}))
+	assert.Empty(t, res.Links)
+
+	// The cable moves to A's Ethernet2, then A is read.
+	res = s.Put("t1", readA(map[string]Neighbor{"Ethernet2": {ChassisID: macB, SystemName: "sw-b", PortID: portID("Ethernet1")}}))
+	assert.Empty(t, res.Links)
+	assert.Equal(t, []string{"Ethernet2 " + ReasonContradicted}, reasonsOf(res))
+	res = s.Match("t2")
+	assert.Empty(t, res.Links)
+	assert.Equal(t, []string{"Ethernet1 " + ReasonContradicted}, reasonsOf(res))
+
+	// B is read again and now hears A's Ethernet2.
+	res = s.Put("t2", readB(map[string]Neighbor{"Ethernet1": {ChassisID: macA, SystemName: "sw-a", PortID: portID("Ethernet2")}}))
+	moved := []ends{{A: [2]string{"dev-a", "Ethernet2"}, B: [2]string{"dev-b", "Ethernet1"}, Confirmed: ConfirmedBothEnds}}
+	assert.Equal(t, moved, linksOf(res))
+	assert.Equal(t, moved, linksOf(s.Match("t1")))
+	assert.Empty(t, res.NoCable)
+}
+
 func TestRemoveDropsLinks(t *testing.T) {
 	s := NewStore(noParent, Options{})
 	s.Put("t1", recordA(nil, hearsB))

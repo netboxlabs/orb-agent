@@ -40,7 +40,8 @@ const (
 	ReasonPortNotFound = "port_not_found"
 	// ReasonPortAmbiguous is a neighbor whose port could be more than one.
 	ReasonPortAmbiguous = "port_ambiguous"
-	// ReasonContradicted is a link the far port's own neighbors deny.
+	// ReasonContradicted is a link the far port's own neighbors deny, or, when
+	// the far port hears none, its device by hearing the near port elsewhere.
 	ReasonContradicted = "contradicted"
 	// ReasonPortClaimedTwice is a link one of whose ports another link also takes.
 	ReasonPortClaimedTwice = "port_claimed_twice"
@@ -309,11 +310,12 @@ func addOnce[T comparable](list []T, seen *map[T]struct{}, v T) []T {
 
 // view is a stored record with the local port of each of its rows.
 type view struct {
-	key   string
-	rec   *Record
-	rows  []Neighbor           // rec.Neighbors without the IDs that are no ID
-	local []int                // per row of Neighbors: the index of its port, or unresolved
-	own   map[rowRef]*neighbor // the neighbors of the rows on no port, dropped rows left out
+	key     string
+	rec     *Record
+	rows    []Neighbor           // rec.Neighbors without the IDs that are no ID
+	local   []int                // per row of Neighbors: the index of its port, or unresolved
+	own     map[rowRef]*neighbor // the neighbors of the rows on no port, dropped rows left out
+	leadsTo map[port][]port      // its ports by the ports their neighbors lead to; nil until asked
 }
 
 // unresolved is the local port of a row that leads to no port.
@@ -857,6 +859,9 @@ func (m *matcher) verdict(c *candidate) string {
 func (m *matcher) checkFarPort(c *candidate, confirm bool) {
 	back := m.neighborsOf(c.far)
 	switch {
+	case len(back) == 0 && m.heardElsewhere(c.near, c.far):
+		// The two ends disagree on where the near port is plugged.
+		c.reason = ReasonContradicted
 	case len(back) == 0:
 		if confirm || m.s.opts.RequireBothEnds {
 			c.reason = ReasonNotConfirmed
@@ -868,6 +873,38 @@ func (m *matcher) checkFarPort(c *candidate, confirm bool) {
 	default:
 		c.reason = ReasonContradicted
 	}
+}
+
+// heardElsewhere reports whether a record that has the far port heard the
+// near port on another of its ports.
+func (m *matcher) heardElsewhere(near, far port) bool {
+	for _, key := range m.s.keysWithInterface(far.device, far.name) {
+		if slices.ContainsFunc(m.leadsTo(m.view(key))[near], func(on port) bool { return on != far }) {
+			return true
+		}
+	}
+	return false
+}
+
+// leadsTo files the ports of a record by the ports their neighbors lead to.
+// A row on no port is left out: where it was heard is not known.
+func (m *matcher) leadsTo(v *view) map[port][]port {
+	if v.leadsTo != nil {
+		return v.leadsTo
+	}
+	v.leadsTo = map[port][]port{}
+	filed := map[[2]port]bool{}
+	for i, idx := range v.local {
+		if idx == unresolved {
+			continue
+		}
+		on := portOf(v.rec, idx)
+		if fe := m.farEnd(m.neighborOfRow(v, i)); fe.reason == "" && !filed[[2]port{fe.port, on}] {
+			filed[[2]port{fe.port, on}] = true
+			v.leadsTo[fe.port] = append(v.leadsTo[fe.port], on)
+		}
+	}
+	return v.leadsTo
 }
 
 // why tells a far port that is silent from one whose device may have heard
