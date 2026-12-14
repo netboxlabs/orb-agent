@@ -197,8 +197,9 @@ func (v *view) keep(ns []*neighbor, ref rowRef, row Neighbor) []*neighbor {
 
 // farEnd is where a neighbor leads.
 type farEnd struct {
-	port   port
-	reason string // why it leads to no port
+	port    port
+	confirm bool   // no port ID led to the port directly, so the link needs its word
+	reason  string // why it leads to no port
 }
 
 // candidate is the link a port with one neighbor makes, after checks 1 and 2.
@@ -428,10 +429,31 @@ func (m *matcher) byName(rec *Record, text string) hit {
 	if text == "" {
 		return noHit
 	}
-	h, _ := pick(rec, interfacesWhere(rec, func(f Interface) bool {
-		return CanCable(f.Type) && strings.EqualFold(strings.TrimSpace(f.Name), text)
-	}))
+	h, _ := pick(rec, nameGroup(rec, text))
 	return h
+}
+
+// nameGroup returns the first group of ports that is not empty: those named
+// text exactly, those all of whose names match it by the port name rule, and
+// those one of whose names does.
+func nameGroup(rec *Record, text string) []int {
+	tests := [...]func(Interface) bool{
+		func(f Interface) bool { return strings.EqualFold(strings.TrimSpace(f.Name), text) },
+		func(f Interface) bool {
+			return PortNamesMatch(f.Name, text) &&
+				!slices.ContainsFunc(f.AltNames, func(n string) bool { return !PortNamesMatch(n, text) })
+		},
+		func(f Interface) bool {
+			return PortNamesMatch(f.Name, text) ||
+				slices.ContainsFunc(f.AltNames, func(n string) bool { return PortNamesMatch(n, text) })
+		},
+	}
+	for _, test := range tests {
+		if found := interfacesWhere(rec, func(f Interface) bool { return CanCable(f.Type) && test(f) }); len(found) > 0 {
+			return found
+		}
+	}
+	return nil
 }
 
 // byPortID finds the port a port ID leads to in one record.
@@ -448,7 +470,11 @@ func (m *matcher) byPortID(rec *Record, pid ID) hit {
 			return h
 		}
 	}
-	return m.byName(rec, pid.Value)
+	switch pid.Subtype {
+	case 0, PortSubtypeInterfaceName, PortSubtypeLocal:
+		return m.byName(rec, pid.Value)
+	}
+	return noHit
 }
 
 // farDevice returns the records of the device a neighbor leads to.
@@ -492,22 +518,49 @@ func (m *matcher) gaveChassisID(key string) bool {
 	return id != nil && !id.None(ChassisSubtypeMAC)
 }
 
-// farPortIn returns the index of the port a neighbor leads to in one record.
-func (m *matcher) farPortIn(rec *Record, h Heard) (int, string) {
-	found := -1
-	for _, pid := range h.PortIDs {
-		x := m.byPortID(rec, pid)
-		switch {
-		case x.ambiguous, x.idx >= 0 && found >= 0 && x.idx != found:
-			return -1, ReasonPortAmbiguous
-		case x.idx >= 0:
+// farPortIn returns the index of the port a neighbor leads to in one record,
+// and whether the link then needs the far port's word.
+func (m *matcher) farPortIn(rec *Record, h Heard) (idx int, confirm bool, reason string) {
+	found := unresolved
+	take := func(x hit) bool {
+		if x.ambiguous || x.idx != unresolved && found != unresolved && x.idx != found {
+			return false
+		}
+		if x.idx != unresolved {
 			found = x.idx
 		}
+		return true
 	}
-	if found < 0 {
-		return -1, ReasonPortNotFound
+	for _, pid := range h.PortIDs {
+		if !take(m.byPortID(rec, pid)) {
+			return unresolved, false, ReasonPortAmbiguous
+		}
 	}
-	return found, ""
+	if found != unresolved {
+		return found, false, ""
+	}
+	// What an operator typed is tried last, and a link found by it needs confirming.
+	for _, text := range operatorTexts(h) {
+		if !take(m.byName(rec, text)) {
+			return unresolved, false, ReasonPortAmbiguous
+		}
+	}
+	if found != unresolved {
+		return found, true, ""
+	}
+	return unresolved, false, ReasonPortNotFound
+}
+
+// operatorTexts returns the descriptions, and the port IDs that are an
+// interface alias or a port component: what someone typed.
+func operatorTexts(h Heard) []string {
+	texts := slices.Clone(h.PortDescs)
+	for _, pid := range h.PortIDs {
+		if pid.Subtype == PortSubtypeInterfaceAlias || pid.Subtype == PortSubtypePortComponent {
+			texts = append(texts, pid.Value)
+		}
+	}
+	return texts
 }
 
 func (m *matcher) farEnd(n *neighbor) *farEnd {
@@ -522,12 +575,12 @@ func (m *matcher) farEnd(n *neighbor) *farEnd {
 		return fe
 	}
 	rec := m.s.record(keys[0])
-	idx, reason := m.farPortIn(rec, n.heard)
+	idx, confirm, reason := m.farPortIn(rec, n.heard)
 	if reason != "" {
 		fe.reason = reason
 		return fe
 	}
-	fe.port = portOf(rec, idx)
+	fe.port, fe.confirm = portOf(rec, idx), confirm
 	return fe
 }
 
@@ -546,7 +599,7 @@ func (m *matcher) candidate(p port) *candidate {
 			c.reason = ReasonSelf
 		default:
 			c.far = fe.port
-			m.checkFarPort(c)
+			m.checkFarPort(c, fe.confirm)
 		}
 	}
 	m.candidates[p] = c
@@ -569,11 +622,11 @@ func (m *matcher) verdict(c *candidate) string {
 }
 
 // checkFarPort is check 2: what the far port's own neighbors say.
-func (m *matcher) checkFarPort(c *candidate) {
+func (m *matcher) checkFarPort(c *candidate, confirm bool) {
 	back := m.neighborsOf(c.far)
 	switch {
 	case len(back) == 0:
-		if m.s.opts.RequireBothEnds {
+		if confirm || m.s.opts.RequireBothEnds {
 			c.reason = ReasonNotConfirmed
 			return
 		}
