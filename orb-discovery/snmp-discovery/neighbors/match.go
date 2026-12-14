@@ -553,15 +553,45 @@ func (m *matcher) farDevice(n *neighbor) ([]string, string) {
 	switch {
 	case len(keys) == 0:
 		return nil, ReasonDeviceNotFound
-	case len(keys) > 1:
+	case !m.copies(keys):
 		return nil, ReasonDeviceAmbiguous
 	}
 	return keys, ""
 }
 
+// gaveChassisID reports whether a record, or any record that has one of its
+// devices, gave a chassis ID of its own.
 func (m *matcher) gaveChassisID(key string) bool {
-	id := m.view(key).rec.ChassisID
-	return id != nil && !id.None(ChassisSubtypeMAC)
+	keys := []string{key}
+	for _, device := range m.devices(key) {
+		keys = append(keys, m.s.keysWithDevice(device)...)
+	}
+	return slices.ContainsFunc(keys, func(k string) bool {
+		id := m.s.record(k).ChassisID
+		return id != nil && !id.None(ChassisSubtypeMAC)
+	})
+}
+
+// copies reports whether the records are all reads of one device: they have
+// the same set of devices.
+func (m *matcher) copies(keys []string) bool {
+	first := m.devices(keys[0])
+	for _, key := range keys[1:] {
+		if !slices.Equal(first, m.devices(key)) {
+			return false
+		}
+	}
+	return true
+}
+
+// devices returns the devices of a record, sorted, each once.
+func (m *matcher) devices(key string) []string {
+	var devices []string
+	for _, f := range m.s.record(key).Interfaces {
+		devices = append(devices, f.Device)
+	}
+	slices.Sort(devices)
+	return slices.Compact(devices)
 }
 
 // farPortIn returns the index of the port a neighbor leads to in one record,
@@ -612,25 +642,40 @@ func operatorTexts(h Heard) []string {
 	return texts
 }
 
+// farEnd returns where a neighbor leads. Every read of the far device must
+// give the same port.
 func (m *matcher) farEnd(n *neighbor) *farEnd {
-	if n.far != nil {
-		return n.far
+	if n.far == nil {
+		n.far = m.findFarEnd(n)
 	}
-	fe := &farEnd{}
-	n.far = fe
+	return n.far
+}
+
+func (m *matcher) findFarEnd(n *neighbor) *farEnd {
 	keys, reason := m.farDevice(n)
 	if reason != "" {
-		fe.reason = reason
-		return fe
+		return &farEnd{reason: reason}
 	}
-	rec := m.s.record(keys[0])
-	idx, confirm, reason := m.farPortIn(rec, n.heard)
-	if reason != "" {
-		fe.reason = reason
-		return fe
+	var fe farEnd
+	found := 0
+	for _, key := range keys {
+		rec := m.s.record(key)
+		idx, confirm, reason := m.farPortIn(rec, n.heard)
+		switch {
+		case reason == ReasonPortAmbiguous, idx != unresolved && found > 0 && portOf(rec, idx) != fe.port:
+			return &farEnd{reason: ReasonPortAmbiguous}
+		case idx != unresolved:
+			fe.port, fe.confirm = portOf(rec, idx), fe.confirm || confirm
+			found++
+		}
 	}
-	fe.port, fe.confirm = portOf(rec, idx), confirm
-	return fe
+	switch {
+	case found == 0:
+		return &farEnd{reason: ReasonPortNotFound}
+	case found < len(keys):
+		return &farEnd{reason: ReasonPortAmbiguous}
+	}
+	return &fe
 }
 
 // candidate returns the link a port makes when it has exactly one neighbor.
@@ -692,7 +737,7 @@ func (m *matcher) checkFarPort(c *candidate, confirm bool) {
 func (m *matcher) why(p port) string {
 	keys := m.s.keysWithInterface(p.device, p.name)
 	switch {
-	case !slices.ContainsFunc(keys, func(k string) bool { return m.view(k).rec.LLDPRead }):
+	case !slices.ContainsFunc(keys, func(k string) bool { return m.s.record(k).LLDPRead }):
 		return WhyFarDeviceNotRead
 	case slices.ContainsFunc(keys, func(k string) bool { return len(m.view(k).own) > 0 }):
 		return WhyFarDeviceUnplaced
@@ -711,7 +756,7 @@ func (m *matcher) claimsOn(p port) []*candidate {
 		for _, h := range append([]string{key}, m.hearersOf(key)...) {
 			v := m.view(h)
 			for _, idx := range v.local {
-				if idx < 0 || looked[portOf(v.rec, idx)] {
+				if idx == unresolved || looked[portOf(v.rec, idx)] {
 					continue
 				}
 				looked[portOf(v.rec, idx)] = true
@@ -731,7 +776,7 @@ func (m *matcher) hearersOf(key string) []string {
 	if keys, ok := m.hearers[key]; ok {
 		return keys
 	}
-	rec := m.view(key).rec
+	rec := m.s.record(key)
 	var keys []string
 	if id := rec.ChassisID; id != nil && !id.None(ChassisSubtypeMAC) {
 		keys = append(keys, m.s.keysHearingID(*id)...)
@@ -757,7 +802,7 @@ func (m *matcher) payload(v *view, p port) any {
 		return pl
 	}
 	for _, key := range m.s.keysWithInterface(p.device, p.name) {
-		if pl, ok := portPayload(m.view(key).rec, p); ok {
+		if pl, ok := portPayload(m.s.record(key), p); ok {
 			return pl
 		}
 	}
