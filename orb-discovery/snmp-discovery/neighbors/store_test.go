@@ -2,6 +2,8 @@ package neighbors
 
 import (
 	"fmt"
+	"math/rand/v2"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -307,6 +309,190 @@ func TestPutDoesNotScanTheStore(t *testing.T) {
 	// The far port hears someone else: the Put did reach the record it hears.
 	require.Equal(t, []string{"Ethernet1 " + ReasonContradicted}, reasonsOf(res))
 	assert.Less(t, s.examined, 20, "a Put in a store of 1000 records examined %d of them", s.examined)
+}
+
+// A neighbor list files each row where the scans it replaced did: under the
+// first neighbor whose first row has the row's chassis ID by SameID, or for a
+// row without one, the first started by an equal row that has no row of the
+// same record. The rows give one MAC in every form, IDs that are no MAC, IDs
+// that are None, and equal rows without a chassis ID, in many orders.
+func TestNeighborListFilesRowsAsAScanWould(t *testing.T) {
+	var rows []Neighbor
+	for _, v := range []string{
+		"\x00\x00\x5e\x00\x53\x01", "00:00:5e:00:53:01", "00-00-5E-00-53-01", "0000.5e00.5301",
+		"00005e005301", "00:00:5e:00:53:02", "\x00\x00\x00\x00\x00\x00", "", "sw-a",
+	} {
+		for _, sub := range []int{0, 1, ChassisSubtypeMAC, 5, 7} {
+			rows = append(rows, Neighbor{
+				SystemName: "sw-b", ChassisID: &ID{sub, v},
+				PortID: &ID{sub, "Ethernet7"}, PortDesc: v,
+			})
+		}
+	}
+	for _, name := range []string{"sw-b", "sw-b", "sw-c"} {
+		rows = append(rows, Neighbor{SystemName: name, PortID: &ID{Value: "Ethernet7"}}, Neighbor{SystemName: name})
+	}
+
+	samePortID := func(a, b *ID) bool {
+		if a == nil || b == nil {
+			return a == nil && b == nil
+		}
+		return *a == *b
+	}
+	scan := func(ns []*neighbor, key string, row Neighbor) *neighbor {
+		for _, n := range ns {
+			switch {
+			case row.ChassisID != nil:
+				if n.heard.ChassisID != nil && SameID(*n.heard.ChassisID, *row.ChassisID, ChassisSubtypeMAC) {
+					return n
+				}
+			case n.heard.ChassisID == nil && n.first.SystemName == row.SystemName && n.first.PortDesc == row.PortDesc &&
+				samePortID(n.first.PortID, row.PortID) &&
+				!slices.ContainsFunc(n.rows, func(r rowRef) bool { return r.key == key }):
+				return n
+			}
+		}
+		return nil
+	}
+	scanAdd := func(n *neighbor, ref rowRef, row Neighbor) {
+		n.rows = append(n.rows, ref)
+		if row.SystemName != "" && !slices.Contains(n.heard.SystemNames, row.SystemName) {
+			n.heard.SystemNames = append(n.heard.SystemNames, row.SystemName)
+		}
+		if row.PortID != nil && !slices.Contains(n.heard.PortIDs, *row.PortID) {
+			n.heard.PortIDs = append(n.heard.PortIDs, *row.PortID)
+		}
+		if row.PortDesc != "" && !slices.Contains(n.heard.PortDescs, row.PortDesc) {
+			n.heard.PortDescs = append(n.heard.PortDescs, row.PortDesc)
+		}
+	}
+
+	rng := rand.New(rand.NewPCG(1, 2))
+	for round := range 50 {
+		order := slices.Clone(rows)
+		if round > 0 {
+			rng.Shuffle(len(order), func(i, j int) { order[i], order[j] = order[j], order[i] })
+		}
+		back := slices.Clone(order)
+		slices.Reverse(back)
+
+		// Each record files its rows in turn, as neighborsOf files them.
+		var scanned []*neighbor
+		var l neighborList
+		for r, read := range [][]Neighbor{order, back, order[:len(order)/2]} {
+			key := fmt.Sprintf("t%d", r)
+			for i, row := range read {
+				ref := rowRef{key: key, i: i}
+				want := scan(scanned, key, row)
+				got := l.joinable(key, row)
+				require.Equal(t, slices.Index(scanned, want), slices.Index(l.ns, got), "round %d, %s row %d: %+v", round, key, i, row)
+				if want == nil {
+					want, got = newNeighbor(row), newNeighbor(row)
+					scanned = append(scanned, want)
+					l.start(got, key)
+				}
+				scanAdd(want, ref, row)
+				got.add(ref, row)
+			}
+		}
+		require.Len(t, l.ns, len(scanned))
+		for i := range scanned {
+			require.Equal(t, scanned[i].heard, l.ns[i].heard, "round %d, neighbor %d", round, i)
+			require.Equal(t, scanned[i].rows, l.ns[i].rows, "round %d, neighbor %d", round, i)
+		}
+	}
+}
+
+// timedPut times the Put a shape builds a store for.
+func timedPut(put func() Result) time.Duration {
+	runtime.GC()
+	start := time.Now()
+	put()
+	return time.Since(start)
+}
+
+// A Put's work grows with the rows as the rows do, not as their square: a
+// sixteenth of the rows takes about a sixteenth of the time. Each shape
+// builds a store of rows rows and returns the Put to time.
+func TestPutWorkGrowsWithTheRows(t *testing.T) {
+	chassis := func(i int) *ID { return &ID{Subtype: 7, Value: fmt.Sprintf("chassis-%05d", i)} }
+	shapes := []struct {
+		name  string
+		put   func(rows int) func() Result
+		check func(t *testing.T, res Result, rows int) // that the shape reaches what it is meant to
+	}{
+		{
+			name: "distinct chassis IDs on one port",
+			put: func(rows int) func() Result {
+				s := NewStore(noParent, Options{})
+				rec := recordA(nil)
+				for i := range rows {
+					rec.Neighbors = append(rec.Neighbors, Neighbor{LocalPort: "Ethernet1", ChassisID: chassis(i)})
+				}
+				return func() Result { return s.Put("t1", rec) }
+			},
+			check: func(t *testing.T, res Result, rows int) {
+				assert.Len(t, res.NoCable, rows)
+			},
+		},
+		{
+			name: "unplaced rows of distinct chassis IDs, then a record that hears them",
+			put: func(rows int) func() Result {
+				s := NewStore(noParent, Options{})
+				rec := recordA(nil)
+				for i := range rows {
+					rec.Unplaced = append(rec.Unplaced, Neighbor{ChassisID: chassis(i)})
+				}
+				s.Put("t1", rec)
+				return func() Result { return s.Put("t2", recordB(nil, hearsA)) }
+			},
+			check: func(t *testing.T, res Result, _ int) {
+				want := abOneEnd
+				want.Why = WhyFarDeviceUnplaced
+				assert.Equal(t, []ends{want}, linksOf(res))
+			},
+		},
+		{
+			name: "one chassis ID under distinct names and port IDs on one port",
+			put: func(rows int) func() Result {
+				s := NewStore(noParent, Options{})
+				rec := recordA(nil)
+				for i := range rows {
+					rec.Neighbors = append(rec.Neighbors, Neighbor{
+						LocalPort:  "Ethernet1",
+						ChassisID:  &ID{Subtype: 7, Value: "chassis-x"},
+						SystemName: fmt.Sprintf("sw-%05d", i),
+						PortID:     &ID{Subtype: PortSubtypeInterfaceName, Value: fmt.Sprintf("Ethernet%d", i)},
+					})
+				}
+				return func() Result { return s.Put("t1", rec) }
+			},
+			check: func(t *testing.T, res Result, rows int) {
+				require.Len(t, res.NoCable, 1)
+				assert.Len(t, res.NoCable[0].Heard.SystemNames, rows)
+				assert.Len(t, res.NoCable[0].Heard.PortIDs, rows)
+			},
+		},
+	}
+	const few = MaxRemoteRows / 16
+	for _, sh := range shapes {
+		t.Run(sh.name, func(t *testing.T) {
+			sh.check(t, sh.put(few)(), few)
+
+			small := timedPut(sh.put(few))
+			for range 2 {
+				small = min(small, timedPut(sh.put(few)))
+			}
+			// Four times what sixteen times the rows take when the work is linear.
+			bound := 64 * small
+			large := timedPut(sh.put(MaxRemoteRows))
+			// A Put twice over the bound is not noise: no point in trying again.
+			for try := 1; try < 3 && large >= bound && large < 2*bound; try++ {
+				large = min(large, timedPut(sh.put(MaxRemoteRows)))
+			}
+			assert.Less(t, large, bound, "%d rows took %v, %d took %v", MaxRemoteRows, large, few, small)
+		})
+	}
 }
 
 // touch reads every field of a result, so that the race detector sees each read.
