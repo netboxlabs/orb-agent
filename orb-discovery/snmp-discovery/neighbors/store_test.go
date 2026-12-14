@@ -95,6 +95,20 @@ func TestPutReplacesRecord(t *testing.T) {
 	assert.Empty(t, s.Match("t2").Links)
 }
 
+// Two records of one device that find the heard port on different
+// interfaces leave the far port unknown.
+func TestCopiesThatFindTwoPortsGiveNoCable(t *testing.T) {
+	s := NewStore(noParent, Options{})
+	s.Put("t2", recordB(nil))
+	moved := testRecord("dev-b", "sw-b", "Ethernet8", "00005e005328", nil)
+	moved.Interfaces[0].PortID = &ID{Value: "Ethernet7"}
+	s.Put("t4", moved)
+
+	res := s.Put("t1", recordA(nil, hearsB))
+	assert.Empty(t, res.Links)
+	assert.Equal(t, []string{"Ethernet1 " + ReasonPortAmbiguous}, reasonsOf(res))
+}
+
 func TestRemoveDropsLinks(t *testing.T) {
 	s := NewStore(noParent, Options{})
 	s.Put("t1", recordA(nil, hearsB))
