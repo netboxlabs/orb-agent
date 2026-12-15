@@ -347,9 +347,9 @@ type candidate struct {
 	reason    string // "" when it passed
 	confirmed string
 	why       string
-	// deniedElsewhere is set when the far port hears nothing and another row
-	// puts one of the two ports elsewhere: the link is refused but still holds
-	// its far port.
+	// deniedElsewhere is set when the far port hears nothing, another row puts
+	// one of the two ports elsewhere and the link needs no confirmation: the
+	// link is refused but still holds its far port.
 	deniedElsewhere bool
 }
 
@@ -941,14 +941,15 @@ func (m *matcher) leadsTo(v *view) map[port][]port {
 	return v.leadsTo
 }
 
-// offTo files the ports a record's rows on no port lead to. Each row is
-// resolved on its own: a neighbor of own joins rows heard on different ports.
+// offTo files the ports a record's rows on no port lead to. A neighbor of own
+// joins rows heard on different ports: the rows say together which device it
+// is, and each row alone which port.
 func (m *matcher) offTo(v *view) map[port]bool {
 	if v.offTo != nil {
 		return v.offTo
 	}
 	v.offTo = map[port]bool{}
-	for ref := range v.own {
+	for ref, joined := range v.own {
 		var row Neighbor
 		if ref.unplaced {
 			row = withoutNoneIDs(v.rec.Unplaced[ref.i])
@@ -957,6 +958,7 @@ func (m *matcher) offTo(v *view) map[port]bool {
 		}
 		n := newNeighbor(row)
 		n.add(ref, row)
+		n.heard.ChassisID, n.heard.SystemNames = joined.heard.ChassisID, joined.heard.SystemNames
 		if fe := m.findFarEnd(n); fe.reason == "" {
 			v.offTo[fe.port] = true
 		}
@@ -1007,8 +1009,9 @@ func (m *matcher) claimsOn(p port) []*candidate {
 }
 
 // claimsIn files the links of a record's ports that passed checks 1 and 2
-// under each of their two ends, and those refused because another row puts
-// one of their ports elsewhere under their far end.
+// under each of their two ends, and those that keep their far port though
+// another row puts one of their ports elsewhere (deniedElsewhere) under that
+// far end.
 func (m *matcher) claimsIn(v *view) map[port][]*candidate {
 	if v.claims != nil {
 		return v.claims
