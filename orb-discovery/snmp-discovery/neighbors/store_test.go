@@ -1,11 +1,13 @@
 package neighbors
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"math/rand/v2"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -143,6 +145,7 @@ var (
 	devA = macDevice{"dev-a", "sw-a", &ID{Subtype: ChassisSubtypeMAC, Value: "\x00\x00\x5e\x00\x53\x01"}, [2]string{"00005e005311", "00005e005312"}}
 	devB = macDevice{"dev-b", "sw-b", &ID{Subtype: ChassisSubtypeMAC, Value: "\x00\x00\x5e\x00\x53\x02"}, [2]string{"00005e005321", "00005e005322"}}
 	devC = macDevice{"dev-c", "sw-c", &ID{Subtype: ChassisSubtypeMAC, Value: "\x00\x00\x5e\x00\x53\x03"}, [2]string{"00005e005331", "00005e005332"}}
+	devD = macDevice{"dev-d", "sw-d", &ID{Subtype: ChassisSubtypeMAC, Value: "\x00\x00\x5e\x00\x53\x04"}, [2]string{"00005e005341", "00005e005342"}}
 )
 
 // read is a read of d's Ethernet1 and Ethernet2; hears gives the row a port hears.
@@ -217,6 +220,263 @@ func TestACableMovedToAThirdDeviceWaits(t *testing.T) {
 	moved := []ends{{A: [2]string{"dev-a", "Ethernet1"}, B: [2]string{"dev-c", "Ethernet1"}, Confirmed: ConfirmedBothEnds}}
 	assert.Equal(t, moved, linksOf(res))
 	assert.Equal(t, moved, linksOf(s.Match("t3")))
+}
+
+// B's end moved from A to a shared segment, where C's port hears both B and D:
+// that row puts B's port somewhere other than A's, so A's old word waits.
+func TestAOneEndLinkWaitsWhenItsFarPortIsHeardOnASharedSegment(t *testing.T) {
+	s := NewStore(noParent, Options{})
+
+	// A is read while its Ethernet1 is plugged into B's Ethernet1.
+	res := s.Put("t1", devA.read(map[string]Neighbor{"Ethernet1": devB.on("Ethernet1")}))
+	assert.Empty(t, res.Links)
+
+	// B's end moves to a segment that C's and D's Ethernet1 are on too, then C is read.
+	segment := devC.read(map[string]Neighbor{"Ethernet1": devB.on("Ethernet1")})
+	also := devD.on("Ethernet1")
+	also.LocalPort, also.LocalDevice = "Ethernet1", devC.device
+	segment.Neighbors = append(segment.Neighbors, also)
+	res = s.Put("t3", segment)
+	assert.Empty(t, res.Links)
+
+	// B is read before anything reaches its Ethernet1.
+	res = s.Put("t2", devB.read(nil))
+	assert.Empty(t, res.Links)
+	assert.Equal(t, []string{"Ethernet1 " + ReasonContradicted}, reasonsOf(s.Match("t1")))
+
+	// D leaves the segment, and A and C are read again.
+	s.Put("t1", devA.read(nil))
+	res = s.Put("t3", devC.read(map[string]Neighbor{"Ethernet1": devB.on("Ethernet1")}))
+	assert.Equal(t, []ends{{
+		A: [2]string{"dev-b", "Ethernet1"}, B: [2]string{"dev-c", "Ethernet1"},
+		Confirmed: ConfirmedOneEnd, Why: WhyFarPortSilent,
+	}}, linksOf(res))
+}
+
+// B's end moved from A to C, which places none of its rows: C's row on no
+// port still puts A's port somewhere other than B's, so A's old word waits.
+func TestAOneEndLinkWaitsWhenAnUnplacedRowHearsItsNearPort(t *testing.T) {
+	s := NewStore(noParent, Options{})
+
+	// A is read while its Ethernet1 is plugged into B's Ethernet1.
+	res := s.Put("t1", devA.read(map[string]Neighbor{"Ethernet1": devB.on("Ethernet1")}))
+	assert.Empty(t, res.Links)
+
+	// B's end moves to C's Ethernet1, then C is read.
+	res = s.Put("t3", unplacedRead(devC, devA.on("Ethernet1")))
+	assert.Empty(t, res.Links)
+
+	// B is read, its Ethernet1 silent.
+	res = s.Put("t2", devB.read(nil))
+	assert.Empty(t, res.Links)
+	assert.Equal(t, []string{"Ethernet1 " + ReasonContradicted}, reasonsOf(s.Match("t1")))
+
+	// A is read again and now hears C's Ethernet1.
+	res = s.Put("t1", devA.read(map[string]Neighbor{"Ethernet1": devC.on("Ethernet1")}))
+	assert.Equal(t, []ends{{
+		A: [2]string{"dev-a", "Ethernet1"}, B: [2]string{"dev-c", "Ethernet1"},
+		Confirmed: ConfirmedOneEnd, Why: WhyFarDeviceUnplaced,
+	}}, linksOf(res))
+}
+
+// A's end moved from B to C, which places none of its rows: C's row on no
+// port puts B's port somewhere other than A's, so A's old word waits.
+func TestAOneEndLinkWaitsWhenAnUnplacedRowHearsItsFarPort(t *testing.T) {
+	s := NewStore(noParent, Options{})
+
+	// A is read while its Ethernet1 is plugged into B's Ethernet1.
+	res := s.Put("t1", devA.read(map[string]Neighbor{"Ethernet1": devB.on("Ethernet1")}))
+	assert.Empty(t, res.Links)
+
+	// A's end moves to C's Ethernet1, then C is read.
+	res = s.Put("t3", unplacedRead(devC, devB.on("Ethernet1")))
+	assert.Empty(t, res.Links)
+
+	// B is read before anything reaches its Ethernet1.
+	res = s.Put("t2", devB.read(nil))
+	assert.Empty(t, res.Links)
+	assert.Equal(t, []string{"Ethernet1 " + ReasonContradicted}, reasonsOf(s.Match("t1")))
+
+	// A is read again, its Ethernet1 silent, and then B, which now hears C.
+	s.Put("t1", devA.read(nil))
+	res = s.Put("t2", devB.read(map[string]Neighbor{"Ethernet1": devC.on("Ethernet1")}))
+	assert.Equal(t, []ends{{
+		A: [2]string{"dev-b", "Ethernet1"}, B: [2]string{"dev-c", "Ethernet1"},
+		Confirmed: ConfirmedOneEnd, Why: WhyFarDeviceUnplaced,
+	}}, linksOf(res))
+}
+
+// unplacedRead is a read of d that places none of its rows.
+func unplacedRead(d macDevice, rows ...Neighbor) Record {
+	rec := d.read(nil)
+	rec.Unplaced = rows
+	return rec
+}
+
+// honestStore stores one read of each device of a random wiring in which
+// every row is current: direct cables, each port on at most one, some ends
+// that hear nothing, some devices that place none of their rows, stacks of
+// two members under one record, and as many parallel cables as the shuffle
+// gives. It returns the links a placed row reports, with the confirmation and
+// why each should get.
+func honestStore(rng *rand.Rand) (*Store, []ends, honestShape) {
+	type end struct{ d, m, p int }
+	const ports = 3
+	devices := 3 + rng.IntN(4)
+	members, places := make([]int, devices), make([]bool, devices)
+	var shape honestShape
+	var all []end
+	for d := range devices {
+		members[d], places[d] = 1, rng.IntN(4) > 0
+		if rng.IntN(5) == 0 {
+			members[d] = 2
+			shape.stacks++
+		}
+		if !places[d] {
+			shape.unplacing++
+		}
+		for m := range members[d] {
+			for p := 1; p <= ports; p++ {
+				all = append(all, end{d, m, p})
+			}
+		}
+	}
+	device := func(e end) string {
+		if members[e.d] == 1 {
+			return fmt.Sprintf("dev-%d", e.d)
+		}
+		return fmt.Sprintf("dev-%d-%d", e.d, e.m+1)
+	}
+	name := func(e end) string {
+		if members[e.d] == 1 {
+			return fmt.Sprintf("Ethernet%d", e.p)
+		}
+		return fmt.Sprintf("Ethernet%d/%d", e.m+1, e.p)
+	}
+	chassis := func(d int) *ID {
+		return &ID{Subtype: ChassisSubtypeMAC, Value: fmt.Sprintf("00:00:5e:00:53:%02x", d+1)}
+	}
+
+	peer, hears := map[end]end{}, map[end]bool{}
+	between := map[[2]int]int{}
+	rng.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })
+	for i := 0; i+1 < len(all); i += 2 {
+		a, b := all[i], all[i+1]
+		if a.d == b.d && a.m == b.m || rng.IntN(4) == 0 {
+			continue
+		}
+		peer[a], peer[b] = b, a
+		hears[a], hears[b] = rng.IntN(4) > 0, rng.IntN(4) > 0
+		pair := [2]int{min(a.d, b.d), max(a.d, b.d)}
+		if between[pair]++; a.d != b.d && between[pair] == 2 {
+			shape.parallel++
+		}
+	}
+
+	recs := make([]Record, devices)
+	for d := range devices {
+		recs[d] = Record{Names: []string{fmt.Sprintf("sw-%d", d)}, ChassisID: chassis(d), LLDPRead: true}
+	}
+	for _, e := range slices.SortedFunc(slices.Values(all), func(x, y end) int {
+		return cmp.Or(x.d-y.d, x.m-y.m, x.p-y.p)
+	}) {
+		rec := &recs[e.d]
+		rec.Interfaces = append(rec.Interfaces, Interface{
+			Device: device(e), Name: name(e), Type: "1000base-t",
+			PortID: &ID{Subtype: PortSubtypeInterfaceName, Value: name(e)},
+		})
+		far, cabled := peer[e]
+		if !cabled || !hears[e] {
+			continue
+		}
+		row := Neighbor{ChassisID: chassis(far.d), SystemName: fmt.Sprintf("sw-%d", far.d), PortID: &ID{Subtype: PortSubtypeInterfaceName, Value: name(far)}}
+		if places[e.d] {
+			row.LocalPort, row.LocalDevice = name(e), device(e)
+			rec.Neighbors = append(rec.Neighbors, row)
+		} else {
+			rec.Unplaced = append(rec.Unplaced, row)
+		}
+	}
+
+	var want []ends
+	for a, b := range peer {
+		reports := func(e end) bool { return hears[e] && places[e.d] }
+		if a.d > b.d || a.d == b.d && (a.m > b.m || a.m == b.m && a.p > b.p) || !reports(a) && !reports(b) {
+			continue
+		}
+		l := ends{A: [2]string{device(a), name(a)}, B: [2]string{device(b), name(b)}, Confirmed: ConfirmedBothEnds}
+		if !reports(a) || !reports(b) {
+			silent := b
+			if !reports(a) {
+				silent = a
+			}
+			l.Confirmed, l.Why = ConfirmedOneEnd, WhyFarPortSilent
+			if len(recs[silent.d].Unplaced) > 0 {
+				l.Why = WhyFarDeviceUnplaced
+			}
+		}
+		if l.B[0] < l.A[0] || l.B[0] == l.A[0] && l.B[1] < l.A[1] {
+			l.A, l.B = l.B, l.A
+		}
+		want = append(want, l)
+	}
+	slices.SortFunc(want, func(x, y ends) int {
+		return cmp.Or(strings.Compare(x.A[0], y.A[0]), strings.Compare(x.A[1], y.A[1]),
+			strings.Compare(x.B[0], y.B[0]), strings.Compare(x.B[1], y.B[1]))
+	})
+
+	s := NewStore(noParent, Options{})
+	for _, d := range rng.Perm(devices) {
+		s.Put(fmt.Sprintf("r%d", d), recs[d])
+	}
+	return s, want, shape
+}
+
+// honestShape counts what a store of honestStore holds.
+type honestShape struct{ stacks, unplacing, parallel int }
+
+// Reads of an honest wiring, each taken after the wiring, send exactly the
+// cables a placed row reports: the rules that hold a one-end link back on
+// another row's word find no such row when every row is current.
+func TestFreshHonestStoresLoseNoCable(t *testing.T) {
+	var total honestShape
+	var oneEnd, bothEnds, unplacedWhy int
+	for seed := range uint64(300) {
+		s, want, shape := honestStore(rand.New(rand.NewPCG(seed, 11)))
+		var got []ends
+		seen := map[ends]bool{}
+		for _, key := range slices.Sorted(maps.Keys(s.records)) {
+			for _, l := range linksOf(s.Match(key)) {
+				if !seen[l] {
+					seen[l] = true
+					got = append(got, l)
+				}
+			}
+		}
+		slices.SortFunc(got, func(x, y ends) int {
+			return cmp.Or(strings.Compare(x.A[0], y.A[0]), strings.Compare(x.A[1], y.A[1]),
+				strings.Compare(x.B[0], y.B[0]), strings.Compare(x.B[1], y.B[1]))
+		})
+		require.Equal(t, want, got, "seed %d", seed)
+		total.stacks, total.unplacing, total.parallel = total.stacks+shape.stacks, total.unplacing+shape.unplacing, total.parallel+shape.parallel
+		for _, l := range want {
+			switch {
+			case l.Confirmed == ConfirmedBothEnds:
+				bothEnds++
+			case l.Why == WhyFarDeviceUnplaced:
+				unplacedWhy++
+			default:
+				oneEnd++
+			}
+		}
+	}
+	// The wirings reach every kind of device and link, not only plain ones.
+	assert.Positive(t, total.stacks)
+	assert.Positive(t, total.unplacing)
+	assert.Positive(t, total.parallel)
+	assert.Positive(t, bothEnds)
+	assert.Positive(t, oneEnd)
+	assert.Positive(t, unplacedWhy)
 }
 
 func TestRemoveDropsLinks(t *testing.T) {
@@ -703,7 +963,7 @@ func TestPutWorkGrowsWithTheHearers(t *testing.T) {
 // claimsByScan finds the claims on a port by walking every row of the records
 // that have it and of their hearers, as the matcher once did. A claim is a
 // link that passed checks 1 and 2, on either of its ends, or one refused
-// because another port heard its near port, on its far end.
+// because another row puts one of its ports elsewhere, on its far end.
 func claimsByScan(m *matcher, p port) []*candidate {
 	var cs []*candidate
 	looked := map[port]bool{}
