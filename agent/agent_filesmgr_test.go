@@ -28,15 +28,19 @@ func (b *filesmgrTestBackend) ManagedBinaryName() string { return b.managedBinar
 func (b *filesmgrTestBackend) Configure(_ *slog.Logger, _ policies.PolicyRepo, _ map[string]any, _ config.BackendCommons, _ filesmgr.Manager) error {
 	return nil
 }
+
 func (b *filesmgrTestBackend) Version() (string, error)                            { return "", nil }
 func (b *filesmgrTestBackend) Start(_ context.Context, _ context.CancelFunc) error { return nil }
 func (b *filesmgrTestBackend) Stop(_ context.Context) error                        { return nil }
 func (b *filesmgrTestBackend) FullReset(_ context.Context) error                   { return nil }
 func (b *filesmgrTestBackend) GetStartTime() time.Time                             { return time.Time{} }
-func (b *filesmgrTestBackend) GetCapabilities() (map[string]any, error)            { return nil, nil }
+
+func (b *filesmgrTestBackend) GetCapabilities() (map[string]any, error) { return nil, nil }
+
 func (b *filesmgrTestBackend) GetRunningStatus() (backend.RunningStatus, string, error) {
 	return backend.Unknown, "", nil
 }
+
 func (b *filesmgrTestBackend) GetInitialState() backend.RunningStatus          { return backend.Unknown }
 func (b *filesmgrTestBackend) ApplyPolicy(_ policies.PolicyData, _ bool) error { return nil }
 func (b *filesmgrTestBackend) RemovePolicy(_ policies.PolicyData) error        { return nil }

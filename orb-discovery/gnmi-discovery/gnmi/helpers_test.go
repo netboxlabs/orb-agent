@@ -47,14 +47,14 @@ func TestPathToString_MultipleElemsNoKeys(t *testing.T) {
 // already-rendered element) rather than returning an empty path.
 func TestPathToString_DeprecatedElementFallback(t *testing.T) {
 	p := &gnmiproto.Path{
-		Element: []string{"interfaces", "interface[name=eth0]", "state"},
+		Element: []string{"interfaces", "interface[name=eth0]", "state"}, //nolint:staticcheck // older targets still send the deprecated field, and pathToString falls back to it
 	}
 	assert.Equal(t, "/interfaces/interface[name=eth0]/state", pathToString(p))
 
 	// When both are present, the modern Elem wins (no double-render).
 	p2 := &gnmiproto.Path{
 		Elem:    []*gnmiproto.PathElem{{Name: "system"}},
-		Element: []string{"ignored"},
+		Element: []string{"ignored"}, //nolint:staticcheck // older targets still send the deprecated field, and pathToString falls back to it
 	}
 	assert.Equal(t, "/system", pathToString(p2))
 }

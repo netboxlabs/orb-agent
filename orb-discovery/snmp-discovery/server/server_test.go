@@ -61,7 +61,7 @@ func TestServerConfigureAndStart(t *testing.T) {
 	serverErrCh := srv.Start()
 	t.Cleanup(func() {
 		srv.Stop()
-		<-serverErrCh
+		assert.NoError(t, <-serverErrCh)
 	})
 
 	// Check /status endpoint

@@ -584,7 +584,8 @@ func TestStopAllJustBeforeBeginStartDoesNotDeadlock(t *testing.T) {
 		t.Fatal("StopAll deadlocked against a start entering beginStart")
 	}
 	select {
-	case <-done:
+	case err := <-done:
+		require.ErrorIs(t, err, ErrStopped, "a start that finds the entry stopped reports the stop")
 	case <-time.After(5 * time.Second):
 		t.Fatal("ConfigureAll never returned")
 	}

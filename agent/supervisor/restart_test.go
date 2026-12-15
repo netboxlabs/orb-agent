@@ -1477,7 +1477,8 @@ func TestRestartResetObservesStopAll(t *testing.T) {
 		t.Fatal("the reset never observed the stop; shutdown would wait out the readiness loop")
 	}
 	select {
-	case <-done:
+	case err := <-done:
+		_ = err // the test asserts that Restart returns, not what it returns once stopped
 	case <-time.After(5 * time.Second):
 		t.Fatal("Restart did not return after the stop")
 	}
