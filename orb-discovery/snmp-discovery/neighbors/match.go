@@ -917,16 +917,17 @@ func (m *matcher) farPortIn(rec *Record, h Heard, near string) (idx int, confirm
 			continue
 		}
 		stored = stored || x.ownID || x.byMAC
-		// The far device's own port ID for a port is as old as its last read.
-		// When it is a number (an ifIndex, which some devices renumber after a
-		// reboot) or text someone typed (an alias, which can be retyped at any
-		// time), it needs the far port's word.
-		weak := x.ownID && (typed(pid) || m.numbered(rec, pid, x.idx))
+		// What the far device's last read gave for a port, its own port ID or
+		// the port's MAC, is as old as that read: ports are renumbered after a
+		// reboot, relabeled, split into lanes and joined back, and a MAC stays
+		// with the hardware. Only a port ID that is the port's name finds it on
+		// one end's word.
+		weak := x.byMAC || x.ownID && !m.isName(rec, pid, x.idx)
 		direct = direct || !x.viaParent && !weak
 	}
 	if found != unresolved {
-		// Port MACs are as old as the far device's last read too, and a port
-		// may have been split into lanes since. A description is fresh.
+		// A description is fresh: it must not name another port than the one
+		// found through the far device's last read.
 		if stored && slices.ContainsFunc(h.PortDescs, func(text string) bool { return m.namesOther(rec, text, found) }) {
 			return unresolved, false, ReasonPortAmbiguous
 		}
@@ -950,13 +951,10 @@ func (m *matcher) farPortIn(rec *Record, h Heard, near string) (idx int, confirm
 	return unresolved, false, ReasonPortNotFound
 }
 
-// numbered reports whether a port ID found port idx only through the far
-// device's own numbering: it is neither a MAC nor a name of that port.
-func (m *matcher) numbered(rec *Record, pid ID, idx int) bool {
-	if _, isMAC := pid.MAC(PortSubtypeMAC); isMAC {
-		return false
-	}
-	return m.byName(rec, pid.Value).idx != idx
+// isName reports whether a port ID the far device gave as its own for port
+// idx is that port's name: not typed text, and a name that leads to the port.
+func (m *matcher) isName(rec *Record, pid ID, idx int) bool {
+	return !typed(pid) && m.byName(rec, pid.Value).idx == idx
 }
 
 // namesOther reports whether a description names a port of the record other
