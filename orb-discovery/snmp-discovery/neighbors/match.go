@@ -312,10 +312,11 @@ func addOnce[T comparable](list []T, seen *map[T]struct{}, v T) []T {
 type view struct {
 	key     string
 	rec     *Record
-	rows    []Neighbor           // rec.Neighbors without the IDs that are no ID
-	local   []int                // per row of Neighbors: the index of its port, or unresolved
-	own     map[rowRef]*neighbor // the neighbors of the rows on no port, dropped rows left out
-	leadsTo map[port][]port      // its ports by the ports their neighbors lead to; nil until asked
+	rows    []Neighbor            // rec.Neighbors without the IDs that are no ID
+	local   []int                 // per row of Neighbors: the index of its port, or unresolved
+	own     map[rowRef]*neighbor  // the neighbors of the rows on no port, dropped rows left out
+	leadsTo map[port][]port       // its ports by the ports their neighbors lead to; nil until asked
+	claims  map[port][]*candidate // the links of its ports that passed checks 1 and 2, by each end; nil until asked
 }
 
 // unresolved is the local port of a row that leads to no port.
@@ -364,10 +365,15 @@ type matcher struct {
 	candidates map[port]*candidate
 	claims     map[port][]*candidate
 	hearers    map[string][]string
+	portsOfKey map[string]map[port]bool
 }
 
 func (s *Store) match(key string) Result {
-	m := &matcher{
+	return newMatcher(s).result(key)
+}
+
+func newMatcher(s *Store) *matcher {
+	return &matcher{
 		s:          s,
 		views:      map[string]*view{},
 		ports:      map[port][]*neighbor{},
@@ -375,8 +381,8 @@ func (s *Store) match(key string) Result {
 		candidates: map[port]*candidate{},
 		claims:     map[port][]*candidate{},
 		hearers:    map[string][]string{},
+		portsOfKey: map[string]map[port]bool{},
 	}
-	return m.result(key)
 }
 
 func (m *matcher) result(key string) Result {
@@ -384,7 +390,12 @@ func (m *matcher) result(key string) Result {
 	var res Result
 	seen := map[[2]port]bool{}
 	for _, f := range v.rec.Interfaces {
-		for _, c := range m.claimsOn(port{f.Device, f.Name}) {
+		p := port{f.Device, f.Name}
+		// A link ends only on a port, but another read may take this interface for one.
+		if !CanCable(f.Type) && !m.portElsewhere(key, p) {
+			continue
+		}
+		for _, c := range m.claimsOn(p) {
 			ends := c.ends()
 			if seen[ends] || m.verdict(c) != "" {
 				continue
@@ -920,30 +931,81 @@ func (m *matcher) why(p port) string {
 	return WhyFarPortSilent
 }
 
-// claimsOn returns the links that passed checks 1 and 2 and have an end on p.
+// claimsOn returns the links that passed checks 1 and 2 and have an end on p:
+// those of the ports of the records that have p and of their hearers.
 func (m *matcher) claimsOn(p port) []*candidate {
 	if cs, ok := m.claims[p]; ok {
 		return cs
 	}
 	var cs []*candidate
-	looked := map[port]bool{}
-	for _, key := range m.s.keysWithInterface(p.device, p.name) {
-		for _, h := range append([]string{key}, m.hearersOf(key)...) {
-			v := m.view(h)
-			for _, idx := range v.local {
-				if idx == unresolved || looked[portOf(v.rec, idx)] {
-					continue
-				}
-				looked[portOf(v.rec, idx)] = true
-				c := m.candidate(portOf(v.rec, idx))
-				if c != nil && c.reason == "" && (c.near == p || c.far == p) {
-					cs = append(cs, c)
-				}
+	var seen map[*candidate]bool
+	collect := func(key string) {
+		for _, c := range m.claimsIn(m.view(key))[p] {
+			if seen == nil {
+				seen = map[*candidate]bool{}
 			}
+			if !seen[c] {
+				seen[c] = true
+				cs = append(cs, c)
+			}
+		}
+	}
+	for _, key := range m.s.keysWithInterface(p.device, p.name) {
+		collect(key)
+		for _, h := range m.hearersOf(key) {
+			collect(h)
 		}
 	}
 	m.claims[p] = cs
 	return cs
+}
+
+// claimsIn files the links of a record's ports that passed checks 1 and 2
+// under each of their two ends.
+func (m *matcher) claimsIn(v *view) map[port][]*candidate {
+	if v.claims != nil {
+		return v.claims
+	}
+	v.claims = map[port][]*candidate{}
+	looked := map[port]bool{}
+	for _, idx := range v.local {
+		if idx == unresolved || looked[portOf(v.rec, idx)] {
+			continue
+		}
+		looked[portOf(v.rec, idx)] = true
+		if c := m.candidate(portOf(v.rec, idx)); c != nil && c.reason == "" {
+			v.claims[c.near] = append(v.claims[c.near], c)
+			v.claims[c.far] = append(v.claims[c.far], c)
+		}
+	}
+	return v.claims
+}
+
+// portElsewhere reports whether a record other than key has p as a port. The
+// index is read directly: a lookup through keysWithInterface would read the
+// record of key, whose interfaces may be many.
+func (m *matcher) portElsewhere(key string, p port) bool {
+	for k := range m.s.index[lookup{kind: interfaceIndex, text: p.device, name: p.name}] {
+		if k != key && m.portsOf(k)[p] {
+			return true
+		}
+	}
+	return false
+}
+
+// portsOf returns the ports of a record.
+func (m *matcher) portsOf(key string) map[port]bool {
+	if ps, ok := m.portsOfKey[key]; ok {
+		return ps
+	}
+	ps := map[port]bool{}
+	for _, f := range m.s.record(key).Interfaces {
+		if CanCable(f.Type) {
+			ps[port{f.Device, f.Name}] = true
+		}
+	}
+	m.portsOfKey[key] = ps
+	return ps
 }
 
 // hearersOf returns the records whose rows may lead to the device of key.
