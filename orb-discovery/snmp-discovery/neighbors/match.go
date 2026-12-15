@@ -485,8 +485,6 @@ func (m *matcher) reasonOf(n *neighbor, key string) string {
 	switch fe := m.ownFarEnd(key, n.port); {
 	case fe.reason != "":
 		return fe.reason
-	case fe.port != c.far:
-		return ReasonPortAmbiguous
 	case fe.proven:
 		return ReasonNotConfirmed
 	}
@@ -894,28 +892,23 @@ func (m *matcher) devices(key string) []string {
 }
 
 // farPortIn returns the index of the port a neighbor leads to in one record,
-// and whether the link then needs the far port's word. near is the name of
-// the port the neighbor was heard on, "" when that is not known.
-func (m *matcher) farPortIn(rec *Record, h Heard, near string) (idx int, confirm bool, reason string) {
+// and whether the link then needs the far port's word. Text someone typed, a
+// description or an alias or port component the far device did not give as
+// its own port ID, finds no port: sites use it for many things, the name of
+// the port at the far end among them, and it is not changed when a cable
+// moves. It can only stop a find.
+func (m *matcher) farPortIn(rec *Record, h Heard) (idx int, confirm bool, reason string) {
 	found := unresolved
-	take := func(x hit) bool {
-		if x.ambiguous || x.idx != unresolved && found != unresolved && x.idx != found {
-			return false
-		}
-		if x.idx != unresolved {
-			found = x.idx
-		}
-		return true
-	}
 	direct, stored := false, false
 	for _, pid := range h.PortIDs {
 		x := m.byPortID(rec, pid)
-		if !take(x) {
+		if x.ambiguous || x.idx != unresolved && found != unresolved && x.idx != found {
 			return unresolved, false, ReasonPortAmbiguous
 		}
 		if x.idx == unresolved {
 			continue
 		}
+		found = x.idx
 		stored = stored || x.ownID || x.byMAC
 		// What the far device's last read gave for a port, its own port ID or
 		// the port's MAC, is as old as that read: ports are renumbered after a
@@ -925,30 +918,15 @@ func (m *matcher) farPortIn(rec *Record, h Heard, near string) (idx int, confirm
 		weak := x.byMAC || x.ownID && !m.isName(rec, pid, x.idx)
 		direct = direct || !x.viaParent && !weak
 	}
-	if found != unresolved {
-		// A description is fresh: it must not name another port than the one
-		// found through the far device's last read.
-		if stored && slices.ContainsFunc(h.PortDescs, func(text string) bool { return m.namesOther(rec, text, found) }) {
-			return unresolved, false, ReasonPortAmbiguous
-		}
-		return found, !direct, ""
+	if found == unresolved {
+		return unresolved, false, ReasonPortNotFound
 	}
-	// What an operator typed is tried last, and a link found by it needs
-	// confirming. Text that names the port the neighbor was heard on says
-	// nothing of the far port: some sites label a port with the name of the
-	// port at its far end.
-	for _, text := range operatorTexts(h) {
-		if PortNamesMatch(near, text) {
-			continue
-		}
-		if !take(m.byName(rec, text)) {
-			return unresolved, false, ReasonPortAmbiguous
-		}
+	// A description is fresh: it must not name another port than the one found
+	// through the far device's last read.
+	if stored && slices.ContainsFunc(h.PortDescs, func(text string) bool { return m.namesOther(rec, text, found) }) {
+		return unresolved, false, ReasonPortAmbiguous
 	}
-	if found != unresolved {
-		return found, true, ""
-	}
-	return unresolved, false, ReasonPortNotFound
+	return found, !direct, ""
 }
 
 // isName reports whether a port ID the far device gave as its own for port
@@ -968,11 +946,18 @@ func (m *matcher) namesOther(rec *Record, text string, found int) bool {
 		return x.idx != found
 	}
 	text = strings.TrimSpace(text)
-	if isLane(rec.Interfaces[found].Name, text) {
+	if m.isLaneOf(rec.Interfaces[found].Name, text) {
 		return true
 	}
 	parent := m.s.parentName(text)
 	return parent != "" && isLane(text, parent) && m.byName(rec, parent).idx != unresolved
+}
+
+// isLaneOf reports whether name is a lane of the port a text names, by the
+// port name rule.
+func (m *matcher) isLaneOf(name, text string) bool {
+	parent := m.s.parentName(name)
+	return parent != "" && isLane(name, parent) && PortNamesMatch(parent, text)
 }
 
 // namesAmong reports whether found is one of the ports a text names when it
@@ -994,18 +979,6 @@ func typed(pid ID) bool {
 	return pid.Subtype == PortSubtypeInterfaceAlias || pid.Subtype == PortSubtypePortComponent
 }
 
-// operatorTexts returns the descriptions, and the port IDs that are typed
-// text.
-func operatorTexts(h Heard) []string {
-	texts := slices.Clone(h.PortDescs)
-	for _, pid := range h.PortIDs {
-		if typed(pid) {
-			texts = append(texts, pid.Value)
-		}
-	}
-	return texts
-}
-
 // farEnd returns where a neighbor leads. Every read of the far device must
 // give the same port.
 func (m *matcher) farEnd(n *neighbor) *farEnd {
@@ -1024,7 +997,7 @@ func (m *matcher) findFarEnd(n *neighbor) *farEnd {
 	found := 0
 	for _, key := range keys {
 		rec := m.s.record(key)
-		idx, confirm, reason := m.farPortIn(rec, n.heard, n.port.name)
+		idx, confirm, reason := m.farPortIn(rec, n.heard)
 		switch {
 		case reason == ReasonPortAmbiguous, idx != unresolved && found > 0 && portOf(rec, idx) != fe.port:
 			return &farEnd{reason: ReasonPortAmbiguous}
