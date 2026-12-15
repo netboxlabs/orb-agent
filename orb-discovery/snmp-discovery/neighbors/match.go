@@ -546,6 +546,20 @@ func (m *matcher) ownFarEnd(key string, p port) *farEnd {
 		}
 		fe = m.findFarEnd(own)
 	}
+	// A row whose chassis ID is no MAC can join one whose is, when one of them
+	// gives the text without a subtype. It proves nothing even then: what it
+	// adds, a port ID, must not stand on the other row's proof.
+	if fe != nil && fe.proven && slices.ContainsFunc(ns[0].rows, func(r rowRef) bool {
+		if r.key != key {
+			return false
+		}
+		_, isMAC := m.view(key).rows[r.i].ChassisID.MAC(ChassisSubtypeMAC)
+		return !isMAC
+	}) {
+		unproven := *fe
+		unproven.proven = false
+		fe = &unproven
+	}
 	m.ownFar[at] = fe
 	return fe
 }
