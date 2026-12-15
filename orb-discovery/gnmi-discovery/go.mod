@@ -1,6 +1,6 @@
 module github.com/netboxlabs/orb-agent/orb-discovery/gnmi-discovery
 
-go 1.26.11
+go 1.27.5
 
 require (
 	github.com/gin-gonic/gin v1.12.0
