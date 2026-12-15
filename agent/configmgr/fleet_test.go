@@ -2478,3 +2478,35 @@ func (b *syncBuffer) String() string {
 	defer b.mu.Unlock()
 	return b.buf.String()
 }
+
+// A bundle that skip_tls makes unused asks nothing of the URLs either: the
+// source behaves as it does with skip_tls alone.
+func TestFleetConfigManager_SkipTLSWithCABundle_AsksNoTLSOfTheURLs(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	mockPMgr := &mockPolicyManagerForFleet{}
+	mockPMgr.On("GetRepo").Return(nil)
+	mockConn := &fleet.MockMQTTConnection{}
+	fleetManager := newFleetConfigManagerWithConnection(logger, mockPMgr, &mockBackendState{}, mockConn)
+	_, caBundle := privateCATokenServer(t)
+	validJWT := fleet.RawJWTWithClaims(map[string]any{
+		"orb:org_id": "test-org", "orb:zone": "default", "orb:agent_id": "test-agent",
+		"client_id": "test-client", "iat": 1516239022,
+		"ext": map[string]any{"orb:mqtt_url": "mqtt://test.example.com:1883"},
+	})
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(fleet.TokenResponse{AccessToken: validJWT, ExpiresIn: 3600})
+	}))
+	t.Cleanup(plain.Close)
+	cfg := fleetConfigWithCABundle(plain.URL, caBundle)
+	cfg.OrbAgent.ConfigManager.Sources.Fleet.SkipTLS = true
+
+	startCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	require.NoError(t, fleetManager.Start(startCtx, cfg, map[string]backend.Backend{}))
+	t.Cleanup(func() { _ = fleetManager.Stop(context.Background()) })
+
+	details := mockConn.LastConnectDetails()
+	assert.True(t, details.SkipTLS)
+	assert.Nil(t, details.RootCAs, "an ignored bundle must not make the MQTT connection refuse a plain broker URL")
+}
