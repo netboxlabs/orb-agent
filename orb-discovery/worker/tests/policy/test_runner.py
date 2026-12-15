@@ -356,7 +356,7 @@ def test_run_ingestion_errors(
     # Simulate ingestion errors
     mock_diode_client.ingest.return_value.errors = ["error1", "error2"]
 
-    with caplog.at_level("ERROR"):
+    with caplog.at_level("ERROR"), pytest.raises(IngestRejected):
         policy_runner.run(mock_diode_client, mock_backend, sample_policy)
 
     # Assertions
@@ -383,8 +383,8 @@ def test_run_backend_exception(
     # Simulate backend throwing an exception
     mock_backend.run.side_effect = Exception("Backend error")
 
-    # Call the run method
-    with caplog.at_level("ERROR"):
+    # The error reaches the scheduler, so the job is not logged as a success.
+    with caplog.at_level("ERROR"), pytest.raises(Exception, match="Backend error"):
         policy_runner.run(mock_diode_client, mock_backend, sample_policy)
 
     # Assertions
@@ -509,7 +509,8 @@ def test_metrics_during_failed_discovery(
 
     with patch("worker.policy.runner.get_metric", side_effect=mock_get_metric):
         mock_diode_client = MagicMock(name="MockDiodeClient")
-        policy_runner.run(mock_diode_client, mock_backend, sample_policy)
+        with pytest.raises(Exception, match="Backend error"):
+            policy_runner.run(mock_diode_client, mock_backend, sample_policy)
         # Verify failure metric was called
         mock_backend_execution_failure.add.assert_called_once_with(
             1,
@@ -631,7 +632,7 @@ def test_run_chunk_ingestion_error(
         "worker.policy.runner.iter_message_chunks", side_effect=_split_after(3)
     ):
 
-        with caplog.at_level("ERROR"):
+        with caplog.at_level("ERROR"), pytest.raises(IngestRejected):
             policy_runner.run(mock_diode_client, mock_backend, sample_policy)
 
         # Both chunks are sent; the second chunk's response carries errors, raising

@@ -72,7 +72,41 @@ for local testing.
 
 > | http code     | content-type                      | response                                                            |
 > |---------------|-----------------------------------|---------------------------------------------------------------------|
-> | `200`         | `application/json; charset=utf-8` |  `{"version": "0.1.0","up_time_seconds": 3678 }`                    |
+> | `200`         | `application/json; charset=utf-8` |  `{"version": "0.1.0","up_time_seconds": 3678,"policies": [...] }` |
+
+`policies` lists every policy the worker holds, plus any policy whose package
+failed to load, with its last 5 runs, newest first. The agent reads these runs
+and reports them to Fleet as the policy's run history.
+
+```json
+{
+  "version": "0.1.0",
+  "up_time_seconds": 3678,
+  "policies": [
+    {
+      "name": "meraki_policy",
+      "status": "completed",
+      "runs": [
+        {
+          "id": "54286a3f-3206-4dd3-858e-a50208b35ef1",
+          "policy_id": "meraki_policy",
+          "status": "completed",
+          "reason": "",
+          "entity_count": 9,
+          "metadata": {"name": "meraki", "app_name": "nbl-meraki", "app_version": "1.0.0"},
+          "created_at": 1794853029035504000,
+          "updated_at": 1794853029035604000
+        }
+      ]
+    }
+  ]
+}
+```
+
+A run's `status` is `running`, `completed` or `failed`; `reason` holds the error
+text of a failed run. `created_at` and `updated_at` are nanoseconds since the
+Unix epoch. A policy's `status` is `running` while any run is in progress,
+otherwise the latest run's status. Deleting a policy drops its runs.
 
 ##### Example cURL
 
