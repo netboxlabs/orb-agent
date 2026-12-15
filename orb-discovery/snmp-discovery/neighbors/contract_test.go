@@ -78,6 +78,7 @@ type contractLink struct {
 	B         [2]string `json:"b"`
 	Confirmed string    `json:"confirmed"`
 	Why       string    `json:"why"`
+	SentBy    []string  `json:"sent_by"` // the records whose own read sends the link
 }
 
 type contractNoCable struct {
@@ -178,7 +179,7 @@ type linkTuple struct {
 func expectedLinks(c contractCase, r contractRecord) []linkTuple {
 	var out []linkTuple
 	for _, l := range c.Expect.Links {
-		if !r.hasInterface(l.A) && !r.hasInterface(l.B) {
+		if !slices.Contains(l.SentBy, r.Key) {
 			continue
 		}
 		// The contract's own literals, not the package's constants: a changed
@@ -307,9 +308,15 @@ func TestContractCasesAreWellFormed(t *testing.T) {
 			}
 		}
 		for _, l := range c.Expect.Links {
-			assert.True(t, slices.ContainsFunc(c.Records, func(r contractRecord) bool {
-				return r.hasInterface(l.A) || r.hasInterface(l.B)
-			}), "%s: no record has an end of link %v-%v", c.Name, l.A, l.B)
+			assert.NotEmpty(t, l.SentBy, "%s: link %v-%v names no record that sends it", c.Name, l.A, l.B)
+			assert.Len(t, slices.Compact(slices.Sorted(slices.Values(l.SentBy))), len(l.SentBy),
+				"%s: link %v-%v names a sender twice", c.Name, l.A, l.B)
+			for _, key := range l.SentBy {
+				// A read sends only a link one of its own rows proves, so it has an end.
+				assert.True(t, slices.ContainsFunc(c.Records, func(r contractRecord) bool {
+					return r.Key == key && (r.hasInterface(l.A) || r.hasInterface(l.B))
+				}), "%s: sender %q of link %v-%v has no end of it", c.Name, key, l.A, l.B)
+			}
 		}
 		assert.Equal(t, caseNeeds(c), c.Needs, "%s: needs", c.Name)
 	}
