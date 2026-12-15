@@ -658,7 +658,7 @@ The agent's own log carries the same attributes in the agent's log format.
 | `chassis_id_mismatch` | The neighbor's name matches only devices that reported a different chassis ID. |
 | `device_ambiguous` | More than one device of the policy answers to the neighbor. |
 | `port_not_found` | The far device does not have the neighbor's port. |
-| `port_ambiguous` | The neighbor's port could be more than one port of the far device. |
+| `port_ambiguous` | The neighbor's port could be more than one port of the far device, or its port ID is the far device's own LLDP port ID for one port while its description names another. Own port IDs are as old as the far device's last read, and some devices renumber them after a restart. |
 | `contradicted` | The far port hears something other than this port, or it hears nothing while another report puts this port or the far port somewhere else. |
 | `port_claimed_twice` | Another link, sent or held back, also takes one of the link's ports. |
 | `not_confirmed` | The far port reported no neighbor, and the link needs its report: either `cables_require_both_ends` is on, or the neighbor identifies the far port only by text someone typed (its description, or a port ID that is an interface alias or a port component and is not the far port's own LLDP port ID), or reaches the far port only through a sub-interface of it. |

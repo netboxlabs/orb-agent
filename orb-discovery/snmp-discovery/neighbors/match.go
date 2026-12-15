@@ -549,6 +549,7 @@ type hit struct {
 	idx       int // the port's index in Interfaces, or -1
 	ambiguous bool
 	viaParent bool // reached through an interface's Parent or through parentName
+	ownID     bool // found by the port ID the far device gave of its own port
 }
 
 var noHit = hit{idx: -1}
@@ -672,6 +673,7 @@ func (m *matcher) byPortID(rec *Record, pid ID) hit {
 	if h, ok := pick(rec, interfacesWhere(rec, func(f Interface) bool {
 		return f.PortID != nil && SameID(*f.PortID, pid, PortSubtypeMAC)
 	})); ok {
+		h.ownID = true
 		return h
 	}
 	if mac, isMAC := pid.MAC(PortSubtypeMAC); isMAC {
@@ -772,15 +774,25 @@ func (m *matcher) farPortIn(rec *Record, h Heard) (idx int, confirm bool, reason
 		}
 		return true
 	}
-	direct := false
+	direct, ownID := false, false
 	for _, pid := range h.PortIDs {
 		x := m.byPortID(rec, pid)
 		if !take(x) {
 			return unresolved, false, ReasonPortAmbiguous
 		}
 		direct = direct || x.idx != unresolved && !x.viaParent
+		ownID = ownID || x.idx != unresolved && x.ownID
 	}
 	if found != unresolved {
+		// The far device's own port IDs are as old as its last read, and some
+		// renumber (an ifIndex after a reboot); a description that names
+		// another of its ports exactly is fresh.
+		if ownID && slices.ContainsFunc(h.PortDescs, func(text string) bool {
+			x := m.byName(rec, text)
+			return x.idx != unresolved && x.idx != found
+		}) {
+			return unresolved, false, ReasonPortAmbiguous
+		}
 		return found, !direct, ""
 	}
 	// What an operator typed is tried last, and a link found by it needs confirming.
