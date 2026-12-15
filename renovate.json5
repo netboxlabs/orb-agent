@@ -21,6 +21,41 @@
   semanticCommitScope: 'deps',
   prConcurrentLimit: 5,
 
+  // Pins no built-in manager updates. The Dockerfile's builder stages read
+  // FROM golang:${GO_VERSION}-trixie, which the dockerfile manager cannot
+  // rewrite, so the ARG is the pin.
+  customManagers: [
+    {
+      customType: 'regex',
+      description: 'Go version the agent image builds with (ARG GO_VERSION)',
+      managerFilePatterns: ['/^agent/docker/Dockerfile$/'],
+      matchStrings: ['ARG GO_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)\\n'],
+      depNameTemplate: 'go',
+      datasourceTemplate: 'golang-version',
+    },
+    {
+      customType: 'regex',
+      description: "Go image snmp-discovery's integration tests run in",
+      managerFilePatterns: ['/^orb-discovery/snmp-discovery/Makefile$/'],
+      matchStrings: ['INTEGRATION_GO_IMAGE \\?= golang:(?<currentValue>\\d+\\.\\d+\\.\\d+)\\n'],
+      depNameTemplate: 'go',
+      datasourceTemplate: 'golang-version',
+    },
+    {
+      customType: 'regex',
+      description: "golangci-lint in lint.yaml's matrix and in make install-dev-tools",
+      managerFilePatterns: ['/^\\.github/workflows/lint\\.yaml$/', '/^Makefile$/'],
+      matchStrings: [
+        '\\n\\s+version: (?<currentValue>v\\d+\\.\\d+\\.\\d+)\\n',
+        'golangci-lint@(?<currentValue>v\\d+\\.\\d+\\.\\d+)',
+        'golangci-lint (?<currentValue>v\\d+\\.\\d+\\.\\d+) \\+',
+      ],
+      matchStringsStrategy: 'any',
+      depNameTemplate: 'golangci/golangci-lint',
+      datasourceTemplate: 'github-releases',
+    },
+  ],
+
   packageRules: [
     {
       description: 'GitHub Actions: group non-major updates (workflow changes do not release)',
@@ -39,10 +74,16 @@
       semanticCommitScope: 'repo',
     },
     {
-      description: 'Group the Go toolchain: go directive in every go.mod and the golang image (ARG GO_VERSION)',
-      matchPackageNames: ['go', 'golang', 'golang/go'],
+      description: "Group the Go toolchain: go directive in every go.mod, the image's ARG GO_VERSION, snmp-discovery's integration image, .tool-versions, and golangci-lint, which must be built with the Go it lints",
+      matchPackageNames: ['go', 'golang', 'golang/go', 'golangci/golangci-lint'],
       groupName: 'Go version',
       groupSlug: 'go-version',
+    },
+    {
+      description: 'The dockerfile manager cannot rewrite FROM golang:${GO_VERSION}-trixie; the ARG GO_VERSION custom manager owns that pin',
+      matchManagers: ['dockerfile'],
+      matchPackageNames: ['golang'],
+      enabled: false,
     },
     {
       description: 'Group non-major Go module updates (excludes the Go toolchain)',
