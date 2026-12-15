@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -104,10 +105,24 @@ func (fleetManager *AuthTokenManager) GetToken(ctx context.Context, tokenURL str
 	fleetManager.mu.RLock()
 	rootCAs := fleetManager.rootCAs
 	fleetManager.mu.RUnlock()
+	if rootCAs != nil {
+		if err := RequireTLSTokenURL(tokenURL); err != nil {
+			return nil, err
+		}
+	}
 
 	// HTTP client with configurable timeout and TLS settings
 	httpClient := &http.Client{
 		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if rootCAs != nil && req.URL.Scheme != "https" {
+				return fmt.Errorf("fleet: ca_bundle is set, so the token endpoint cannot redirect to %q", req.URL.Scheme)
+			}
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return nil
+		},
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: skipTLS, RootCAs: rootCAs}, //nolint:gosec // opt-in via skip_tls
 		},

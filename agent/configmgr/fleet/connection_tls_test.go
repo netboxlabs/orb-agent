@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -197,4 +198,84 @@ func TestGetToken_WithoutRootCAs_RefusesTokenEndpointNoSystemRootSigned(t *testi
 	_, err := manager.GetToken(context.Background(), server.URL, false, 5*time.Second, "id", "secret")
 
 	assert.Error(t, err)
+}
+
+// A bundle says the broker is to be verified, which a plain connection cannot
+// do: Connect refuses one before it dials, so the token never goes in clear.
+func TestConnect_RootCAs_RefusesPlaintextBrokerURL(t *testing.T) {
+	_, pool := privateCA(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	dialed := make(chan struct{}, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		_ = conn.Close()
+		dialed <- struct{}{}
+	}()
+
+	for _, scheme := range []string{"mqtt", "tcp", "ws"} {
+		logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError + 1}))
+		connection := NewMQTTConnection(logger, noopPM{}, make(chan struct{}, 1), make(chan struct{}, 1), noopBackendState{}, nil)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err = connection.Connect(ctx, ctx,
+			ConnectionDetails{MQTTURL: scheme + "://" + listener.Addr().String(), Token: "t", AgentID: "a", ClientID: "a", Zone: "z", RootCAs: pool},
+			map[string]backend.Backend{}, map[string]string{}, "")
+		cancel()
+
+		require.Error(t, err, scheme)
+		assert.Contains(t, err.Error(), "ca_bundle", scheme)
+	}
+	select {
+	case <-dialed:
+		t.Fatal("the broker was dialed without TLS")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestGetToken_RootCAs_RefusesPlaintextTokenURL(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		_ = json.NewEncoder(w).Encode(TokenResponse{AccessToken: "token", ExpiresIn: 3600})
+	}))
+	t.Cleanup(server.Close)
+	_, pool := privateCA(t)
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError + 1}))
+	manager := NewAuthTokenManager(logger)
+	manager.SetRootCAs(pool)
+
+	_, err := manager.GetToken(context.Background(), server.URL, false, 5*time.Second, "id", "secret")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "ca_bundle")
+	assert.Zero(t, requests.Load(), "the client secret must not go to a plain token endpoint")
+}
+
+// A token endpoint the bundle vouches for cannot send the request on to a
+// plain one.
+func TestGetToken_RootCAs_RefusesRedirectToPlaintext(t *testing.T) {
+	var plainRequests atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		plainRequests.Add(1)
+		_ = json.NewEncoder(w).Encode(TokenResponse{AccessToken: "token", ExpiresIn: 3600})
+	}))
+	t.Cleanup(plain.Close)
+	redirecting := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redirecting.Close)
+	pool := x509.NewCertPool()
+	pool.AddCert(redirecting.Certificate())
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError + 1}))
+	manager := NewAuthTokenManager(logger)
+	manager.SetRootCAs(pool)
+
+	_, err := manager.GetToken(context.Background(), redirecting.URL, false, 5*time.Second, "id", "secret")
+
+	require.Error(t, err)
+	assert.Zero(t, plainRequests.Load(), "the client secret must not follow a redirect to a plain endpoint")
 }

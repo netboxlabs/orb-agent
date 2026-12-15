@@ -3,7 +3,9 @@ package fleet
 import (
 	"crypto/x509"
 	"fmt"
+	"net/url"
 	"os"
+	"strings"
 )
 
 // LoadCABundle reads the PEM CA bundle at path into a pool that Fleet's
@@ -22,4 +24,30 @@ func LoadCABundle(path string) (*x509.CertPool, error) {
 		return nil, fmt.Errorf("fleet: ca_bundle %q contains no parseable certificates", path)
 	}
 	return pool, nil
+}
+
+// RequireTLSTokenURL returns an error for a token URL that is not https. It
+// is for a source with a ca_bundle: the bundle says the token endpoint is to
+// be verified, and a plain one would get the client secret unverified.
+func RequireTLSTokenURL(tokenURL string) error {
+	parsed, err := url.Parse(tokenURL)
+	if err != nil {
+		return fmt.Errorf("fleet: parse token_url: %w", err)
+	}
+	if parsed.Scheme != "https" {
+		return fmt.Errorf("fleet: ca_bundle is set, so token_url must be https, not %q", parsed.Scheme)
+	}
+	return nil
+}
+
+// requireTLSBrokerURL is RequireTLSTokenURL for the MQTT broker, whose URL
+// Fleet names in the token: with a bundle the access token goes only to a
+// broker the bundle can vouch for. The schemes are the ones autopaho dials
+// with TLS.
+func requireTLSBrokerURL(brokerURL *url.URL) error {
+	switch strings.ToLower(brokerURL.Scheme) {
+	case "mqtts", "ssl", "tls", "mqtt+ssl", "tcps", "wss":
+		return nil
+	}
+	return fmt.Errorf("fleet: ca_bundle is set, so the MQTT broker URL must use TLS, not %q", brokerURL.Scheme)
 }

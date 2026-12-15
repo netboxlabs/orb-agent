@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2361,7 +2362,10 @@ func TestFleetConfigManager_CABundle_CoversTokenEndpointAndMQTT(t *testing.T) {
 	require.NoError(t, os.WriteFile(caBundle,
 		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
 
-	require.NoError(t, fleetManager.Start(context.Background(), fleetConfigWithCABundle(server.URL, caBundle), map[string]backend.Backend{}))
+	// The deadline ends Start's retries if the bundle does not reach the token request.
+	startCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	require.NoError(t, fleetManager.Start(startCtx, fleetConfigWithCABundle(server.URL, caBundle), map[string]backend.Backend{}))
 	t.Cleanup(func() { _ = fleetManager.Stop(context.Background()) })
 
 	details := mockConn.LastConnectDetails()
@@ -2383,10 +2387,94 @@ func TestFleetConfigManager_CABundle_UnreadableFailsStart(t *testing.T) {
 	mockPMgr := &mockPolicyManagerForFleet{}
 	fleetManager := newFleetConfigManagerWithConnection(logger, mockPMgr, &mockBackendState{}, &fleet.MockMQTTConnection{})
 
-	err := fleetManager.Start(context.Background(),
+	// The deadline ends Start's retries if the bundle is not checked first.
+	startCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err := fleetManager.Start(startCtx,
 		fleetConfigWithCABundle("https://fleet.example.com/token", filepath.Join(t.TempDir(), "absent.pem")),
 		map[string]backend.Backend{})
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "ca_bundle")
+}
+
+// privateCATokenServer is a TLS token server that grants a valid token, and
+// the path of a bundle with the CA of its certificate.
+func privateCATokenServer(t *testing.T) (*httptest.Server, string) {
+	t.Helper()
+	validJWT := fleet.RawJWTWithClaims(map[string]any{
+		"orb:org_id": "test-org", "orb:zone": "default", "orb:agent_id": "test-agent",
+		"client_id": "test-client", "iat": 1516239022,
+		"ext": map[string]any{"orb:mqtt_url": "mqtts://test.example.com:8883"},
+	})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(fleet.TokenResponse{AccessToken: validJWT, ExpiresIn: 3600})
+	}))
+	t.Cleanup(server.Close)
+	caBundle := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(caBundle,
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
+	return server, caBundle
+}
+
+// A bundle says the token endpoint is to be verified, which a plain one
+// cannot be, so Start fails with the config fault instead of sending the
+// client secret in clear.
+func TestFleetConfigManager_CABundle_PlaintextTokenURLFailsStart(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	fleetManager := newFleetConfigManagerWithConnection(logger, &mockPolicyManagerForFleet{}, &mockBackendState{}, &fleet.MockMQTTConnection{})
+	_, caBundle := privateCATokenServer(t)
+	var requests atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
+	t.Cleanup(plain.Close)
+
+	startCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err := fleetManager.Start(startCtx, fleetConfigWithCABundle(plain.URL, caBundle), map[string]backend.Backend{})
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "ca_bundle")
+	assert.Contains(t, err.Error(), "https")
+	assert.Zero(t, requests.Load(), "the client secret must not go to a plain token endpoint")
+}
+
+// skip_tls verifies nothing, so a bundle set with it is not used: the agent
+// starts, as the rest of the agent does with both, and says so.
+func TestFleetConfigManager_SkipTLSWithCABundle_WarnsBundleIsIgnored(t *testing.T) {
+	var logs syncBuffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	mockPMgr := &mockPolicyManagerForFleet{}
+	mockPMgr.On("GetRepo").Return(nil)
+	mockConn := &fleet.MockMQTTConnection{}
+	fleetManager := newFleetConfigManagerWithConnection(logger, mockPMgr, &mockBackendState{}, mockConn)
+	server, caBundle := privateCATokenServer(t)
+	cfg := fleetConfigWithCABundle(server.URL, caBundle)
+	cfg.OrbAgent.ConfigManager.Sources.Fleet.SkipTLS = true
+
+	startCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	require.NoError(t, fleetManager.Start(startCtx, cfg, map[string]backend.Backend{}))
+	t.Cleanup(func() { _ = fleetManager.Stop(context.Background()) })
+
+	assert.Contains(t, logs.String(), "ca_bundle is ignored")
+	assert.True(t, mockConn.LastConnectDetails().SkipTLS)
+}
+
+// syncBuffer is a log sink the manager's goroutines can write while the test reads it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

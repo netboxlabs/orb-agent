@@ -354,6 +354,12 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 		connection.logger.Error("failed to parse MQTT URL", "url", details.MQTTURL, "error", err)
 		return err
 	}
+	if details.RootCAs != nil {
+		if err := requireTLSBrokerURL(serverURL); err != nil {
+			connection.logger.Error("refusing a MQTT broker URL without TLS", "url", details.MQTTURL, "error", err)
+			return err
+		}
+	}
 
 	// Tear down any prior state so repeated Connect calls don't leak goroutines.
 	// Only needed when a previous Connect left a running connection manager.

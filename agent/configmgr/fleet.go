@@ -362,8 +362,18 @@ func (fleetManager *FleetConfigManager) Start(ctx context.Context, cfg config.Co
 		return err
 	}
 	fleetManager.authTokenManager.SetRootCAs(fleetManager.rootCAs)
+	if fleetManager.rootCAs != nil {
+		// A bundle says the token endpoint is to be verified, which a plain
+		// one cannot be: that too is a fault in the config.
+		if err := fleet.RequireTLSTokenURL(cfg.OrbAgent.ConfigManager.Sources.Fleet.TokenURL); err != nil {
+			return err
+		}
+	}
 	if cfg.OrbAgent.ConfigManager.Sources.Fleet.SkipTLS {
 		fleetManager.logger.Warn("fleet: TLS certificate verification disabled via skip_tls, for the token endpoint and the MQTT broker")
+		if fleetManager.rootCAs != nil {
+			fleetManager.logger.Warn("fleet: ca_bundle is ignored while skip_tls is set; unset skip_tls to verify against the bundle")
+		}
 	}
 
 	fleetManager.logger.Info("starting fleet config manager",
