@@ -23,7 +23,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -52,7 +52,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "both_ends"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "both_ends", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -79,7 +79,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "why": "far_device_not_read"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "why": "far_device_not_read", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -135,7 +135,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "both_ends"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "both_ends", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -162,7 +162,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -216,7 +216,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -243,7 +243,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -372,8 +372,8 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "both_ends"},
-          {"a": ["dev-a", "Ethernet2"], "b": ["dev-b", "Ethernet8"], "confirmed": "both_ends"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "both_ends", "sent_by": ["t1", "t2"]},
+          {"a": ["dev-a", "Ethernet2"], "b": ["dev-b", "Ethernet8"], "confirmed": "both_ends", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -482,7 +482,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b2", "Ethernet2/0/7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b2", "Ethernet2/0/7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -640,7 +640,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -702,8 +702,8 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"},
-          {"a": ["dev-a", "Ethernet2"], "b": ["dev-b", "Ethernet8"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]},
+          {"a": ["dev-a", "Ethernet2"], "b": ["dev-b", "Ethernet8"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -732,7 +732,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -790,7 +790,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "why": "far_device_unplaced"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "why": "far_device_unplaced", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": [
           {"record": "t2", "local_port": "", "reason": "local_port_not_sent"}
@@ -958,7 +958,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a1", "Ethernet1/0/1"], "b": ["dev-a2", "Ethernet2/0/1"], "confirmed": "both_ends"}
+          {"a": ["dev-a1", "Ethernet1/0/1"], "b": ["dev-a2", "Ethernet2/0/1"], "confirmed": "both_ends", "sent_by": ["t1"]}
         ],
         "no_cable": []
       }
@@ -1023,7 +1023,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-a", "Ethernet2"], "confirmed": "both_ends"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-a", "Ethernet2"], "confirmed": "both_ends", "sent_by": ["t1"]}
         ],
         "no_cable": []
       }
@@ -1052,7 +1052,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "why": "far_device_unplaced"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "why": "far_device_unplaced", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": [
           {"record": "t2", "local_port": "Ethernet5", "reason": "local_port_not_sent"}
@@ -1081,7 +1081,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -1162,7 +1162,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -1222,7 +1222,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -1249,7 +1249,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -1312,8 +1312,8 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"},
-          {"a": ["dev-a", "Ethernet2"], "b": ["dev-b", "Ethernet8"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]},
+          {"a": ["dev-a", "Ethernet2"], "b": ["dev-b", "Ethernet8"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -1340,7 +1340,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -1395,7 +1395,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -1422,7 +1422,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -1449,7 +1449,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -1477,7 +1477,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -1565,7 +1565,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -1592,7 +1592,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -1625,7 +1625,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -1652,7 +1652,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "GigabitEthernet1/0/1"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "GigabitEthernet1/0/1"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -1679,7 +1679,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "GigabitEthernet1/0/1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "GigabitEthernet1/0/1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -1762,7 +1762,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "TenGigabitEthernet1/4"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "TenGigabitEthernet1/4"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -1791,7 +1791,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Eth7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Eth7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -1847,7 +1847,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "both_ends"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "both_ends", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -1875,7 +1875,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -2022,7 +2022,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "both_ends"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "both_ends", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -2078,7 +2078,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -2135,7 +2135,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "port-0/1/0"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "port-0/1/0"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -2163,7 +2163,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "port-0/1/0"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "port-0/1/0"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -2190,7 +2190,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "port-0/1/0"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "port-0/1/0"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -2246,7 +2246,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "port-0/1/1"], "confirmed": "both_ends"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "port-0/1/1"], "confirmed": "both_ends", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -2275,7 +2275,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "port-0/1/1"], "confirmed": "both_ends"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "port-0/1/1"], "confirmed": "both_ends", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -2398,7 +2398,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "1/1/49:1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "1/1/49:1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -2426,7 +2426,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -2482,7 +2482,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a2", "mgmt0"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a2", "mgmt0"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -2545,8 +2545,8 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a1", "mgmt0"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"},
-          {"a": ["dev-a2", "mgmt0"], "b": ["dev-c", "Ethernet3"], "confirmed": "one_end"}
+          {"a": ["dev-a1", "mgmt0"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]},
+          {"a": ["dev-a2", "mgmt0"], "b": ["dev-c", "Ethernet3"], "confirmed": "one_end", "sent_by": ["t1", "t3"]}
         ],
         "no_cable": []
       }
@@ -2685,7 +2685,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -2720,7 +2720,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": [
           {"record": "t3", "local_port": "Ethernet3", "reason": "not_confirmed"}
@@ -2755,7 +2755,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2", "t4"]}
         ],
         "no_cable": []
       }
@@ -2790,7 +2790,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2", "t4"]}
         ],
         "no_cable": []
       }
@@ -2827,7 +2827,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "both_ends"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "both_ends", "sent_by": ["t1", "t2", "t4"]}
         ],
         "no_cable": []
       }
@@ -2907,7 +2907,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2", "t4"]}
         ],
         "no_cable": []
       }
@@ -3102,7 +3102,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "port-0/1/0"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "port-0/1/0"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -3257,8 +3257,8 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"},
-          {"a": ["dev-a", "Ethernet2"], "b": ["dev-b", "Ethernet8"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]},
+          {"a": ["dev-a", "Ethernet2"], "b": ["dev-b", "Ethernet8"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": []
       }
@@ -3340,7 +3340,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "both_ends"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "both_ends", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": [
           {"record": "t3", "local_port": "Ethernet3", "reason": "contradicted"}
@@ -3523,7 +3523,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end"}
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet7"], "confirmed": "one_end", "sent_by": ["t1", "t2"]}
         ],
         "no_cable": [
           {"record": "t1", "local_port": "", "reason": "local_port_not_sent"}
@@ -3609,7 +3609,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-a", "Ethernet2"], "b": ["dev-c", "Ethernet4"], "confirmed": "one_end", "why": "far_device_unplaced"}
+          {"a": ["dev-a", "Ethernet2"], "b": ["dev-c", "Ethernet4"], "confirmed": "one_end", "why": "far_device_unplaced", "sent_by": ["t1", "t3"]}
         ],
         "no_cable": [
           {"record": "t1", "local_port": "Ethernet1", "reason": "contradicted"},
@@ -3694,7 +3694,7 @@
       ],
       "expect": {
         "links": [
-          {"a": ["dev-b", "Ethernet7"], "b": ["dev-d", "Ethernet4"], "confirmed": "one_end"}
+          {"a": ["dev-b", "Ethernet7"], "b": ["dev-d", "Ethernet4"], "confirmed": "one_end", "sent_by": ["t2", "t4"]}
         ],
         "no_cable": [
           {"record": "t1", "local_port": "Ethernet1", "reason": "contradicted"},
