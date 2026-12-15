@@ -41,7 +41,7 @@ const (
 	// ReasonPortAmbiguous is a neighbor whose port could be more than one.
 	ReasonPortAmbiguous = "port_ambiguous"
 	// ReasonContradicted is a link the far port's own neighbors deny, or, when
-	// the far port hears none, another port by hearing the near port.
+	// the far port hears none, another row that puts one of its ports elsewhere.
 	ReasonContradicted = "contradicted"
 	// ReasonPortClaimedTwice is a link one of whose ports another link also takes.
 	ReasonPortClaimedTwice = "port_claimed_twice"
@@ -316,6 +316,7 @@ type view struct {
 	local   []int                 // per row of Neighbors: the index of its port, or unresolved
 	own     map[rowRef]*neighbor  // the neighbors of the rows on no port, dropped rows left out
 	leadsTo map[port][]port       // its ports by the ports their neighbors lead to; nil until asked
+	offTo   map[port]bool         // the ports its neighbors on no port lead to; nil until asked
 	claims  map[port][]*candidate // the links of its ports that passed checks 1 and 2, by each end; nil until asked
 }
 
@@ -346,8 +347,9 @@ type candidate struct {
 	reason    string // "" when it passed
 	confirmed string
 	why       string
-	// deniedElsewhere is set when the far port hears nothing and another port
-	// heard the near port: the link is refused but still holds its far port.
+	// deniedElsewhere is set when the far port hears nothing and another row
+	// puts one of the two ports elsewhere: the link is refused but still holds
+	// its far port.
 	deniedElsewhere bool
 }
 
@@ -873,8 +875,8 @@ func (m *matcher) verdict(c *candidate) string {
 func (m *matcher) checkFarPort(c *candidate, confirm bool) {
 	back := m.neighborsOf(c.far)
 	switch {
-	case len(back) == 0 && m.heardElsewhere(c.near, c.far):
-		// One end's word against another record's on where the near port is plugged.
+	case len(back) == 0 && m.putElsewhere(c.near, c.far):
+		// One end's word against another row's on where its ports are plugged.
 		c.reason, c.deniedElsewhere = ReasonContradicted, true
 	case len(back) == 0:
 		if confirm || m.s.opts.RequireBothEnds {
@@ -889,19 +891,29 @@ func (m *matcher) checkFarPort(c *candidate, confirm bool) {
 	}
 }
 
-// heardElsewhere reports whether a port other than far heard the near port.
-// Such a row sits in a record that has the far port, one that has the near
-// port, or one that hears the latter.
-func (m *matcher) heardElsewhere(near, far port) bool {
-	elsewhere := func(key string) bool {
-		return slices.ContainsFunc(m.leadsTo(m.view(key))[near], func(on port) bool { return on != far })
+// putElsewhere reports whether a row other than the link's own puts one of its
+// ports elsewhere: a row on another port that leads to the near port, or that
+// leads to the far port from a port with several neighbors, or a row on no port
+// that leads to either, in a record without the other. A row on a port with one
+// neighbor that leads to the far port is a claim, left to check 3; a row on no
+// port in a record with the other port may be that port's own. Such rows sit in
+// the records that have either port and in their hearers.
+func (m *matcher) putElsewhere(near, far port) bool {
+	nearKeys := m.s.keysWithInterface(near.device, near.name)
+	farKeys := m.s.keysWithInterface(far.device, far.name)
+	says := func(key string) bool {
+		v := m.view(key)
+		to, off := m.leadsTo(v), m.offTo(v)
+		return slices.ContainsFunc(to[near], func(on port) bool { return on != far }) ||
+			off[near] && !slices.Contains(farKeys, key) ||
+			slices.ContainsFunc(to[far], func(on port) bool { return on != near && len(m.neighborsOf(on)) > 1 }) ||
+			off[far] && !slices.Contains(nearKeys, key)
 	}
-	if slices.ContainsFunc(m.s.keysWithInterface(far.device, far.name), elsewhere) {
-		return true
-	}
-	for _, key := range m.s.keysWithInterface(near.device, near.name) {
-		if elsewhere(key) || slices.ContainsFunc(m.hearersOf(key), elsewhere) {
-			return true
+	for _, keys := range [2][]string{nearKeys, farKeys} {
+		for _, key := range keys {
+			if says(key) || slices.ContainsFunc(m.hearersOf(key), says) {
+				return true
+			}
 		}
 	}
 	return false
@@ -926,6 +938,20 @@ func (m *matcher) leadsTo(v *view) map[port][]port {
 		}
 	}
 	return v.leadsTo
+}
+
+// offTo files the ports a record's neighbors on no port lead to.
+func (m *matcher) offTo(v *view) map[port]bool {
+	if v.offTo != nil {
+		return v.offTo
+	}
+	v.offTo = map[port]bool{}
+	for _, n := range v.own {
+		if fe := m.farEnd(n); fe.reason == "" {
+			v.offTo[fe.port] = true
+		}
+	}
+	return v.offTo
 }
 
 // why tells a far port that is silent from one whose device may have heard
@@ -971,8 +997,8 @@ func (m *matcher) claimsOn(p port) []*candidate {
 }
 
 // claimsIn files the links of a record's ports that passed checks 1 and 2
-// under each of their two ends, and those refused because another port heard
-// the near port under their far end.
+// under each of their two ends, and those refused because another row puts
+// one of their ports elsewhere under their far end.
 func (m *matcher) claimsIn(v *view) map[port][]*candidate {
 	if v.claims != nil {
 		return v.claims
