@@ -49,12 +49,17 @@ const (
 	ReasonNotConfirmed = "not_confirmed"
 	// ReasonSelf is a neighbor that leads back to the port it was heard on.
 	ReasonSelf = "self"
+	// ReasonDeviceNotProven is a link this read's own rows on the port do not
+	// prove: their chassis ID is not a MAC that is the far device's own chassis
+	// ID or the MAC of one of its interfaces, or they give a system name that is
+	// not one of the device's.
+	ReasonDeviceNotProven = "device_not_proven"
 )
 
 // Result is what the store says about one record.
 type Result struct {
-	Links   []Link    // links that get a cable and have an end on an interface of this record
-	NoCable []NoCable // this record's neighbors that get none, one entry each
+	Links   []Link    // links that get a cable and that a row of this record proves on its own
+	NoCable []NoCable // this record's neighbors whose link it does not send, one entry each
 }
 
 // End is one end of a link.
@@ -339,6 +344,10 @@ type farEnd struct {
 	port    port
 	confirm bool   // no port ID led to the port directly, so the link needs its word
 	reason  string // why it leads to no port
+	// proven is set when the neighbor's chassis ID found the device as a MAC,
+	// its own chassis ID or an interface's, and every system name it gives is
+	// one of the device's.
+	proven bool
 }
 
 // candidate is the link a port with one neighbor makes, after checks 1 and 2.
@@ -370,7 +379,13 @@ type matcher struct {
 	candidates map[port]*candidate
 	claims     map[port][]*candidate
 	hearers    map[string][]string
-	portsOfKey map[string]map[port]bool
+	ownFar     map[keyPort]*farEnd
+}
+
+// keyPort is a port as one record's rows see it.
+type keyPort struct {
+	key string
+	p   port
 }
 
 func (s *Store) match(key string) Result {
@@ -386,7 +401,7 @@ func newMatcher(s *Store) *matcher {
 		candidates: map[port]*candidate{},
 		claims:     map[port][]*candidate{},
 		hearers:    map[string][]string{},
-		portsOfKey: map[string]map[port]bool{},
+		ownFar:     map[keyPort]*farEnd{},
 	}
 }
 
@@ -395,17 +410,21 @@ func (m *matcher) result(key string) Result {
 	var res Result
 	seen := map[[2]port]bool{}
 	for _, f := range v.rec.Interfaces {
-		p := port{f.Device, f.Name}
-		// A link ends only on a port, but another read may take this interface for one.
-		if !CanCable(f.Type) && !m.portElsewhere(key, p) {
+		// The read sends only links its own rows prove, and it places rows only
+		// on interfaces it takes for ports.
+		if !CanCable(f.Type) {
 			continue
 		}
+		p := port{f.Device, f.Name}
 		for _, c := range m.claimsOn(p) {
 			ends := c.ends()
 			if seen[ends] || m.verdict(c) != "" {
 				continue
 			}
 			seen[ends] = true
+			if !m.sentBy(c, key) {
+				continue
+			}
 			res.Links = append(res.Links, Link{
 				A:         End{Device: ends[0].device, Port: ends[0].name, Payload: m.payload(v, ends[0])},
 				B:         End{Device: ends[1].device, Port: ends[1].name, Payload: m.payload(v, ends[1])},
@@ -425,7 +444,7 @@ func (m *matcher) result(key string) Result {
 			return
 		}
 		reported[n] = true
-		if reason := m.reasonOf(n); reason != "" {
+		if reason := m.reasonOf(n, key); reason != "" {
 			res.NoCable = append(res.NoCable, NoCable{LocalPort: localPort, Heard: n.heard, Reason: reason})
 		}
 	}
@@ -447,14 +466,75 @@ func (m *matcher) neighborOfRow(v *view, i int) *neighbor {
 	return m.rowNbr[rowRef{key: v.key, i: i}]
 }
 
-func (m *matcher) reasonOf(n *neighbor) string {
+// reasonOf says why the read of key sends no cable for a neighbor of its own.
+func (m *matcher) reasonOf(n *neighbor, key string) string {
 	switch {
 	case !n.placed:
 		return ReasonLocalPortNotSent
 	case len(m.neighborsOf(n.port)) > 1:
 		return ReasonSeveralNeighbors
 	}
-	return m.verdict(m.candidate(n.port))
+	c := m.candidate(n.port)
+	if reason := m.verdict(c); reason != "" || m.sentBy(c, key) {
+		return reason
+	}
+	switch fe := m.ownFarEnd(key, n.port); {
+	case fe.reason != "":
+		return fe.reason
+	case fe.port != c.far:
+		return ReasonPortAmbiguous
+	}
+	return ReasonDeviceNotProven
+}
+
+// sentBy reports whether the read of key sends a link that passed every
+// check: a row of its own on one of the link's ports must prove it.
+func (m *matcher) sentBy(c *candidate, key string) bool {
+	return m.proves(key, c.near, c.far) || m.proves(key, c.far, c.near)
+}
+
+// proves reports whether the rows of key on port p, without those of any
+// other record, lead to port q and prove the device they hear. Another read's
+// row may confirm or deny a link, but it may be old: the read that sends the
+// link must be the one that heard the far device and knows which it is.
+func (m *matcher) proves(key string, p, q port) bool {
+	fe := m.ownFarEnd(key, p)
+	return fe != nil && fe.reason == "" && fe.port == q && fe.proven
+}
+
+// ownFarEnd returns where the rows of key on port p lead, taken without the
+// rows of any other record; nil when key has no row there, or when p has
+// several neighbors and so no link.
+func (m *matcher) ownFarEnd(key string, p port) *farEnd {
+	at := keyPort{key, p}
+	if fe, ok := m.ownFar[at]; ok {
+		return fe
+	}
+	var fe *farEnd
+	ns := m.neighborsOf(p)
+	switch {
+	case len(ns) != 1 || !slices.ContainsFunc(ns[0].rows, func(r rowRef) bool { return r.key == key }):
+	case !slices.ContainsFunc(ns[0].rows, func(r rowRef) bool { return r.key != key }):
+		fe = m.farEnd(ns[0])
+	default:
+		// Another read of the device joined the neighbor: its rows may be old,
+		// and their names must not stand for this read's.
+		v := m.view(key)
+		var own *neighbor
+		for _, r := range ns[0].rows {
+			if r.key != key {
+				continue
+			}
+			if own == nil {
+				own = newNeighbor(v.rows[r.i])
+				own.placed, own.port = true, p
+			}
+			own.add(r, v.rows[r.i])
+		}
+		fe = m.findFarEnd(own)
+	}
+	m.ownFar[at] = fe
+	return fe
 }
 
 func (m *matcher) view(key string) *view {
@@ -690,16 +770,19 @@ func (m *matcher) byPortID(rec *Record, pid ID) hit {
 	return noHit
 }
 
-// farDevice returns the records of the device a neighbor leads to.
-func (m *matcher) farDevice(n *neighbor) ([]string, string) {
+// farDevice returns the records of the device a neighbor leads to, and
+// whether its chassis ID found them as a MAC: the device's own chassis ID or
+// the MAC of one of its interfaces.
+func (m *matcher) farDevice(n *neighbor) ([]string, bool, string) {
 	id := n.heard.ChassisID
 	var keys []string
+	byMAC := false
 	if id != nil {
-		if keys = m.s.keysWithChassisID(*id); len(keys) == 0 {
-			if mac, ok := id.MAC(ChassisSubtypeMAC); ok {
-				keys = m.s.keysWithMAC(mac)
-			}
+		mac, isMAC := id.MAC(ChassisSubtypeMAC)
+		if keys = m.s.keysWithChassisID(*id); len(keys) == 0 && isMAC {
+			keys = m.s.keysWithMAC(mac)
 		}
+		byMAC = isMAC && len(keys) > 0
 	}
 	if len(keys) == 0 {
 		var named []string
@@ -714,16 +797,29 @@ func (m *matcher) farDevice(n *neighbor) ([]string, string) {
 			}
 		}
 		if len(named) > 0 && len(keys) == 0 {
-			return nil, ReasonChassisIDMismatch
+			return nil, false, ReasonChassisIDMismatch
 		}
 	}
 	switch {
 	case len(keys) == 0:
-		return nil, ReasonDeviceNotFound
+		return nil, false, ReasonDeviceNotFound
 	case !m.copies(keys):
-		return nil, ReasonDeviceAmbiguous
+		return nil, false, ReasonDeviceAmbiguous
 	}
-	return keys, ""
+	return keys, byMAC, ""
+}
+
+// namesAgree reports whether every system name a neighbor gives is a name of
+// the device the records hold, by the device name rule. A device with no
+// names gives nothing to disagree with.
+func (m *matcher) namesAgree(heard, keys []string) bool {
+	var names []string
+	for _, key := range keys {
+		names = append(names, m.s.record(key).Names...)
+	}
+	return len(names) == 0 || !slices.ContainsFunc(heard, func(h string) bool {
+		return !slices.ContainsFunc(names, func(name string) bool { return DeviceNamesMatch(name, h) })
+	})
 }
 
 // gaveChassisID reports whether a record, or any record that has one of its
@@ -829,11 +925,11 @@ func (m *matcher) farEnd(n *neighbor) *farEnd {
 }
 
 func (m *matcher) findFarEnd(n *neighbor) *farEnd {
-	keys, reason := m.farDevice(n)
+	keys, byMAC, reason := m.farDevice(n)
 	if reason != "" {
 		return &farEnd{reason: reason}
 	}
-	var fe farEnd
+	fe := farEnd{proven: byMAC && m.namesAgree(n.heard.SystemNames, keys)}
 	found := 0
 	for _, key := range keys {
 		rec := m.s.record(key)
@@ -1056,33 +1152,6 @@ func (m *matcher) claimsIn(v *view) map[port][]*candidate {
 		}
 	}
 	return v.claims
-}
-
-// portElsewhere reports whether a record other than key has p as a port. The
-// index is read directly: a lookup through keysWithInterface would read the
-// record of key, whose interfaces may be many.
-func (m *matcher) portElsewhere(key string, p port) bool {
-	for k := range m.s.index[lookup{kind: interfaceIndex, text: p.device, name: p.name}] {
-		if k != key && m.portsOf(k)[p] {
-			return true
-		}
-	}
-	return false
-}
-
-// portsOf returns the ports of a record.
-func (m *matcher) portsOf(key string) map[port]bool {
-	if ps, ok := m.portsOfKey[key]; ok {
-		return ps
-	}
-	ps := map[port]bool{}
-	for _, f := range m.s.record(key).Interfaces {
-		if CanCable(f.Type) {
-			ps[port{f.Device, f.Name}] = true
-		}
-	}
-	m.portsOfKey[key] = ps
-	return ps
 }
 
 // hearersOf returns the records whose rows may lead to the device of key.

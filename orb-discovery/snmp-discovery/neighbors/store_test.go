@@ -2,7 +2,9 @@ package neighbors
 
 import (
 	"cmp"
+	"encoding/binary"
 	"fmt"
+	"hash/fnv"
 	"maps"
 	"math/rand/v2"
 	"runtime"
@@ -19,15 +21,35 @@ import (
 func noParent(string) string { return "" }
 
 // testRecord is a read of a device with one port that hears each of hears,
-// a system name and a port, on that port.
+// a system name and a port, on that port. The rows give the chassis ID the
+// read of the device they name gives as its own.
 func testRecord(device, name, port, mac string, payload any, hears ...[2]string) Record {
 	rec := Record{
 		Names:      []string{name},
+		ChassisID:  chassisOf(name),
 		LLDPRead:   true,
 		Interfaces: []Interface{{Device: device, Name: port, Type: "1000base-t", MAC: mac, Payload: payload}},
 	}
 	for _, h := range hears {
-		rec.Neighbors = append(rec.Neighbors, Neighbor{LocalPort: port, SystemName: h[0], PortID: &ID{Value: h[1]}})
+		rec.Neighbors = append(rec.Neighbors, Neighbor{
+			LocalPort: port, ChassisID: chassisOf(h[0]), SystemName: h[0], PortID: &ID{Value: h[1]},
+		})
+	}
+	return rec
+}
+
+// chassisOf is the chassis ID of the device named name: a MAC made from the
+// name.
+func chassisOf(name string) *ID {
+	h := fnv.New32a()
+	h.Write([]byte(name))
+	return &ID{Subtype: ChassisSubtypeMAC, Value: string(binary.BigEndian.AppendUint32([]byte{0x02, 0x00}, h.Sum32()))}
+}
+
+// withoutChassisIDs is rec with rows that give no chassis ID.
+func withoutChassisIDs(rec Record) Record {
+	for i := range rec.Neighbors {
+		rec.Neighbors[i].ChassisID = nil
 	}
 	return rec
 }
@@ -94,10 +116,10 @@ func TestPutReturnsLinkWithSecondEnd(t *testing.T) {
 func TestPutReplacesRecord(t *testing.T) {
 	s := NewStore(noParent, Options{})
 	s.Put("t1", recordA(nil, hearsB))
-	require.Equal(t, []ends{abOneEnd}, linksOf(s.Put("t2", recordB(nil))))
+	require.Equal(t, []ends{abBothEnds}, linksOf(s.Put("t2", recordB(nil, hearsA))))
 
-	s.Put("t1", recordA(nil))
-	assert.Empty(t, s.Match("t2").Links)
+	assert.Empty(t, s.Put("t1", recordA(nil)).Links)
+	assert.Equal(t, []ends{abOneEnd}, linksOf(s.Match("t2")))
 }
 
 // Two records of one device that find the heard port on different
@@ -117,14 +139,14 @@ func TestCopiesThatFindTwoPortsGiveNoCable(t *testing.T) {
 // Two records of one device that hear a neighbor without a chassis ID
 // differently hear two neighbors.
 func TestCopiesJoinOnlyEqualRowsWithoutChassisID(t *testing.T) {
-	otherPort := recordA(nil, [2]string{"sw-b", "Ethernet8"})
-	otherDesc := recordA(nil, hearsB)
+	otherPort := withoutChassisIDs(recordA(nil, [2]string{"sw-b", "Ethernet8"}))
+	otherDesc := withoutChassisIDs(recordA(nil, hearsB))
 	otherDesc.Neighbors[0].PortDesc = "to sw-a"
 	for name, copyOfA := range map[string]Record{"port id": otherPort, "description": otherDesc} {
 		t.Run(name, func(t *testing.T) {
 			s := NewStore(noParent, Options{})
 			s.Put("t2", recordB(nil))
-			s.Put("t1", recordA(nil, hearsB))
+			s.Put("t1", withoutChassisIDs(recordA(nil, hearsB)))
 
 			res := s.Put("t4", copyOfA)
 			assert.Empty(t, res.Links)
@@ -292,9 +314,11 @@ func TestAOneEndLinkWaitsWhenUnplacedRowsHearItsNearPortAndAParallelOne(t *testi
 	res := s.Put("t1", devA.read(map[string]Neighbor{"Ethernet1": devB.on("Ethernet1"), "Ethernet2": devC.on("Ethernet2")}))
 	assert.Empty(t, res.Links)
 
-	// B's end moves to C's Ethernet1, then C is read.
+	// B's end moves to C's Ethernet1, then C is read. Its rows on no port prove
+	// nothing; A's row on Ethernet2 sends the link to C.
 	res = s.Put("t3", unplacedRead(devC, devA.on("Ethernet1"), devA.on("Ethernet2")))
-	assert.Equal(t, []ends{aToC}, linksOf(res))
+	assert.Empty(t, res.Links)
+	assert.Equal(t, []ends{aToC}, linksOf(s.Match("t1")))
 
 	// B is read, its Ethernet1 silent.
 	res = s.Put("t2", devB.read(nil))
@@ -931,7 +955,7 @@ func hearer(i int, name, port string) Record {
 		rec.Interfaces = append(rec.Interfaces, Interface{Device: device, Name: local, Type: "1000base-t"})
 		row := Neighbor{LocalPort: local, SystemName: fmt.Sprintf("out-%04d-%02d", i, p), PortID: &ID{Value: "Ethernet1"}}
 		if p == 1 {
-			row.SystemName, row.PortID = name, &ID{Value: port}
+			row.ChassisID, row.SystemName, row.PortID = chassisOf(name), name, &ID{Value: port}
 		}
 		rec.Neighbors = append(rec.Neighbors, row)
 	}
@@ -941,7 +965,7 @@ func hearer(i int, name, port string) Record {
 // coreRecord is a read of a device with ports Ethernet1 to Ethernet<ports> and
 // virtual sub-interfaces of them, which no cable can end on.
 func coreRecord(ports, virtual int) Record {
-	rec := Record{Names: []string{"sw-core"}, LLDPRead: true}
+	rec := Record{Names: []string{"sw-core"}, ChassisID: chassisOf("sw-core"), LLDPRead: true}
 	for p := 1; p <= ports; p++ {
 		rec.Interfaces = append(rec.Interfaces, Interface{Device: "dev-core", Name: fmt.Sprintf("Ethernet%d", p), Type: "1000base-t"})
 	}
@@ -955,15 +979,17 @@ func coreRecord(ports, virtual int) Record {
 }
 
 // Two reads of one device that disagree on whether an interface is a port:
-// the read that does not take it for one still returns the link the other
-// read's port makes.
+// the read that does not take it for one places no row on it and sends
+// nothing, and the read that does still sends the link its row proves.
 func TestALinkStaysOnAnInterfaceAnotherReadTakesForAPort(t *testing.T) {
 	s := NewStore(noParent, Options{})
 	s.Put("t1", recordA(nil, hearsB))
 	s.Put("t2", recordB(nil))
-	virtual := recordA(nil)
+	virtual := recordA(nil, hearsB)
 	virtual.Interfaces[0].Type = "virtual"
-	assert.Equal(t, []ends{abOneEnd}, linksOf(s.Put("t4", virtual)))
+	res := s.Put("t4", virtual)
+	assert.Empty(t, res.Links)
+	assert.Equal(t, []string{"Ethernet1 " + ReasonLocalPortNotSent}, reasonsOf(res))
 	assert.Equal(t, []ends{abOneEnd}, linksOf(s.Match("t1")))
 }
 
@@ -976,9 +1002,12 @@ func TestPutWorkDoesNotGrowWithInterfacesNoCableEndsOn(t *testing.T) {
 			s.Put(fmt.Sprintf("h%04d", h), hearer(h, "sw-core", fmt.Sprintf("Ethernet%d", h+1)))
 		}
 		s.examined = 0
-		res := s.Put("core", coreRecord(4, virtual))
-		require.Len(t, res.Links, 4, "the first four hearers each make a link")
-		return s.examined
+		s.Put("core", coreRecord(4, virtual))
+		examined := s.examined
+		for h := range 4 {
+			require.Len(t, s.Match(fmt.Sprintf("h%04d", h)).Links, 1, "each of the first four hearers makes a link")
+		}
+		return examined
 	}
 	few, many := examined(4), examined(4000)
 	assert.Equal(t, few, many, "a Put with 4 virtual interfaces examined %d records, with 4000 examined %d", few, many)
@@ -988,18 +1017,24 @@ func TestPutWorkDoesNotGrowWithInterfacesNoCableEndsOn(t *testing.T) {
 // as their square, with a port of the device for each. The device is read
 // last, so the store is built without matching against it.
 func TestPutWorkGrowsWithTheHearers(t *testing.T) {
-	put := func(n int) func() Result {
+	build := func(n int) (*Store, Record) {
 		s := NewStore(noParent, Options{})
 		for h := range n {
 			s.Put(fmt.Sprintf("h%04d", h), hearer(h, "sw-core", fmt.Sprintf("Ethernet%d", h+1)))
 		}
-		core := coreRecord(n, 0)
-		return func() Result { return s.Put("core", core) }
+		return s, coreRecord(n, 0)
 	}
-	res := put(8)()
-	require.Len(t, res.Links, 8)
-	assert.Equal(t, ConfirmedOneEnd, res.Links[0].Confirmed)
-	assertLinearPuts(t, put, 256)
+	s, core := build(8)
+	s.Put("core", core)
+	for h := range 8 {
+		links := s.Match(fmt.Sprintf("h%04d", h)).Links
+		require.Len(t, links, 1)
+		assert.Equal(t, ConfirmedOneEnd, links[0].Confirmed)
+	}
+	assertLinearPuts(t, func(n int) func() Result {
+		s, core := build(n)
+		return func() Result { return s.Put("core", core) }
+	}, 256)
 }
 
 // claimsByScan finds the claims on a port by walking every row of the records

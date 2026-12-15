@@ -942,32 +942,33 @@ func TestNoCableWhenOptionOff(t *testing.T) {
 }
 
 // A link only one end reports gets a cable by default, and none when the
-// policy asks for both ends.
+// policy asks for both ends. The read of the end that hears it sends it, once
+// the other device is known.
 func TestRequireBothEnds(t *testing.T) {
 	rows := func() map[string]map[string]snmp.PDU {
-		return map[string]map[string]snmp.PDU{
-			hostA: swA(),
-			hostB: lldpAgent("sw-b", "", lldpPort{ifIndex: 7, name: "Ethernet7", mac: macB7}),
-		}
+		return map[string]map[string]snmp.PDU{hostA: swA(), hostB: silentSwB()}
 	}
 	t.Run("default", func(t *testing.T) {
 		lab := newCableLab(t, cablePolicy("", bothTargets), rows())
-		lab.read(0)
 		lab.read(1)
+		lab.read(0)
 		assert.Len(t, cablesIn(lab.client.recorded()...), 1)
 	})
 	t.Run("both ends required", func(t *testing.T) {
 		lab := newCableLab(t, cablePolicy("\n        cables_require_both_ends: true", bothTargets), rows())
-		lab.read(0)
 		lab.read(1)
+		lab.read(0)
 		assert.Empty(t, cablesIn(lab.client.recorded()...))
 	})
 }
 
 // A device whose neighbor walk failed is sent as today, and its ports can
-// still be the far end of a link another device reports.
+// still be the far end of a link another device reports: without the walk its
+// own chassis ID is unknown, so the row proves it by the MAC of one of its
+// ports, which the device pass read.
 func TestUnreadNeighborDataStillGivesAFarEnd(t *testing.T) {
-	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostB: swB()})
+	byPortMAC := swB(lldpPort{ifIndex: 7, name: "Ethernet7", mac: macB7, hears: []lldpHeard{heard("sw-a", macA1, "Ethernet1")}})
+	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostB: byPortMAC})
 	lab.agents.set(hostA, &scriptedWalker{rowWalker: rowWalker{rows: swA()}, script: map[string]walkScript{
 		oidLLDP: {err: errors.New("neighbor walk refused")},
 	}})
@@ -1101,9 +1102,9 @@ func TestRefusedCablesKeepTheDevice(t *testing.T) {
 	client := &answeringClient{answer: rejectCables}
 	lab.r.client = client
 
-	lab.read(0)
+	lab.read(1)
 	lab.logs.Reset()
-	run := lab.read(1)
+	run := lab.read(0)
 	assert.Equal(t, RunStatusCompleted, run.Status)
 	assert.Len(t, cablesIn(client.recorded()...), 1, "the cable was offered")
 
@@ -1118,11 +1119,13 @@ func TestRefusedCablesKeepTheDevice(t *testing.T) {
 	assert.InDelta(t, 0, lines[0]["one_end"], 0)
 	assert.Empty(t, recordsWithMessage(t, lab.logs, oneEndLine))
 
+	// sw-b now hears sw-a too: its read proves the link to sw-a's record.
+	lab.agents.set(hostB, &rowWalker{rows: swB()})
 	accepting := &recordingClient{}
 	lab.r.client = accepting
-	lab.read(0)
+	lab.read(1)
 	cables := cablesIn(accepting.recorded()...)
-	require.Len(t, cables, 1, "sw-b's record was kept")
+	require.Len(t, cables, 1, "sw-a's record was kept")
 	assert.Equal(t, [2]string{"sw-a/Ethernet1", "sw-b/Ethernet7"}, endNames(t, cables[0]))
 }
 
