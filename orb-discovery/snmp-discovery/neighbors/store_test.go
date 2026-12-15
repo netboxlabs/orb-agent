@@ -511,6 +511,11 @@ func timedPuts(put func(rows int) func() Result, rows, n int) time.Duration {
 // Puts of a 64th of the rows take about as long as one Put of them all. Both
 // sides span the same time, so a loaded host slows both alike. Each shape
 // builds a store of rows rows and returns the Put to time.
+//
+// The shapes put the rows on one port or on no port. Rows spread one per port
+// over thousands of ports still cost rows times ports, through localPort,
+// neighborsOf and the record check in keysWithInterface; that is known and
+// not measured here.
 func TestPutWorkGrowsWithTheRows(t *testing.T) {
 	chassis := func(i int) *ID { return &ID{Subtype: 7, Value: fmt.Sprintf("chassis-%05d", i)} }
 	shapes := []struct {
