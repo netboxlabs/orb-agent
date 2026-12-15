@@ -131,13 +131,21 @@ func lookupsOf(rec *Record) []lookup {
 			ls = append(ls, lookup{kind: macIndex, text: mac})
 		}
 	}
-	for _, row := range rec.Neighbors {
-		if row.ChassisID != nil {
-			ls = append(ls, idLookups(heardIDIndex, heardMACIndex, *row.ChassisID)...)
+	// Rows on no port are filed too: they still say which port was heard.
+	for _, rows := range [2][]Neighbor{rec.Neighbors, rec.Unplaced} {
+		for _, row := range rows {
+			if row.ChassisID != nil {
+				ls = append(ls, idLookups(heardIDIndex, heardMACIndex, *row.ChassisID)...)
+			}
+			ls = append(ls, nameFilings(heardNameIndex, heardNameCutIndex, row.SystemName)...)
 		}
-		ls = append(ls, nameFilings(heardNameIndex, heardNameCutIndex, row.SystemName)...)
 	}
 	return ls
+}
+
+// hasRow reports whether a row of rec, on a port or on none, is one keep accepts.
+func hasRow(rec *Record, keep func(Neighbor) bool) bool {
+	return slices.ContainsFunc(rec.Neighbors, keep) || slices.ContainsFunc(rec.Unplaced, keep)
 }
 
 // idLookups returns the value of a chassis ID and, when it is one, its MAC:
@@ -244,7 +252,7 @@ func (s *Store) keysWithDevice(device string) []string {
 // keysHearingID returns the records with a row whose chassis ID is id.
 func (s *Store) keysHearingID(id ID) []string {
 	return s.keysWhere(idLookups(heardIDIndex, heardMACIndex, id), func(r *Record) bool {
-		return slices.ContainsFunc(r.Neighbors, func(n Neighbor) bool {
+		return hasRow(r, func(n Neighbor) bool {
 			return n.ChassisID != nil && SameID(*n.ChassisID, id, ChassisSubtypeMAC)
 		})
 	})
@@ -253,7 +261,7 @@ func (s *Store) keysHearingID(id ID) []string {
 // keysHearingMAC returns the records with a row whose chassis ID is this MAC.
 func (s *Store) keysHearingMAC(mac string) []string {
 	return s.keysWhere([]lookup{{kind: heardMACIndex, text: mac}}, func(r *Record) bool {
-		return slices.ContainsFunc(r.Neighbors, func(n Neighbor) bool {
+		return hasRow(r, func(n Neighbor) bool {
 			if n.ChassisID == nil {
 				return false
 			}
@@ -267,6 +275,6 @@ func (s *Store) keysHearingMAC(mac string) []string {
 // name by the device name rule.
 func (s *Store) keysHearingName(name string) []string {
 	return s.keysWhere(nameLookups(heardNameIndex, heardNameCutIndex, name), func(r *Record) bool {
-		return slices.ContainsFunc(r.Neighbors, func(n Neighbor) bool { return DeviceNamesMatch(n.SystemName, name) })
+		return hasRow(r, func(n Neighbor) bool { return DeviceNamesMatch(n.SystemName, name) })
 	})
 }
