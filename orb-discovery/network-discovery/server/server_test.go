@@ -49,7 +49,7 @@ func TestServerConfigureAndStart(t *testing.T) {
 	err := metrics.SetupMetricsExport(ctx, logger, "localhost:4317", 10)
 	assert.NoError(t, err, "metrics.SetupMetricsExport should not return an error")
 
-	srv := server.NewServer("localhost", 8080, logger, policyManager, "1.0.0")
+	srv := server.NewServer("localhost", 0, logger, policyManager, "1.0.0")
 	serverErrCh := srv.Start()
 	t.Cleanup(func() {
 		srv.Stop()
