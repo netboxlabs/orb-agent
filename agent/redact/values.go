@@ -575,14 +575,29 @@ func quotedForms(v string) []string {
 		add(strings.TrimSuffix(b.String(), "\n"))
 	}
 	for _, escapeSingle := range []bool{true, false} {
-		for _, keepUnassigned := range []bool{false, true} {
-			if repr := pythonRepr(v, escapeSingle, keepUnassigned); !slices.Contains(forms, repr) {
+		for _, py := range []pythonUnicode{pythonSameUnicode, pythonNewerUnicode, pythonOlderUnicode} {
+			if repr := pythonRepr(v, escapeSingle, py); !slices.Contains(forms, repr) {
 				forms = append(forms, repr)
 			}
 		}
 	}
 	return forms
 }
+
+// pythonUnicode is the Unicode version of the Python whose repr a form
+// matches, next to Go's tables.
+type pythonUnicode int
+
+const (
+	// pythonSameUnicode assigns the characters Go's tables assign.
+	pythonSameUnicode pythonUnicode = iota
+	// pythonNewerUnicode also assigns characters Go's tables don't yet, and
+	// prints them.
+	pythonNewerUnicode
+	// pythonOlderUnicode lacks the characters Unicode 17 added, Python 3.14's
+	// Unicode 16, and escapes them.
+	pythonOlderUnicode
+)
 
 // assigned are the categories of every character Go's Unicode tables assign:
 // unicode.C also holds the code points they don't, so its parts are named.
@@ -596,10 +611,11 @@ var assigned = []*unicode.RangeTable{unicode.L, unicode.M, unicode.N, unicode.P,
 // \r and \t by name, and a character it does not print by its code: \xNN,
 // \uNNNN or \UNNNNNNNN. Python prints what Go's unicode.IsPrint does, the
 // space alone among spaces, for the characters both their Unicode versions
-// assign. A newer Python prints characters Go's tables don't assign yet, which
-// keepUnassigned keeps as they are. A byte that is no UTF-8, which no Python
+// assign. py says which Python: a newer one prints characters Go's tables
+// don't assign yet, which it keeps as they are, and an older one escapes the
+// characters Unicode 17 added. A byte that is no UTF-8, which no Python
 // string holds, is kept.
-func pythonRepr(v string, escapeSingle, keepUnassigned bool) string {
+func pythonRepr(v string, escapeSingle bool, py pythonUnicode) string {
 	var b strings.Builder
 	for i, r := range v {
 		switch {
@@ -615,7 +631,8 @@ func pythonRepr(v string, escapeSingle, keepUnassigned bool) string {
 			b.WriteString(`\t`)
 		case r == utf8.RuneError && !strings.HasPrefix(v[i:], string(utf8.RuneError)):
 			b.WriteByte(v[i])
-		case unicode.IsPrint(r), keepUnassigned && !unicode.In(r, assigned...):
+		case unicode.IsPrint(r) && (py != pythonOlderUnicode || !unicode.Is(unicode17Added, r)),
+			py == pythonNewerUnicode && !unicode.In(r, assigned...):
 			b.WriteRune(r)
 		case r < 0x100:
 			fmt.Fprintf(&b, `\x%02x`, r)
