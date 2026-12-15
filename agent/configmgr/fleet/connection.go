@@ -2,6 +2,8 @@ package fleet
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -176,6 +178,11 @@ type ConnectionDetails struct {
 	Topics   TokenResponseTopics
 	ClientID string
 	Zone     string
+	// SkipTLS connects without verifying the broker's certificate.
+	SkipTLS bool
+	// RootCAs is what the broker's certificate is verified against; the
+	// system roots when nil.
+	RootCAs *x509.CertPool
 }
 
 // MQTTConnector defines the interface for MQTT connection operations.
@@ -381,7 +388,10 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 	connection.startDispatchWorker()
 
 	cfg := autopaho.ClientConfig{
-		ServerUrls:                    []*url.URL{serverURL},
+		ServerUrls: []*url.URL{serverURL},
+		// The broker is Fleet's, as the token endpoint is, so it is verified
+		// the way that is: skip_tls and ca_bundle cover both.
+		TlsCfg:                        &tls.Config{InsecureSkipVerify: details.SkipTLS, RootCAs: details.RootCAs}, //nolint:gosec // opt-in via skip_tls
 		KeepAlive:                     30,
 		CleanStartOnInitialConnection: true,
 		ConnectTimeout:                10 * time.Second,

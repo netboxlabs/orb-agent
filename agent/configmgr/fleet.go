@@ -2,6 +2,7 @@ package configmgr
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -54,8 +55,12 @@ type FleetConfigManager struct {
 	// concurrently by the reset goroutine and the reconnect worker.
 	connMu            sync.RWMutex
 	connectionDetails fleet.ConnectionDetails
-	monitorCtx        context.Context
-	monitorCancel     context.CancelFunc
+	// rootCAs is the Fleet source's ca_bundle, which the token endpoint's and
+	// the MQTT broker's certificates are verified against; the system roots
+	// when nil. Start sets it, before anything reads it.
+	rootCAs       *x509.CertPool
+	monitorCtx    context.Context
+	monitorCancel context.CancelFunc
 	// connCtx/connCancel control the MQTT connection lifetime independently of
 	// monitorCtx. monitorCtx cancellation stops background workers; connCtx is
 	// only cancelled after Disconnect() in Stop(), ensuring the heartbeat goroutine
@@ -346,6 +351,21 @@ func (fleetManager *FleetConfigManager) Start(ctx context.Context, cfg config.Co
 		return err
 	}
 
+	cfg.OrbAgent.ConfigManager.Sources.Fleet.CABundle, err = config.ResolveEnv(cfg.OrbAgent.ConfigManager.Sources.Fleet.CABundle)
+	if err != nil {
+		return err
+	}
+	// A bundle that cannot be read is a fault in the config, which no retry
+	// mends, so it fails the start here.
+	fleetManager.rootCAs, err = fleet.LoadCABundle(cfg.OrbAgent.ConfigManager.Sources.Fleet.CABundle)
+	if err != nil {
+		return err
+	}
+	fleetManager.authTokenManager.SetRootCAs(fleetManager.rootCAs)
+	if cfg.OrbAgent.ConfigManager.Sources.Fleet.SkipTLS {
+		fleetManager.logger.Warn("fleet: TLS certificate verification disabled via skip_tls, for the token endpoint and the MQTT broker")
+	}
+
 	fleetManager.logger.Info("starting fleet config manager",
 		"token_url", cfg.OrbAgent.ConfigManager.Sources.Fleet.TokenURL,
 		"client_id", cfg.OrbAgent.ConfigManager.Sources.Fleet.ClientID)
@@ -525,6 +545,8 @@ func (fleetManager *FleetConfigManager) startConnection(ctx context.Context, cfg
 		Topics:   *topics,
 		ClientID: cfg.OrbAgent.ConfigManager.Sources.Fleet.ClientID,
 		Zone:     jwtClaims.Zone,
+		SkipTLS:  cfg.OrbAgent.ConfigManager.Sources.Fleet.SkipTLS,
+		RootCAs:  fleetManager.rootCAs,
 	}
 	configYaml, err := fleetManager.configToSafeString(cfg)
 	if err != nil {
@@ -865,6 +887,8 @@ func (fleetManager *FleetConfigManager) refreshAndReconnect(ctx context.Context,
 		Topics:   *topics,
 		ClientID: fleetManager.config.OrbAgent.ConfigManager.Sources.Fleet.ClientID,
 		Zone:     jwtClaims.Zone,
+		SkipTLS:  fleetManager.config.OrbAgent.ConfigManager.Sources.Fleet.SkipTLS,
+		RootCAs:  fleetManager.rootCAs,
 	}
 
 	// Store updated connection details under write lock so the reset goroutine and

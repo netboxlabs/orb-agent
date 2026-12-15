@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -36,6 +37,7 @@ type AuthTokenManager struct {
 	logger         *slog.Logger
 	tokenURL       string
 	skipTLS        bool
+	rootCAs        *x509.CertPool
 	timeout        time.Duration
 	clientID       string
 	clientSecret   string
@@ -48,6 +50,14 @@ func NewAuthTokenManager(logger *slog.Logger) *AuthTokenManager {
 	return &AuthTokenManager{
 		logger: logger,
 	}
+}
+
+// SetRootCAs sets what the token endpoint's certificate is verified against;
+// the system roots when nil.
+func (fleetManager *AuthTokenManager) SetRootCAs(rootCAs *x509.CertPool) {
+	fleetManager.mu.Lock()
+	fleetManager.rootCAs = rootCAs
+	fleetManager.mu.Unlock()
 }
 
 // TokenResponse is the response from the auth token endpoint
@@ -91,11 +101,15 @@ func (fleetManager *AuthTokenManager) GetToken(ctx context.Context, tokenURL str
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
+	fleetManager.mu.RLock()
+	rootCAs := fleetManager.rootCAs
+	fleetManager.mu.RUnlock()
+
 	// HTTP client with configurable timeout and TLS settings
 	httpClient := &http.Client{
 		Timeout: timeout,
 		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: skipTLS},
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: skipTLS, RootCAs: rootCAs}, //nolint:gosec // opt-in via skip_tls
 		},
 	}
 
