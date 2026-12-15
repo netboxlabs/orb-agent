@@ -2,6 +2,7 @@ package neighbors
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"runtime"
 	"slices"
@@ -542,26 +543,300 @@ func TestPutWorkGrowsWithTheRows(t *testing.T) {
 			},
 		},
 	}
-	// Linear work gives a ratio near 1, a scan put back 16 or more.
-	const few, puts, bound = MaxRemoteRows / 64, 64, 5.0
 	for _, sh := range shapes {
 		t.Run(sh.name, func(t *testing.T) {
-			sh.check(t, sh.put(few)(), few)
-
-			var small, large time.Duration
-			ratio := bound
-			// A loaded host can skew one measure, while a scan is over the bound every time.
-			for try := 0; try < 3 && ratio >= bound; try++ {
-				small, large = timedPuts(sh.put, few, puts), timedPuts(sh.put, MaxRemoteRows, 1)
-				for range 2 {
-					small = min(small, timedPuts(sh.put, few, puts))
-					large = min(large, timedPuts(sh.put, MaxRemoteRows, 1))
-				}
-				ratio = float64(large) / float64(small)
-			}
-			assert.Less(t, ratio, bound, "one Put of %d rows took %v, %d Puts of %d rows took %v", MaxRemoteRows, large, puts, few, small)
+			sh.check(t, sh.put(MaxRemoteRows/64)(), MaxRemoteRows/64)
+			assertLinearPuts(t, sh.put, MaxRemoteRows)
 		})
 	}
+}
+
+// assertLinearPuts checks that 64 Puts of a 64th of many take about as long
+// as one Put of many. Linear work gives a ratio near 1, a scan put back about
+// 10 or more.
+func assertLinearPuts(t *testing.T, put func(n int) func() Result, many int) {
+	t.Helper()
+	const puts, bound = 64, 5.0
+	few := many / puts
+	var small, large time.Duration
+	ratio := bound
+	// A loaded host can skew one measure, while a scan is over the bound every time.
+	for try := 0; try < 3 && ratio >= bound; try++ {
+		small, large = timedPuts(put, few, puts), timedPuts(put, many, 1)
+		for range 2 {
+			small = min(small, timedPuts(put, few, puts))
+			large = min(large, timedPuts(put, many, 1))
+		}
+		ratio = float64(large) / float64(small)
+	}
+	assert.Less(t, ratio, bound, "one Put of %d took %v, %d Puts of %d took %v", many, large, puts, few, small)
+}
+
+// hearer is a read of a device with 48 ports: the first hears the port named
+// port of the device named name, the others hear devices outside the store.
+func hearer(i int, name, port string) Record {
+	device := fmt.Sprintf("dev-h%04d", i)
+	rec := Record{Names: []string{fmt.Sprintf("sw-h%04d", i)}, LLDPRead: true}
+	for p := 1; p <= 48; p++ {
+		local := fmt.Sprintf("Ethernet%d", p)
+		rec.Interfaces = append(rec.Interfaces, Interface{Device: device, Name: local, Type: "1000base-t"})
+		row := Neighbor{LocalPort: local, SystemName: fmt.Sprintf("out-%04d-%02d", i, p), PortID: &ID{Value: "Ethernet1"}}
+		if p == 1 {
+			row.SystemName, row.PortID = name, &ID{Value: port}
+		}
+		rec.Neighbors = append(rec.Neighbors, row)
+	}
+	return rec
+}
+
+// coreRecord is a read of a device with ports Ethernet1 to Ethernet<ports> and
+// virtual sub-interfaces of them, which no cable can end on.
+func coreRecord(ports, virtual int) Record {
+	rec := Record{Names: []string{"sw-core"}, LLDPRead: true}
+	for p := 1; p <= ports; p++ {
+		rec.Interfaces = append(rec.Interfaces, Interface{Device: "dev-core", Name: fmt.Sprintf("Ethernet%d", p), Type: "1000base-t"})
+	}
+	for i := range virtual {
+		parent := fmt.Sprintf("Ethernet%d", i%ports+1)
+		rec.Interfaces = append(rec.Interfaces, Interface{
+			Device: "dev-core", Name: fmt.Sprintf("%s.%d", parent, i+1), Type: "virtual", Parent: parent,
+		})
+	}
+	return rec
+}
+
+// Two reads of one device that disagree on whether an interface is a port:
+// the read that does not take it for one still returns the link the other
+// read's port makes.
+func TestALinkStaysOnAnInterfaceAnotherReadTakesForAPort(t *testing.T) {
+	s := NewStore(noParent, Options{})
+	s.Put("t1", recordA(nil, hearsB))
+	s.Put("t2", recordB(nil))
+	virtual := recordA(nil)
+	virtual.Interfaces[0].Type = "virtual"
+	assert.Equal(t, []ends{abOneEnd}, linksOf(s.Put("t4", virtual)))
+	assert.Equal(t, []ends{abOneEnd}, linksOf(s.Match("t1")))
+}
+
+// A Put of a record reads as many records whether it has few interfaces that
+// cannot be cabled or many: no link can end on one, so none is looked up.
+func TestPutWorkDoesNotGrowWithInterfacesNoCableEndsOn(t *testing.T) {
+	examined := func(virtual int) int {
+		s := NewStore(noParent, Options{})
+		for h := range 50 {
+			s.Put(fmt.Sprintf("h%04d", h), hearer(h, "sw-core", fmt.Sprintf("Ethernet%d", h+1)))
+		}
+		s.examined = 0
+		res := s.Put("core", coreRecord(4, virtual))
+		require.Len(t, res.Links, 4, "the first four hearers each make a link")
+		return s.examined
+	}
+	few, many := examined(4), examined(4000)
+	assert.Equal(t, few, many, "a Put with 4 virtual interfaces examined %d records, with 4000 examined %d", few, many)
+}
+
+// A Put of a device that many records hear grows with them as they do, not
+// as their square, with a port of the device for each. The device is read
+// last, so the store is built without matching against it.
+func TestPutWorkGrowsWithTheHearers(t *testing.T) {
+	put := func(n int) func() Result {
+		s := NewStore(noParent, Options{})
+		for h := range n {
+			s.Put(fmt.Sprintf("h%04d", h), hearer(h, "sw-core", fmt.Sprintf("Ethernet%d", h+1)))
+		}
+		core := coreRecord(n, 0)
+		return func() Result { return s.Put("core", core) }
+	}
+	res := put(8)()
+	require.Len(t, res.Links, 8)
+	assert.Equal(t, ConfirmedOneEnd, res.Links[0].Confirmed)
+	assertLinearPuts(t, put, 256)
+}
+
+// claimsByScan finds the claims on a port by walking every row of the records
+// that have it and of their hearers, as the matcher once did.
+func claimsByScan(m *matcher, p port) []*candidate {
+	var cs []*candidate
+	looked := map[port]bool{}
+	for _, key := range m.s.keysWithInterface(p.device, p.name) {
+		for _, h := range append([]string{key}, m.hearersOf(key)...) {
+			v := m.view(h)
+			for _, idx := range v.local {
+				if idx == unresolved || looked[portOf(v.rec, idx)] {
+					continue
+				}
+				looked[portOf(v.rec, idx)] = true
+				c := m.candidate(portOf(v.rec, idx))
+				if c != nil && c.reason == "" && (c.near == p || c.far == p) {
+					cs = append(cs, c)
+				}
+			}
+		}
+	}
+	return cs
+}
+
+// claimTexts describes claims by their two ends, reason and confirmation, sorted.
+func claimTexts(cs []*candidate) []string {
+	var out []string
+	for _, c := range cs {
+		out = append(out, fmt.Sprintf("%s:%s -> %s:%s %q %s %s", c.near.device, c.near.name, c.far.device, c.far.name, c.reason, c.confirmed, c.why))
+	}
+	slices.Sort(out)
+	return out
+}
+
+// randomStore fills a store from a random wiring of a few devices: links that
+// both ends report, one end or neither, ports that hear two neighbors, stale
+// rows, rows that name a device by name alone, rows on no port, copies of a
+// device under its chassis ID or none, two devices under one chassis ID, and
+// one device that many records hear.
+func randomStore(rng *rand.Rand) *Store {
+	s := NewStore(noParent, Options{RequireBothEnds: rng.IntN(4) == 0})
+	const ports = 4
+	devices, hearers := 3+rng.IntN(4), 2+rng.IntN(12)
+	chassis := func(d int) *ID { return &ID{Subtype: ChassisSubtypeMAC, Value: fmt.Sprintf("00:00:5e:00:53:%02x", d)} }
+	portName := func(p int) string { return fmt.Sprintf("Ethernet%d", p) }
+	toward := func(d, p int) Neighbor {
+		row := Neighbor{SystemName: fmt.Sprintf("sw-%d", d), PortID: &ID{Subtype: PortSubtypeInterfaceName, Value: portName(p)}}
+		if rng.IntN(4) > 0 {
+			row.ChassisID = chassis(d)
+		}
+		return row
+	}
+	anyPort := func() (int, int) { return rng.IntN(devices + 1), 1 + rng.IntN(ports) } // device "devices" is outside the store
+
+	type end struct{ d, p int }
+	heard := map[end][]Neighbor{}
+	var all []end
+	for d := range devices {
+		for p := 1; p <= ports; p++ {
+			all = append(all, end{d, p})
+		}
+	}
+	rng.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })
+	for i := 0; i+1 < len(all); i += 2 {
+		a, b := all[i], all[i+1]
+		switch rng.IntN(10) {
+		case 0, 1, 2, 3:
+			heard[a] = append(heard[a], toward(b.d, b.p))
+			heard[b] = append(heard[b], toward(a.d, a.p))
+		case 4, 5, 6:
+			heard[a] = append(heard[a], toward(b.d, b.p))
+		case 7, 8:
+			heard[b] = append(heard[b], toward(a.d, a.p))
+		}
+	}
+	for _, e := range all {
+		if rng.IntN(6) == 0 {
+			heard[e] = append(heard[e], toward(anyPort()))
+		}
+	}
+
+	record := func(d int, copyOf bool) Record {
+		device := fmt.Sprintf("dev-%d", d)
+		rec := Record{Names: []string{fmt.Sprintf("sw-%d", d)}, LLDPRead: rng.IntN(8) > 0}
+		switch rng.IntN(6) {
+		case 0, 1, 2:
+			rec.ChassisID = chassis(d)
+		case 3:
+			if !copyOf {
+				rec.ChassisID = chassis((d + 1) % devices)
+			}
+		}
+		for p := 1; p <= ports; p++ {
+			rec.Interfaces = append(rec.Interfaces, Interface{Device: device, Name: portName(p), Type: "1000base-t", MAC: fmt.Sprintf("00005e53%02x%02x", d, p)})
+		}
+		rec.Interfaces = append(rec.Interfaces,
+			Interface{Device: device, Name: "Ethernet1.100", Type: "virtual", Parent: "Ethernet1"},
+			Interface{Device: device, Name: "Port-channel1", Type: "lag"})
+		if !rec.LLDPRead {
+			return rec
+		}
+		for p := 1; p <= ports; p++ {
+			for _, row := range heard[end{d, p}] {
+				if copyOf && rng.IntN(3) == 0 {
+					row = toward(anyPort()) // a stale row
+				}
+				row.LocalPort = portName(p)
+				rec.Neighbors = append(rec.Neighbors, row)
+			}
+		}
+		if rng.IntN(4) == 0 {
+			rec.Unplaced = append(rec.Unplaced, toward(anyPort()))
+		}
+		if rng.IntN(4) == 0 {
+			row := toward(anyPort())
+			row.LocalPort = "Ethernet9"
+			rec.Neighbors = append(rec.Neighbors, row)
+		}
+		return rec
+	}
+
+	puts := map[string]Record{}
+	for d := range devices {
+		puts[fmt.Sprintf("r%d", d)] = record(d, false)
+		if rng.IntN(4) == 0 {
+			puts[fmt.Sprintf("c%d", d)] = record(d, true)
+		}
+	}
+	for h := range hearers {
+		rec := Record{
+			Names:      []string{fmt.Sprintf("sw-h%d", h)},
+			LLDPRead:   true,
+			Interfaces: []Interface{{Device: fmt.Sprintf("dev-h%d", h), Name: "Ethernet1", Type: "1000base-t"}},
+		}
+		row := toward(0, 1+rng.IntN(ports))
+		row.LocalPort = "Ethernet1"
+		rec.Neighbors = append(rec.Neighbors, row)
+		puts[fmt.Sprintf("h%d", h)] = rec
+	}
+	keys := slices.Sorted(maps.Keys(puts))
+	rng.Shuffle(len(keys), func(i, j int) { keys[i], keys[j] = keys[j], keys[i] })
+	for _, key := range keys {
+		s.Put(key, puts[key])
+	}
+	return s
+}
+
+// The claims the matcher finds on a port are the claims a walk of every row of
+// the records that have it and of their hearers finds.
+func TestClaimsAreFoundAsAScanWould(t *testing.T) {
+	var claims, bothEnds, oneEnd, refused, several int
+	for seed := range uint64(60) {
+		s := randomStore(rand.New(rand.NewPCG(seed, 7)))
+		m, ref := newMatcher(s), newMatcher(s)
+		for _, key := range slices.Sorted(maps.Keys(s.records)) {
+			for _, f := range s.records[key].Interfaces {
+				p := port{f.Device, f.Name}
+				want := claimTexts(claimsByScan(ref, p))
+				require.Equal(t, want, claimTexts(m.claimsOn(p)), "seed %d, %s %s:%s", seed, key, p.device, p.name)
+				claims += len(want)
+			}
+		}
+		for _, ns := range ref.ports {
+			if len(ns) > 1 {
+				several++
+			}
+		}
+		for _, c := range ref.candidates {
+			switch {
+			case c == nil:
+			case c.confirmed == ConfirmedBothEnds:
+				bothEnds++
+			case c.confirmed == ConfirmedOneEnd:
+				oneEnd++
+			default:
+				refused++
+			}
+		}
+	}
+	// The stores reach every kind of claim, not only empty ones.
+	assert.Positive(t, claims)
+	assert.Positive(t, bothEnds)
+	assert.Positive(t, oneEnd)
+	assert.Positive(t, refused)
+	assert.Positive(t, several)
 }
 
 // touch reads every field of a result, so that the race detector sees each read.
