@@ -160,7 +160,8 @@ func (gc *gitConfigManager) fetchWithSystemGit() error {
 		}
 	}
 
-	refspec := "refs/heads/" + gc.config.Branch + ":refs/heads/" + gc.config.Branch
+	// The leading + lets a force-pushed or reset branch update the local ref.
+	refspec := "+refs/heads/" + gc.config.Branch + ":refs/heads/" + gc.config.Branch
 	cmd := exec.Command("git", "-C", gc.tempDir, "fetch", "--update-head-ok", fetchURL, refspec)
 	cmd.Env = env
 	if out, err := cmd.CombinedOutput(); err != nil {

@@ -346,7 +346,8 @@ func (gc *gitConfigManager) schedule(cfg config.Config, backends map[string]back
 			RemoteName:      "origin",
 			Auth:            gc.authMethod,
 			InsecureSkipTLS: gc.config.SkipTLS,
-			RefSpecs:        []gitconfig.RefSpec{"refs/heads/*:refs/heads/*"},
+			// The leading + lets a force-pushed or reset branch update the local ref.
+			RefSpecs: []gitconfig.RefSpec{"+refs/heads/*:refs/heads/*"},
 		})
 		if err != nil && err != gitv5.NoErrAlreadyUpToDate {
 			gc.logger.Error("Failed to fetch latest changes", "error", gc.maskURLIn(gc.annotateAuthError(err)))
