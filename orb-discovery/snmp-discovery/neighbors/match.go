@@ -346,7 +346,7 @@ type farEnd struct {
 	reason  string // why it leads to no port
 	// proven is set when the neighbor's chassis ID found the device as a MAC,
 	// its own chassis ID or an interface's, and every system name it gives is
-	// one of the device's.
+	// one of the device's; also when it leads to no port.
 	proven bool
 }
 
@@ -414,7 +414,7 @@ func (m *matcher) result(key string) Result {
 	var res Result
 	seen := map[[2]port]bool{}
 	for _, f := range v.rec.Interfaces {
-		// The read sends only links its own rows prove, and it places rows only
+		// The read sends only links a row of its own proves, and it places rows only
 		// on interfaces it takes for ports.
 		if !CanCable(f.Type) {
 			continue
@@ -504,11 +504,11 @@ func (m *matcher) sentBy(c *candidate, key string) bool {
 	return m.proves(key, c, c.near, c.far) || m.proves(key, c, c.far, c.near)
 }
 
-// proves reports whether the rows of key on port p, without those of any
-// other record, lead to port q and prove the device they hear, with the far
-// port's word when they need it. Another read's row may confirm or deny a
-// link, but it may be old: the read that sends the link must be the one that
-// heard the far device and knows which it is.
+// proves reports whether a row of key on port p, by itself and without the
+// rows of any other record, leads to port q and proves the device it heard,
+// with the far port's word when it needs it. Another read's row may confirm
+// or deny a link, but it may be old: the read that sends the link must be the
+// one that heard the far device and knows which it is.
 func (m *matcher) proves(key string, c *candidate, p, q port) bool {
 	fe := m.ownFarEnd(key, p)
 	return fe != nil && fe.reason == "" && fe.port == q && fe.proven &&
@@ -524,44 +524,87 @@ func (m *matcher) ownFarEnd(key string, p port) *farEnd {
 		return fe
 	}
 	var fe *farEnd
+	var mine []rowRef
 	ns := m.neighborsOf(p)
+	if len(ns) == 1 {
+		for _, r := range ns[0].rows {
+			if r.key == key {
+				mine = append(mine, r)
+			}
+		}
+	}
 	switch {
-	case len(ns) != 1 || !slices.ContainsFunc(ns[0].rows, func(r rowRef) bool { return r.key == key }):
-	case !slices.ContainsFunc(ns[0].rows, func(r rowRef) bool { return r.key != key }):
+	case len(mine) == 0:
+	case len(mine) > 1:
+		fe = m.oneRowProves(key, mine)
+	case len(ns[0].rows) == 1:
 		fe = m.farEnd(ns[0])
 	default:
 		// Another read of the device joined the neighbor: its rows may be old,
 		// and their names must not stand for this read's.
-		v := m.view(key)
-		var own *neighbor
-		for _, r := range ns[0].rows {
-			if r.key != key {
-				continue
-			}
-			if own == nil {
-				own = newNeighbor(v.rows[r.i])
-				own.placed, own.port = true, p
-			}
-			own.add(r, v.rows[r.i])
-		}
-		fe = m.findFarEnd(own)
-	}
-	// A row whose chassis ID is no MAC can join one whose is, when one of them
-	// gives the text without a subtype. It proves nothing even then: what it
-	// adds, a port ID, must not stand on the other row's proof.
-	if fe != nil && fe.proven && slices.ContainsFunc(ns[0].rows, func(r rowRef) bool {
-		if r.key != key {
-			return false
-		}
-		_, isMAC := m.view(key).rows[r.i].ChassisID.MAC(ChassisSubtypeMAC)
-		return !isMAC
-	}) {
-		unproven := *fe
-		unproven.proven = false
-		fe = &unproven
+		fe = m.findFarEnd(m.ownNeighbor(key, mine...))
 	}
 	m.ownFar[at] = fe
 	return fe
+}
+
+// oneRowProves returns where several rows of key that joined on one port lead.
+// One of them must prove the link by itself: its chassis ID proves the device
+// and its port IDs find the far port. The others must then lead to no other
+// port and name no other device. Rows of one neighbor give the same chassis ID
+// in forms that can find different reads of a device, so each is tried in
+// turn, and their order does not matter.
+func (m *matcher) oneRowProves(key string, mine []rowRef) *farEnd {
+	v := m.view(key)
+	// A row whose chassis ID is no MAC can join one whose is, when one of them
+	// gives the text without a subtype. Only their text agrees, so they may
+	// come from two devices, and none of them proves anything.
+	if slices.ContainsFunc(mine, func(r rowRef) bool {
+		_, isMAC := v.rows[r.i].ChassisID.MAC(ChassisSubtypeMAC)
+		return !isMAC
+	}) {
+		return &farEnd{reason: ReasonDeviceNotProven}
+	}
+	reason := ReasonDeviceNotProven
+	var best *farEnd
+	// The rows together lead the same way under one chassis ID, whichever row
+	// gives it, so each ID is followed once.
+	together := map[ID]*farEnd{}
+	for _, r := range mine {
+		alone := m.findFarEnd(m.ownNeighbor(key, r))
+		if !alone.proven {
+			continue
+		}
+		res := alone
+		if alone.reason == "" {
+			id := *v.rows[r.i].ChassisID
+			if together[id] == nil {
+				together[id] = m.findFarEnd(m.ownNeighbor(key, append([]rowRef{r}, mine...)...))
+			}
+			res = together[id]
+		}
+		switch {
+		case res.reason == ReasonPortAmbiguous:
+			reason = ReasonPortAmbiguous
+		case res.reason == "" && res.proven && (best == nil || best.confirm && !alone.confirm):
+			best = &farEnd{port: alone.port, confirm: alone.confirm, proven: true}
+		}
+	}
+	if best != nil {
+		return best
+	}
+	return &farEnd{reason: reason}
+}
+
+// ownNeighbor joins rows of the record key into one neighbor, the first
+// leading with its chassis ID.
+func (m *matcher) ownNeighbor(key string, rows ...rowRef) *neighbor {
+	v := m.view(key)
+	n := newNeighbor(v.rows[rows[0].i])
+	for _, r := range rows {
+		n.add(r, v.rows[r.i])
+	}
+	return n
 }
 
 func (m *matcher) view(key string) *view {
@@ -1023,7 +1066,7 @@ func (m *matcher) findFarEnd(n *neighbor) *farEnd {
 		idx, confirm, reason := m.farPortIn(rec, n.heard)
 		switch {
 		case reason == ReasonPortAmbiguous, idx != unresolved && found > 0 && portOf(rec, idx) != fe.port:
-			return &farEnd{reason: ReasonPortAmbiguous}
+			return &farEnd{reason: ReasonPortAmbiguous, proven: fe.proven}
 		case idx != unresolved:
 			fe.port, fe.confirm = portOf(rec, idx), fe.confirm || confirm
 			found++
@@ -1031,9 +1074,9 @@ func (m *matcher) findFarEnd(n *neighbor) *farEnd {
 	}
 	switch {
 	case found == 0:
-		return &farEnd{reason: ReasonPortNotFound}
+		return &farEnd{reason: ReasonPortNotFound, proven: fe.proven}
 	case found < len(keys):
-		return &farEnd{reason: ReasonPortAmbiguous}
+		return &farEnd{reason: ReasonPortAmbiguous, proven: fe.proven}
 	}
 	return &fe
 }
