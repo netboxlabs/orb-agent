@@ -21,12 +21,14 @@ jobs:
       TRIVY_DISABLE_VEX_NOTICE: "true"
 
     steps:
-      # The scan needs .trivyignore.yaml from the repo. Nothing else here does,
-      # since the image is pulled rather than built.
-      - name: Check out the ignore file
+      # The scans need .trivyignore.yaml and the scan-unpacked action from the
+      # repo. Nothing else here does, since the image is pulled rather than built.
+      - name: Check out the ignore file and the scan action
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          sparse-checkout: .trivyignore.yaml
+          sparse-checkout: |
+            .trivyignore.yaml
+            .github/actions/scan-unpacked/
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -47,6 +49,15 @@ jobs:
           ignore-unfixed: true
           trivyignores: .trivyignore.yaml
           exit-code: "0"
+
+      # otlpinf is UPX-packed, so the image scan cannot read its Go modules.
+      - name: Scan the unpacked otlpinf binary
+        uses: ./.github/actions/scan-unpacked
+        with:
+          image: ${{ env.IMAGE_REF }}
+          binary: /usr/local/bin/otlpinf
+          report: trivy-output.json
+          ignorefile: .trivyignore.yaml
 
       - name: Build rescan summary
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0

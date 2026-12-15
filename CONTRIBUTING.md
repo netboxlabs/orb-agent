@@ -171,7 +171,10 @@ branch. A head commit whose message contains `[skip ci]` runs none of the
   exists, ask a maintainer.
 - **`Build & Scan`.** The job summary lists the vulnerabilities in the image,
   and so does a comment on a pull request from a branch in this repository.
-  Upgrade the package or the base image. An
+  Upgrade the package or the base image. A finding whose source is
+  `usr/local/bin/otlpinf` comes from the opentelemetry-infinity image the
+  Dockerfile copies that binary from, so no change here fixes it. It clears
+  once that image's `develop` tag is rebuilt with the fix. An
   accepted risk goes in `.trivyignore.yaml` with an expiry date and the reason,
   as that file describes, and a maintainer reviews it.
 - **`CodeQL`.** Open the alert from the check's details and fix the code. If

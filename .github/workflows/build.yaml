@@ -105,6 +105,15 @@ jobs:
           TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2,public.ecr.aws/aquasecurity/trivy-db:2
         with: *scan-inputs
 
+      # otlpinf is UPX-packed, so the image scan cannot read its Go modules.
+      - name: Scan the unpacked otlpinf binary
+        uses: ./.github/actions/scan-unpacked
+        with:
+          image: orb-agent:scan
+          binary: /usr/local/bin/otlpinf
+          report: trivy-output.json
+          ignorefile: .trivyignore.yaml
+
       - name: Build scan summary
         id: scan-summary
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
