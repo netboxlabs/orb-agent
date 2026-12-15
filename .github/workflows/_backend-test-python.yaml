@@ -29,7 +29,7 @@ jobs:
       run:
         working-directory: orb-discovery/${{ inputs.app-name }}
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Setup Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
@@ -45,7 +45,7 @@ jobs:
           set -o pipefail
           pytest --junitxml=pytest.xml --cov-report=term-missing:skip-covered --cov=${{ inputs.python-module }}/ | tee pytest-coverage.txt
       - name: Pytest coverage comment
-        uses: MishaKav/pytest-coverage-comment@dd5b80bde6d16941f336518e92929e89069d8451 # v1.7.2
+        uses: MishaKav/pytest-coverage-comment@4cfb48edc8f875ac019afdcfd97c48d78ad2b723 # v1.13.1
         if: github.event.pull_request.head.repo.full_name == github.repository
         with:
           pytest-coverage-path: orb-discovery/${{ inputs.app-name }}/pytest-coverage.txt
