@@ -316,7 +316,7 @@ type view struct {
 	local   []int                 // per row of Neighbors: the index of its port, or unresolved
 	own     map[rowRef]*neighbor  // the neighbors of the rows on no port, dropped rows left out
 	leadsTo map[port][]port       // its ports by the ports their neighbors lead to; nil until asked
-	offTo   map[port]bool         // the ports its neighbors on no port lead to; nil until asked
+	offTo   map[port]bool         // the ports its rows on no port lead to, each row alone; nil until asked
 	claims  map[port][]*candidate // the links of its ports that passed checks 1 and 2, by each end; nil until asked
 }
 
@@ -876,8 +876,9 @@ func (m *matcher) checkFarPort(c *candidate, confirm bool) {
 	back := m.neighborsOf(c.far)
 	switch {
 	case len(back) == 0 && m.putElsewhere(c.near, c.far):
-		// One end's word against another row's on where its ports are plugged.
-		c.reason, c.deniedElsewhere = ReasonContradicted, true
+		// One end's word against another row's on where its ports are plugged. A
+		// link that needs confirmation keeps no claim: alone it takes nothing either.
+		c.reason, c.deniedElsewhere = ReasonContradicted, !confirm
 	case len(back) == 0:
 		if confirm || m.s.opts.RequireBothEnds {
 			c.reason = ReasonNotConfirmed
@@ -940,14 +941,23 @@ func (m *matcher) leadsTo(v *view) map[port][]port {
 	return v.leadsTo
 }
 
-// offTo files the ports a record's neighbors on no port lead to.
+// offTo files the ports a record's rows on no port lead to. Each row is
+// resolved on its own: a neighbor of own joins rows heard on different ports.
 func (m *matcher) offTo(v *view) map[port]bool {
 	if v.offTo != nil {
 		return v.offTo
 	}
 	v.offTo = map[port]bool{}
-	for _, n := range v.own {
-		if fe := m.farEnd(n); fe.reason == "" {
+	for ref := range v.own {
+		var row Neighbor
+		if ref.unplaced {
+			row = withoutNoneIDs(v.rec.Unplaced[ref.i])
+		} else {
+			row = v.rows[ref.i]
+		}
+		n := newNeighbor(row)
+		n.add(ref, row)
+		if fe := m.findFarEnd(n); fe.reason == "" {
 			v.offTo[fe.port] = true
 		}
 	}
