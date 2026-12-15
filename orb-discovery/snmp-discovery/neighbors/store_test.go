@@ -136,6 +136,46 @@ func TestCopiesThatFindTwoPortsGiveNoCable(t *testing.T) {
 	assert.Equal(t, []string{"Ethernet1 " + ReasonPortAmbiguous}, reasonsOf(res))
 }
 
+// Two reads of sw-a hear one neighbor on Ethernet1, t1 giving its chassis ID
+// as text and t2 as a MAC, so the rows join and the neighbor is looked for by
+// t1's. Of two reads of sw-b, t3 gives a locally assigned chassis ID with that
+// text and t4 has the MAC on an interface, and they put port ID 513 on
+// different ports: the rows together find it on Ethernet7, t2's own row on
+// Ethernet8, and t2 names the port as ambiguous.
+func TestAReadWhoseOwnRowLeadsToAnotherPortOfTheFarDevice(t *testing.T) {
+	macOfB := string([]byte{0x00, 0x00, 0x5e, 0x00, 0x53, 0x52})
+	chassisOfB := string([]byte{0x00, 0x00, 0x5e, 0x00, 0x53, 0x02})
+	port513 := &ID{Subtype: PortSubtypeLocal, Value: "513"}
+	readOfA := func(chassis *ID) Record {
+		return Record{
+			Names: []string{"sw-a"}, ChassisID: chassisOf("sw-a"), LLDPRead: true,
+			Interfaces: []Interface{{Device: "dev-a", Name: "Ethernet1", Type: "1000base-t", MAC: "00005e005311"}},
+			Neighbors:  []Neighbor{{LocalPort: "Ethernet1", ChassisID: chassis, PortID: port513}},
+		}
+	}
+	s := NewStore(noParent, Options{})
+	s.Put("t3", Record{
+		Names: []string{"sw-b"}, ChassisID: &ID{Subtype: 7, Value: "00:00:5e:00:53:52"}, LLDPRead: true,
+		Interfaces: []Interface{
+			{Device: "dev-b", Name: "Ethernet7", Type: "1000base-t", MAC: "00005e005327", PortID: port513},
+			{Device: "dev-b", Name: "Ethernet8", Type: "1000base-t", MAC: "00005e005328"},
+		},
+		Neighbors: []Neighbor{{LocalPort: "Ethernet7", ChassisID: chassisOf("sw-a"), SystemName: "sw-a", PortID: &ID{Value: "Ethernet1"}}},
+	})
+	s.Put("t4", Record{
+		Names: []string{"sw-b"}, ChassisID: &ID{Subtype: ChassisSubtypeMAC, Value: chassisOfB}, LLDPRead: true,
+		Interfaces: []Interface{
+			{Device: "dev-b", Name: "Ethernet7", Type: "1000base-t", MAC: "00005e005327"},
+			{Device: "dev-b", Name: "Ethernet8", Type: "1000base-t", MAC: "00005e005328", PortID: port513},
+			{Device: "dev-b", Name: "vlan1", Type: "virtual", MAC: "00005e005352"},
+		},
+	})
+	s.Put("t1", readOfA(&ID{Value: "00:00:5e:00:53:52"}))
+
+	res := s.Put("t2", readOfA(&ID{Subtype: ChassisSubtypeMAC, Value: macOfB}))
+	assert.Equal(t, []string{"Ethernet1 " + ReasonPortAmbiguous}, reasonsOf(res))
+}
+
 // Two records of one device that hear a neighbor without a chassis ID
 // differently hear two neighbors.
 func TestCopiesJoinOnlyEqualRowsWithoutChassisID(t *testing.T) {

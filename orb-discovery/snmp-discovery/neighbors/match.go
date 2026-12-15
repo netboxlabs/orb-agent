@@ -482,9 +482,16 @@ func (m *matcher) reasonOf(n *neighbor, key string) string {
 	if reason := m.verdict(c); reason != "" || m.sentBy(c, key) {
 		return reason
 	}
+	// The rows of every read of the device together can lead elsewhere than
+	// this read's own rows, when the reads give the far device's chassis ID in
+	// different forms.
 	switch fe := m.ownFarEnd(key, n.port); {
 	case fe.reason != "":
 		return fe.reason
+	case fe.port.device != c.far.device:
+		return ReasonDeviceAmbiguous
+	case fe.port != c.far:
+		return ReasonPortAmbiguous
 	case fe.proven:
 		return ReasonNotConfirmed
 	}
@@ -930,9 +937,11 @@ func (m *matcher) farPortIn(rec *Record, h Heard) (idx int, confirm bool, reason
 }
 
 // isName reports whether a port ID the far device gave as its own for port
-// idx is that port's name: not typed text, and a name that leads to the port.
+// idx is that port's name: not typed text, and a name that leads to the port
+// itself, not through a unit of it.
 func (m *matcher) isName(rec *Record, pid ID, idx int) bool {
-	return !typed(pid) && m.byName(rec, pid.Value).idx == idx
+	h := m.byName(rec, pid.Value)
+	return !typed(pid) && h.idx == idx && !h.viaParent
 }
 
 // namesOther reports whether a description names a port of the record other
