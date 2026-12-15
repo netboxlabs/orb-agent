@@ -606,7 +606,8 @@ func toPort(rec *Record, i int) hit {
 }
 
 // byName finds the port a text names in one record: among the ports first,
-// then among the other interfaces, then once more for the parent of the name.
+// then among the other interfaces, then once more for the parent of the name,
+// unless the name is a lane of that parent.
 func (m *matcher) byName(rec *Record, text string) hit {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -615,13 +616,21 @@ func (m *matcher) byName(rec *Record, text string) hit {
 	if h, ok := byNameOnce(rec, text); ok {
 		return h
 	}
-	if parent := m.s.parentName(text); parent != "" {
+	if parent := m.s.parentName(text); parent != "" && !isLane(text, parent) {
 		if h, ok := byNameOnce(rec, strings.TrimSpace(parent)); ok {
 			h.viaParent = true
 			return h
 		}
 	}
 	return noHit
+}
+
+// isLane reports whether name is a channel or breakout lane of parent, such
+// as "1/1/49:1" of "1/1/49": a port of its own, never a unit of the parent,
+// so a name the far device no longer has, or that the read did not send,
+// does not stand for the parent.
+func isLane(name, parent string) bool {
+	return strings.HasPrefix(name, parent) && strings.HasPrefix(name[len(parent):], ":")
 }
 
 // byNameOnce is steps 1 and 2 of the name procedure. ok is false when no
