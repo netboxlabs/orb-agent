@@ -31,11 +31,15 @@ and reads [`renovate.json5`](renovate.json5). There is no Renovate workflow in t
 repo. Dependabot stays on for security alerts only.
 
 - It covers the Go modules (the agent and each backend), the Python backends'
-  `pyproject.toml`, `agent/docker/Dockerfile` (including `ARG GO_VERSION`),
-  the semantic-release `package.json` files and the GitHub Actions pins.
+  `pyproject.toml`, `agent/docker/Dockerfile` (including `ARG GO_VERSION`), the
+  golangci-lint version in `lint.yaml` and the `Makefile`, the semantic-release
+  `package.json` files and the GitHub Actions pins.
 - Grouped PRs: non-major Go modules, non-major Python, non-major Docker, non-major
-  GitHub Actions, and the Go toolchain (`go` directive plus the `golang` image).
-  Majors get one PR per package.
+  GitHub Actions, and the Go toolchain (every `go` directive, `ARG GO_VERSION`,
+  snmp-discovery's integration image and `.tool-versions`). Majors get one PR per
+  package.
+- golangci-lint gets its own `ci(repo)` PR. It will not lint a Go minor newer than
+  the Go it was built with, so merge its PR before a Go minor bump.
 - A new release is held for 7 days before a PR opens. Security fixes skip that wait.
 - Nothing automerges. Review a Renovate PR like any other: it must pass the same
   checks, and its title already carries an allowlisted scope (`chore(deps)`,

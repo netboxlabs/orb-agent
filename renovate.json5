@@ -21,7 +21,7 @@
   semanticCommitScope: 'deps',
   prConcurrentLimit: 5,
 
-  // Pins no built-in manager updates. The Dockerfile's builder stages read
+  // Pins that no built-in manager updates. The Dockerfile's builder stages read
   // FROM golang:${GO_VERSION}-trixie, which the dockerfile manager cannot
   // rewrite, so the ARG is the pin.
   customManagers: [
@@ -74,14 +74,29 @@
       semanticCommitScope: 'repo',
     },
     {
-      description: "Group the Go toolchain: go directive in every go.mod, the image's ARG GO_VERSION, snmp-discovery's integration image, .tool-versions, and golangci-lint, which must be built with the Go it lints",
-      matchPackageNames: ['go', 'golang', 'golang/go', 'golangci/golangci-lint'],
+      description: "Group the Go toolchain: go directive in every go.mod, the image's ARG GO_VERSION, snmp-discovery's integration image and .tool-versions",
+      matchPackageNames: ['go', 'golang', 'golang/go'],
       groupName: 'Go version',
       groupSlug: 'go-version',
     },
     {
+      description: 'golangci-lint gets its own ci(repo) PR: a lint-only bump does not release, and new lint findings do not hold up a Go patch. It will not lint a Go minor newer than the Go it was built with, so merge it before a Go minor bump',
+      matchPackageNames: ['golangci/golangci-lint'],
+      groupName: 'golangci-lint',
+      groupSlug: 'golangci-lint',
+      semanticCommitType: 'ci',
+      semanticCommitScope: 'repo',
+    },
+    {
+      description: 'A golangci-lint major also moves the module path that make install-dev-tools installs from',
+      matchPackageNames: ['golangci/golangci-lint'],
+      matchUpdateTypes: ['major'],
+      prBodyNotes: ['A golangci-lint major also changes the `/v2/` module path in the Makefile `install-dev-tools` target. Update it in this PR before merging.'],
+    },
+    {
       description: 'The dockerfile manager cannot rewrite FROM golang:${GO_VERSION}-trixie; the ARG GO_VERSION custom manager owns that pin',
       matchManagers: ['dockerfile'],
+      matchFileNames: ['agent/docker/Dockerfile'],
       matchPackageNames: ['golang'],
       enabled: false,
     },
@@ -101,7 +116,7 @@
       groupSlug: 'non-major-python',
     },
     {
-      description: 'Group non-major Docker updates (excludes the golang image, grouped with Go above)',
+      description: 'Group non-major Docker updates (excludes the golang image, whose pin is ARG GO_VERSION in the Go version group)',
       matchManagers: ['dockerfile'],
       matchPackageNames: ['!golang'],
       matchUpdateTypes: ['minor', 'patch', 'pin', 'digest'],
