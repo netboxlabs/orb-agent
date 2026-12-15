@@ -45,7 +45,7 @@ dependencies = [
     "pyaoscx~=2.6",
     "xmltodict~=1.0",
     "ncclient~=0.7",
-    "lxml~=6.0",
+    "lxml~=6.2",
 ]
 
 [project.optional-dependencies]
