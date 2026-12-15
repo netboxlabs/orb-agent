@@ -279,6 +279,37 @@ func TestAOneEndLinkWaitsWhenAnUnplacedRowHearsItsNearPort(t *testing.T) {
 	}}, linksOf(res))
 }
 
+// The same move when C already has a second cable to A: C's two rows on no
+// port name one device, and each still puts its own port of A in place.
+func TestAOneEndLinkWaitsWhenUnplacedRowsHearItsNearPortAndAParallelOne(t *testing.T) {
+	s := NewStore(noParent, Options{})
+	aToC := ends{
+		A: [2]string{"dev-a", "Ethernet2"}, B: [2]string{"dev-c", "Ethernet2"},
+		Confirmed: ConfirmedOneEnd, Why: WhyFarDeviceUnplaced,
+	}
+
+	// A is read while its Ethernet1 is plugged into B's Ethernet1 and its Ethernet2 into C's.
+	res := s.Put("t1", devA.read(map[string]Neighbor{"Ethernet1": devB.on("Ethernet1"), "Ethernet2": devC.on("Ethernet2")}))
+	assert.Empty(t, res.Links)
+
+	// B's end moves to C's Ethernet1, then C is read.
+	res = s.Put("t3", unplacedRead(devC, devA.on("Ethernet1"), devA.on("Ethernet2")))
+	assert.Equal(t, []ends{aToC}, linksOf(res))
+
+	// B is read, its Ethernet1 silent.
+	res = s.Put("t2", devB.read(nil))
+	assert.Empty(t, res.Links)
+	assert.Equal(t, []string{"Ethernet1 " + ReasonContradicted}, reasonsOf(s.Match("t1")))
+	assert.Equal(t, []ends{aToC}, linksOf(s.Match("t1")))
+
+	// A is read again and now hears C on both ports.
+	res = s.Put("t1", devA.read(map[string]Neighbor{"Ethernet1": devC.on("Ethernet1"), "Ethernet2": devC.on("Ethernet2")}))
+	assert.Equal(t, []ends{{
+		A: [2]string{"dev-a", "Ethernet1"}, B: [2]string{"dev-c", "Ethernet1"},
+		Confirmed: ConfirmedOneEnd, Why: WhyFarDeviceUnplaced,
+	}, aToC}, linksOf(res))
+}
+
 // A's end moved from B to C, which places none of its rows: C's row on no
 // port puts B's port somewhere other than A's, so A's old word waits.
 func TestAOneEndLinkWaitsWhenAnUnplacedRowHearsItsFarPort(t *testing.T) {
@@ -377,6 +408,7 @@ func honestStore(rng *rand.Rand) (*Store, []ends, honestShape) {
 	for d := range devices {
 		recs[d] = Record{Names: []string{fmt.Sprintf("sw-%d", d)}, ChassisID: chassis(d), LLDPRead: true}
 	}
+	unplacedTo := map[[2]int]int{}
 	for _, e := range slices.SortedFunc(slices.Values(all), func(x, y end) int {
 		return cmp.Or(x.d-y.d, x.m-y.m, x.p-y.p)
 	}) {
@@ -395,6 +427,10 @@ func honestStore(rng *rand.Rand) (*Store, []ends, honestShape) {
 			rec.Neighbors = append(rec.Neighbors, row)
 		} else {
 			rec.Unplaced = append(rec.Unplaced, row)
+			to := [2]int{e.d, far.d}
+			if unplacedTo[to]++; e.d != far.d && unplacedTo[to] == 2 {
+				shape.unplacedTwice++
+			}
 		}
 	}
 
@@ -432,8 +468,10 @@ func honestStore(rng *rand.Rand) (*Store, []ends, honestShape) {
 	return s, want, shape
 }
 
-// honestShape counts what a store of honestStore holds.
-type honestShape struct{ stacks, unplacing, parallel int }
+// honestShape counts what a store of honestStore holds. unplacedTwice counts
+// devices that place nothing and hear two ports of one other device, whose
+// rows on no port the store joins into one neighbor.
+type honestShape struct{ stacks, unplacing, parallel, unplacedTwice int }
 
 // Reads of an honest wiring, each taken after the wiring, send exactly the
 // cables a placed row reports: the rules that hold a one-end link back on
@@ -458,7 +496,10 @@ func TestFreshHonestStoresLoseNoCable(t *testing.T) {
 				strings.Compare(x.B[0], y.B[0]), strings.Compare(x.B[1], y.B[1]))
 		})
 		require.Equal(t, want, got, "seed %d", seed)
-		total.stacks, total.unplacing, total.parallel = total.stacks+shape.stacks, total.unplacing+shape.unplacing, total.parallel+shape.parallel
+		total.stacks += shape.stacks
+		total.unplacing += shape.unplacing
+		total.parallel += shape.parallel
+		total.unplacedTwice += shape.unplacedTwice
 		for _, l := range want {
 			switch {
 			case l.Confirmed == ConfirmedBothEnds:
@@ -474,6 +515,7 @@ func TestFreshHonestStoresLoseNoCable(t *testing.T) {
 	assert.Positive(t, total.stacks)
 	assert.Positive(t, total.unplacing)
 	assert.Positive(t, total.parallel)
+	assert.Positive(t, total.unplacedTwice)
 	assert.Positive(t, bothEnds)
 	assert.Positive(t, oneEnd)
 	assert.Positive(t, unplacedWhy)
