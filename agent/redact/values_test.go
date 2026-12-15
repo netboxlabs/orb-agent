@@ -437,11 +437,25 @@ func TestValues(t *testing.T) {
 			want:   `[input_value='pw="********"', input_type=str]`,
 		},
 		{
-			// U+1C89 is in Unicode 16, which Python 3.14 prints and Go 1.26's
-			// Unicode 15 tables don't assign.
+			// U+0378 is unassigned in Go's Unicode 17 tables. A Python whose
+			// Unicode assigns it prints it as it is.
 			name:   "a short value Python quotes with a character newer than Go's Unicode tables",
-			text:   `[input_value='\x07` + "Ᲊ" + `', input_type=str]`,
-			values: []string{"\x07Ᲊ"},
+			text:   `[input_value='\x07` + "\u0378" + `', input_type=str]`,
+			values: []string{"\x07\u0378"},
+			want:   `[input_value='********', input_type=str]`,
+		},
+		{
+			// U+20C1 is in Unicode 17, which Go's tables assign and Python
+			// 3.14's Unicode 16 doesn't, so Python 3.14 escapes it.
+			name:   "a short value Python quotes with a character Unicode 17 added, below U+10000",
+			text:   `[input_value='\x07\u20c1', input_type=str]`,
+			values: []string{"\x07\u20c1"},
+			want:   `[input_value='********', input_type=str]`,
+		},
+		{
+			name:   "a short value Python quotes with a character Unicode 17 added, past U+FFFF",
+			text:   `[input_value='\x07\U0001fa8a', input_type=str]`,
+			values: []string{"\x07\U0001FA8A"},
 			want:   `[input_value='********', input_type=str]`,
 		},
 		{
@@ -983,14 +997,43 @@ func TestErrorWording(t *testing.T) {
 	}
 }
 
-// The Python forms were checked character by character against the agent
-// image's Python 3.14 (Unicode 16) with Go's Unicode 15 tables. A form keeps a
-// character Go's tables don't assign as it is, as Python prints it. Nothing
-// covers the other way: a Go that knows a newer Unicode than Python prints a
-// character Python escapes. Check the forms again before changing this.
-func TestPythonFormsAssumeGoUnicode15(t *testing.T) {
-	if unicode.Version != "15.0.0" {
+// The Python forms were checked character by character against Python 3.14
+// (Unicode 16) and Python 3.15 (Unicode 17) with Go's Unicode 17 tables. One
+// form keeps a character Go's tables don't assign as it is, as a newer Python
+// prints it. Another escapes the characters Unicode 17 added, as Python 3.14
+// does. A Go with newer Unicode tables needs a table of what they add: check
+// the forms again before changing this.
+func TestPythonFormsAssumeGoUnicode17(t *testing.T) {
+	if unicode.Version != "17.0.0" {
 		t.Errorf("Go's Unicode tables are %s: check pythonRepr against the agent image's Python", unicode.Version)
+	}
+}
+
+// unicode17Added holds the 4,803 code points DerivedAge-17.0.0.txt dates to
+// Unicode 17.0, every one of which Go's Unicode 17 tables print.
+func TestUnicode17AddedTable(t *testing.T) {
+	count := 0
+	var last rune = -1
+	check := func(lo, hi, stride rune) {
+		if stride != 1 || lo > hi || lo <= last {
+			t.Errorf("range %U..%U stride %d is not a sorted range of stride 1 after %U", lo, hi, stride, last)
+		}
+		last = hi
+		for r := lo; r <= hi; r++ {
+			count++
+			if !unicode.IsPrint(r) {
+				t.Errorf("%U is not printable in Go's tables", r)
+			}
+		}
+	}
+	for _, rg := range unicode17Added.R16 {
+		check(rune(rg.Lo), rune(rg.Hi), rune(rg.Stride))
+	}
+	for _, rg := range unicode17Added.R32 {
+		check(rune(rg.Lo), rune(rg.Hi), rune(rg.Stride))
+	}
+	if count != 4803 {
+		t.Errorf("unicode17Added holds %d code points, want 4803", count)
 	}
 }
 

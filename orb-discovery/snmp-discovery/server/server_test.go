@@ -57,11 +57,11 @@ func TestServerConfigureAndStart(t *testing.T) {
 	err = setupTestMeter(t)
 	require.NoError(t, err)
 
-	srv := server.NewServer("localhost", 8081, logger, policyManager, "1.0.0")
+	srv := server.NewServer("localhost", 0, logger, policyManager, "1.0.0")
 	serverErrCh := srv.Start()
 	t.Cleanup(func() {
 		srv.Stop()
-		<-serverErrCh
+		assert.NoError(t, <-serverErrCh)
 	})
 
 	// Check /status endpoint

@@ -63,22 +63,22 @@ jobs:
       matrix:
         include:
           - dir: .
-            version: v2.11.4
+            version: v2.16.0
             config: .github/golangci.yaml
           - dir: orb-discovery/network-discovery
-            version: v2.11.4
+            version: v2.16.0
             config: ../../.github/golangci.yaml
           - dir: orb-discovery/snmp-discovery
-            version: v2.11.4
+            version: v2.16.0
             config: ../../.github/golangci.yaml
           - dir: orb-discovery/gnmi-discovery
-            version: v2.11.4
+            version: v2.16.0
             config: ../../.github/golangci.yaml
           - dir: orb-telemetry/snmp-telemetry
-            version: v2.11.4
+            version: v2.16.0
             config: ../../.github/golangci.yaml
           - dir: orb-telemetry/gnmi-telemetry
-            version: v2.11.4
+            version: v2.16.0
             config: ../../.github/golangci.yaml
     steps:
       - name: Checkout

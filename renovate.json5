@@ -21,6 +21,41 @@
   semanticCommitScope: 'deps',
   prConcurrentLimit: 5,
 
+  // Pins that no built-in manager updates. The Dockerfile's builder stages read
+  // FROM golang:${GO_VERSION}-trixie, which the dockerfile manager cannot
+  // rewrite, so the ARG is the pin.
+  customManagers: [
+    {
+      customType: 'regex',
+      description: 'Go version the agent image builds with (ARG GO_VERSION)',
+      managerFilePatterns: ['/^agent/docker/Dockerfile$/'],
+      matchStrings: ['ARG GO_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)\\n'],
+      depNameTemplate: 'go',
+      datasourceTemplate: 'golang-version',
+    },
+    {
+      customType: 'regex',
+      description: "Go image snmp-discovery's integration tests run in",
+      managerFilePatterns: ['/^orb-discovery/snmp-discovery/Makefile$/'],
+      matchStrings: ['INTEGRATION_GO_IMAGE \\?= golang:(?<currentValue>\\d+\\.\\d+\\.\\d+)\\n'],
+      depNameTemplate: 'go',
+      datasourceTemplate: 'golang-version',
+    },
+    {
+      customType: 'regex',
+      description: "golangci-lint in lint.yaml's matrix and in make install-dev-tools",
+      managerFilePatterns: ['/^\\.github/workflows/lint\\.yaml$/', '/^Makefile$/'],
+      matchStrings: [
+        '\\n\\s+version: (?<currentValue>v\\d+\\.\\d+\\.\\d+)\\n',
+        'golangci-lint@(?<currentValue>v\\d+\\.\\d+\\.\\d+)',
+        'golangci-lint (?<currentValue>v\\d+\\.\\d+\\.\\d+) \\+',
+      ],
+      matchStringsStrategy: 'any',
+      depNameTemplate: 'golangci/golangci-lint',
+      datasourceTemplate: 'github-releases',
+    },
+  ],
+
   packageRules: [
     {
       description: 'GitHub Actions: group non-major updates (workflow changes do not release)',
@@ -39,10 +74,31 @@
       semanticCommitScope: 'repo',
     },
     {
-      description: 'Group the Go toolchain: go directive in every go.mod and the golang image (ARG GO_VERSION)',
+      description: "Group the Go toolchain: go directive in every go.mod, the image's ARG GO_VERSION, snmp-discovery's integration image and .tool-versions",
       matchPackageNames: ['go', 'golang', 'golang/go'],
       groupName: 'Go version',
       groupSlug: 'go-version',
+    },
+    {
+      description: 'golangci-lint gets its own ci(repo) PR: a lint-only bump does not release, and new lint findings do not hold up a Go patch. It will not lint a Go minor newer than the Go it was built with, so merge it before a Go minor bump',
+      matchPackageNames: ['golangci/golangci-lint'],
+      groupName: 'golangci-lint',
+      groupSlug: 'golangci-lint',
+      semanticCommitType: 'ci',
+      semanticCommitScope: 'repo',
+    },
+    {
+      description: 'A golangci-lint major also moves the module path that make install-dev-tools installs from',
+      matchPackageNames: ['golangci/golangci-lint'],
+      matchUpdateTypes: ['major'],
+      prBodyNotes: ['A golangci-lint major also changes the `/v2/` module path in the Makefile `install-dev-tools` target. Update it in this PR before merging.'],
+    },
+    {
+      description: 'The dockerfile manager cannot rewrite FROM golang:${GO_VERSION}-trixie; the ARG GO_VERSION custom manager owns that pin',
+      matchManagers: ['dockerfile'],
+      matchFileNames: ['agent/docker/Dockerfile'],
+      matchPackageNames: ['golang'],
+      enabled: false,
     },
     {
       description: 'Group non-major Go module updates (excludes the Go toolchain)',
@@ -60,7 +116,7 @@
       groupSlug: 'non-major-python',
     },
     {
-      description: 'Group non-major Docker updates (excludes the golang image, grouped with Go above)',
+      description: 'Group non-major Docker updates (excludes the golang image, whose pin is ARG GO_VERSION in the Go version group)',
       matchManagers: ['dockerfile'],
       matchPackageNames: ['!golang'],
       matchUpdateTypes: ['minor', 'patch', 'pin', 'digest'],

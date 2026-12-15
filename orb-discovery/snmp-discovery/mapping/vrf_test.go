@@ -175,7 +175,7 @@ func TestTranslateVrfs_CiscoTierStripsNullBytesFromName(t *testing.T) {
 	require.Len(t, entities, 2)
 	names := map[string]bool{}
 	for _, e := range entities {
-		names[*(e.(*diode.VRF)).Name] = true
+		names[*e.(*diode.VRF).Name] = true
 	}
 	assert.True(t, names["MGMT"], "trailing NUL must be stripped")
 	assert.True(t, names["CUST"], "interior NUL must be removed")
@@ -192,7 +192,7 @@ func TestTranslateVrfs_StdTierWinsOverLowerTiers(t *testing.T) {
 	entities, _ := TranslateVrfs(oids, nil, slog.Default())
 	names := make([]string, 0, len(entities))
 	for _, e := range entities {
-		names = append(names, *(e.(*diode.VRF)).Name)
+		names = append(names, *e.(*diode.VRF).Name)
 	}
 	assert.Equal(t, []string{"MGM", "RED"}, names)
 }
