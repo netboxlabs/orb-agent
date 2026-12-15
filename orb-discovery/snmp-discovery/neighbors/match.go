@@ -380,6 +380,8 @@ type matcher struct {
 	claims     map[port][]*candidate
 	hearers    map[string][]string
 	ownFar     map[keyPort]*farEnd
+	devicesOf  map[string][]string
+	readsOf    map[string][]string
 }
 
 // keyPort is a port as one record's rows see it.
@@ -402,6 +404,8 @@ func newMatcher(s *Store) *matcher {
 		claims:     map[port][]*candidate{},
 		hearers:    map[string][]string{},
 		ownFar:     map[keyPort]*farEnd{},
+		devicesOf:  map[string][]string{},
+		readsOf:    map[string][]string{},
 	}
 }
 
@@ -483,6 +487,8 @@ func (m *matcher) reasonOf(n *neighbor, key string) string {
 		return fe.reason
 	case fe.port != c.far:
 		return ReasonPortAmbiguous
+	case fe.proven:
+		return ReasonNotConfirmed
 	}
 	return ReasonDeviceNotProven
 }
@@ -490,16 +496,18 @@ func (m *matcher) reasonOf(n *neighbor, key string) string {
 // sentBy reports whether the read of key sends a link that passed every
 // check: a row of its own on one of the link's ports must prove it.
 func (m *matcher) sentBy(c *candidate, key string) bool {
-	return m.proves(key, c.near, c.far) || m.proves(key, c.far, c.near)
+	return m.proves(key, c, c.near, c.far) || m.proves(key, c, c.far, c.near)
 }
 
 // proves reports whether the rows of key on port p, without those of any
-// other record, lead to port q and prove the device they hear. Another read's
-// row may confirm or deny a link, but it may be old: the read that sends the
-// link must be the one that heard the far device and knows which it is.
-func (m *matcher) proves(key string, p, q port) bool {
+// other record, lead to port q and prove the device they hear, with the far
+// port's word when they need it. Another read's row may confirm or deny a
+// link, but it may be old: the read that sends the link must be the one that
+// heard the far device and knows which it is.
+func (m *matcher) proves(key string, c *candidate, p, q port) bool {
 	fe := m.ownFarEnd(key, p)
-	return fe != nil && fe.reason == "" && fe.port == q && fe.proven
+	return fe != nil && fe.reason == "" && fe.port == q && fe.proven &&
+		(!fe.confirm || c.confirmed == ConfirmedBothEnds)
 }
 
 // ownFarEnd returns where the rows of key on port p lead, taken without the
@@ -630,6 +638,7 @@ type hit struct {
 	ambiguous bool
 	viaParent bool // reached through an interface's Parent or through parentName
 	ownID     bool // found by the port ID the far device gave of its own port
+	byMAC     bool // found by the MAC the far device's read gave the port
 }
 
 var noHit = hit{idx: -1}
@@ -666,14 +675,14 @@ func pick(rec *Record, found []int) (h hit, ok bool) {
 }
 
 // toPort goes from an interface to the port it stands for: itself, or the
-// parent it names on its own device when that is a port and no MAC says the
-// two are different hardware.
+// parent it names on its own device when that is a port, the interface is not
+// a lane of it, and no MAC says the two are different hardware.
 func toPort(rec *Record, i int) hit {
 	f := rec.Interfaces[i]
 	if CanCable(f.Type) {
 		return hit{idx: i}
 	}
-	if f.Parent == "" {
+	if f.Parent == "" || isLane(f.Name, f.Parent) {
 		return noHit
 	}
 	parents := interfacesWhere(rec, func(g Interface) bool { return g.Device == f.Device && g.Name == f.Parent })
@@ -760,6 +769,7 @@ func (m *matcher) byPortID(rec *Record, pid ID) hit {
 		if h, ok := pick(rec, interfacesWhere(rec, func(f Interface) bool {
 			return CanCable(f.Type) && macOf(f) == mac
 		})); ok {
+			h.byMAC = true
 			return h
 		}
 	}
@@ -779,10 +789,16 @@ func (m *matcher) farDevice(n *neighbor) ([]string, bool, string) {
 	byMAC := false
 	if id != nil {
 		mac, isMAC := id.MAC(ChassisSubtypeMAC)
-		if keys = m.s.keysWithChassisID(*id); len(keys) == 0 && isMAC {
+		if keys = m.s.keysWithChassisID(*id); len(keys) > 0 {
+			// The device's own chassis ID proves it only when the device gave it as a MAC.
+			byMAC = isMAC && !slices.ContainsFunc(keys, func(key string) bool {
+				_, own := m.s.record(key).ChassisID.MAC(ChassisSubtypeMAC)
+				return !own
+			})
+		} else if isMAC {
 			keys = m.s.keysWithMAC(mac)
+			byMAC = len(keys) > 0
 		}
-		byMAC = isMAC && len(keys) > 0
 	}
 	if len(keys) == 0 {
 		var named []string
@@ -810,14 +826,20 @@ func (m *matcher) farDevice(n *neighbor) ([]string, bool, string) {
 }
 
 // namesAgree reports whether every system name a neighbor gives is a name of
-// the device the records hold, by the device name rule. A device with no
-// names gives nothing to disagree with.
+// the device the records hold, by the device name rule, counting the names of
+// every read of the device. A device with no names gives nothing to disagree
+// with, but a name another device has says the neighbor is that one.
 func (m *matcher) namesAgree(heard, keys []string) bool {
 	var names []string
 	for _, key := range keys {
-		names = append(names, m.s.record(key).Names...)
+		for _, read := range m.reads(key) {
+			names = append(names, m.s.record(read).Names...)
+		}
 	}
-	return len(names) == 0 || !slices.ContainsFunc(heard, func(h string) bool {
+	if len(names) == 0 {
+		return !slices.ContainsFunc(heard, func(h string) bool { return len(m.s.keysNamed(h)) > 0 })
+	}
+	return !slices.ContainsFunc(heard, func(h string) bool {
 		return !slices.ContainsFunc(names, func(name string) bool { return DeviceNamesMatch(name, h) })
 	})
 }
@@ -825,14 +847,23 @@ func (m *matcher) namesAgree(heard, keys []string) bool {
 // gaveChassisID reports whether a record, or any record that has one of its
 // devices, gave a chassis ID of its own.
 func (m *matcher) gaveChassisID(key string) bool {
+	return slices.ContainsFunc(m.reads(key), func(k string) bool {
+		id := m.s.record(k).ChassisID
+		return id != nil && !id.None(ChassisSubtypeMAC)
+	})
+}
+
+// reads returns a record and every record that has one of its devices.
+func (m *matcher) reads(key string) []string {
+	if keys, ok := m.readsOf[key]; ok {
+		return keys
+	}
 	keys := []string{key}
 	for _, device := range m.devices(key) {
 		keys = append(keys, m.s.keysWithDevice(device)...)
 	}
-	return slices.ContainsFunc(keys, func(k string) bool {
-		id := m.s.record(k).ChassisID
-		return id != nil && !id.None(ChassisSubtypeMAC)
-	})
+	m.readsOf[key] = keys
+	return keys
 }
 
 // copies reports whether the records are all reads of one device: they have
@@ -849,12 +880,17 @@ func (m *matcher) copies(keys []string) bool {
 
 // devices returns the devices of a record, sorted, each once.
 func (m *matcher) devices(key string) []string {
+	if devices, ok := m.devicesOf[key]; ok {
+		return devices
+	}
 	var devices []string
 	for _, f := range m.s.record(key).Interfaces {
 		devices = append(devices, f.Device)
 	}
 	slices.Sort(devices)
-	return slices.Compact(devices)
+	devices = slices.Compact(devices)
+	m.devicesOf[key] = devices
+	return devices
 }
 
 // farPortIn returns the index of the port a neighbor leads to in one record,
@@ -870,23 +906,26 @@ func (m *matcher) farPortIn(rec *Record, h Heard) (idx int, confirm bool, reason
 		}
 		return true
 	}
-	direct, ownID := false, false
+	direct, stored := false, false
 	for _, pid := range h.PortIDs {
 		x := m.byPortID(rec, pid)
 		if !take(x) {
 			return unresolved, false, ReasonPortAmbiguous
 		}
-		direct = direct || x.idx != unresolved && !x.viaParent
-		ownID = ownID || x.idx != unresolved && x.ownID
+		if x.idx == unresolved {
+			continue
+		}
+		stored = stored || x.ownID || x.byMAC
+		// A port ID that is the far device's own number for a port is as old
+		// as its last read, and some devices renumber their ports (an ifIndex
+		// after a reboot): it needs the far port's word.
+		byNumber := x.ownID && m.numbered(rec, pid, x.idx)
+		direct = direct || !x.viaParent && !byNumber
 	}
 	if found != unresolved {
-		// The far device's own port IDs are as old as its last read, and some
-		// renumber (an ifIndex after a reboot); a description that names
-		// another of its ports exactly is fresh.
-		if ownID && slices.ContainsFunc(h.PortDescs, func(text string) bool {
-			x := m.byName(rec, text)
-			return x.idx != unresolved && x.idx != found
-		}) {
+		// Port MACs are as old as the far device's last read too, and a port
+		// may have been split into lanes since. A description is fresh.
+		if stored && slices.ContainsFunc(h.PortDescs, func(text string) bool { return m.namesOther(rec, text, found) }) {
 			return unresolved, false, ReasonPortAmbiguous
 		}
 		return found, !direct, ""
@@ -901,6 +940,30 @@ func (m *matcher) farPortIn(rec *Record, h Heard) (idx int, confirm bool, reason
 		return found, true, ""
 	}
 	return unresolved, false, ReasonPortNotFound
+}
+
+// numbered reports whether a port ID found port idx only through the far
+// device's own numbering: it is neither a MAC nor a name of that port.
+func (m *matcher) numbered(rec *Record, pid ID, idx int) bool {
+	if _, isMAC := pid.MAC(PortSubtypeMAC); isMAC {
+		return false
+	}
+	return m.byName(rec, pid.Value).idx != idx
+}
+
+// namesOther reports whether a description names a port of the record other
+// than found: another port, several, or a lane the record lacks of one of its
+// ports.
+func (m *matcher) namesOther(rec *Record, text string, found int) bool {
+	switch x := m.byName(rec, text); {
+	case x.ambiguous, x.idx != unresolved && x.idx != found:
+		return true
+	case x.idx != unresolved:
+		return false
+	}
+	text = strings.TrimSpace(text)
+	parent := m.s.parentName(text)
+	return parent != "" && isLane(text, parent) && m.byName(rec, parent).idx != unresolved
 }
 
 // operatorTexts returns the descriptions, and the port IDs that are an
