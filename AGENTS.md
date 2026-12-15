@@ -83,7 +83,7 @@ After editing, always run `make fix-lint` — gci (import ordering) and gofumpt 
 
 ## Architecture
 
-**Module:** `github.com/netboxlabs/orb-agent` (Go 1.26)
+**Module:** `github.com/netboxlabs/orb-agent` (Go 1.27)
 
 ### Agent Lifecycle
 

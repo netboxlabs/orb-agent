@@ -1,6 +1,6 @@
 ARG PKTVISOR_TAG=develop-alpine
 ARG OTEL_TAG=develop
-ARG GO_VERSION=1.26.11
+ARG GO_VERSION=1.27.5
 
 ########################################################################
 FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-trixie AS builder

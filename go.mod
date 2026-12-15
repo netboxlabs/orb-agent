@@ -1,6 +1,6 @@
 module github.com/netboxlabs/orb-agent
 
-go 1.26.11
+go 1.27.5
 
 require (
 	github.com/DelineaXPM/delinea-common v1.0.0
