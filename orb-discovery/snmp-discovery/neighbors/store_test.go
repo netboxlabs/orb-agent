@@ -131,38 +131,54 @@ func TestCopiesJoinOnlyEqualRowsWithoutChassisID(t *testing.T) {
 	}
 }
 
+// macDevice is a device whose reads give a MAC chassis ID, as six bytes, and
+// two ports that give their names as port IDs.
+type macDevice struct {
+	device, name string
+	chassis      *ID
+	macs         [2]string
+}
+
+var (
+	devA = macDevice{"dev-a", "sw-a", &ID{Subtype: ChassisSubtypeMAC, Value: "\x00\x00\x5e\x00\x53\x01"}, [2]string{"00005e005311", "00005e005312"}}
+	devB = macDevice{"dev-b", "sw-b", &ID{Subtype: ChassisSubtypeMAC, Value: "\x00\x00\x5e\x00\x53\x02"}, [2]string{"00005e005321", "00005e005322"}}
+	devC = macDevice{"dev-c", "sw-c", &ID{Subtype: ChassisSubtypeMAC, Value: "\x00\x00\x5e\x00\x53\x03"}, [2]string{"00005e005331", "00005e005332"}}
+)
+
+// read is a read of d's Ethernet1 and Ethernet2; hears gives the row a port hears.
+func (d macDevice) read(hears map[string]Neighbor) Record {
+	rec := Record{Names: []string{d.name}, ChassisID: d.chassis, LLDPRead: true}
+	for i, mac := range d.macs {
+		local := fmt.Sprintf("Ethernet%d", i+1)
+		rec.Interfaces = append(rec.Interfaces, Interface{
+			Device: d.device, Name: local, Type: "1000base-t", MAC: mac,
+			PortID: &ID{Subtype: PortSubtypeInterfaceName, Value: local},
+		})
+		if row, ok := hears[local]; ok {
+			row.LocalPort, row.LocalDevice = local, d.device
+			rec.Neighbors = append(rec.Neighbors, row)
+		}
+	}
+	return rec
+}
+
+// on is the row a port hears from port of d.
+func (d macDevice) on(port string) Neighbor {
+	return Neighbor{ChassisID: d.chassis, SystemName: d.name, PortID: &ID{Subtype: PortSubtypeInterfaceName, Value: port}}
+}
+
 // A cable moved between two reads leaves an old row on one side and a fresh
 // one on the other. The two disagree on where the near port is plugged, so
 // no cable goes out until the other side is read again.
 func TestAMovedCableWaitsForBothReads(t *testing.T) {
-	macA, macB := &ID{Subtype: ChassisSubtypeMAC, Value: "\x00\x00\x5e\x00\x53\x01"}, &ID{Subtype: ChassisSubtypeMAC, Value: "\x00\x00\x5e\x00\x53\x02"}
-	portID := func(name string) *ID { return &ID{Subtype: PortSubtypeInterfaceName, Value: name} }
-	read := func(device, name string, chassis *ID, macs []string, hears map[string]Neighbor) Record {
-		rec := Record{Names: []string{name}, ChassisID: chassis, LLDPRead: true}
-		for i, mac := range macs {
-			port := fmt.Sprintf("Ethernet%d", i+1)
-			rec.Interfaces = append(rec.Interfaces, Interface{Device: device, Name: port, Type: "1000base-t", MAC: mac, PortID: portID(port)})
-			if row, ok := hears[port]; ok {
-				row.LocalPort, row.LocalDevice = port, device
-				rec.Neighbors = append(rec.Neighbors, row)
-			}
-		}
-		return rec
-	}
-	readA := func(hears map[string]Neighbor) Record {
-		return read("dev-a", "sw-a", macA, []string{"00005e005311", "00005e005312"}, hears)
-	}
-	readB := func(hears map[string]Neighbor) Record {
-		return read("dev-b", "sw-b", macB, []string{"00005e005321", "00005e005322"}, hears)
-	}
 	s := NewStore(noParent, Options{})
 
 	// B is read while its Ethernet1 is plugged into A's Ethernet1.
-	res := s.Put("t2", readB(map[string]Neighbor{"Ethernet1": {ChassisID: macA, SystemName: "sw-a", PortID: portID("Ethernet1")}}))
+	res := s.Put("t2", devB.read(map[string]Neighbor{"Ethernet1": devA.on("Ethernet1")}))
 	assert.Empty(t, res.Links)
 
 	// The cable moves to A's Ethernet2, then A is read.
-	res = s.Put("t1", readA(map[string]Neighbor{"Ethernet2": {ChassisID: macB, SystemName: "sw-b", PortID: portID("Ethernet1")}}))
+	res = s.Put("t1", devA.read(map[string]Neighbor{"Ethernet2": devB.on("Ethernet1")}))
 	assert.Empty(t, res.Links)
 	assert.Equal(t, []string{"Ethernet2 " + ReasonContradicted}, reasonsOf(res))
 	res = s.Match("t2")
@@ -170,11 +186,37 @@ func TestAMovedCableWaitsForBothReads(t *testing.T) {
 	assert.Equal(t, []string{"Ethernet1 " + ReasonContradicted}, reasonsOf(res))
 
 	// B is read again and now hears A's Ethernet2.
-	res = s.Put("t2", readB(map[string]Neighbor{"Ethernet1": {ChassisID: macA, SystemName: "sw-a", PortID: portID("Ethernet2")}}))
+	res = s.Put("t2", devB.read(map[string]Neighbor{"Ethernet1": devA.on("Ethernet2")}))
 	moved := []ends{{A: [2]string{"dev-a", "Ethernet2"}, B: [2]string{"dev-b", "Ethernet1"}, Confirmed: ConfirmedBothEnds}}
 	assert.Equal(t, moved, linksOf(res))
 	assert.Equal(t, moved, linksOf(s.Match("t1")))
 	assert.Empty(t, res.NoCable)
+}
+
+// A cable moved from B to a third device C after A's read: C's fresher row
+// says where A's port is plugged, so B's silent port gets no cable on A's
+// old word.
+func TestACableMovedToAThirdDeviceWaits(t *testing.T) {
+	s := NewStore(noParent, Options{})
+
+	// A is read while its Ethernet1 is plugged into B's Ethernet1, which hears nothing.
+	res := s.Put("t1", devA.read(map[string]Neighbor{"Ethernet1": devB.on("Ethernet1")}))
+	assert.Empty(t, res.Links)
+
+	// The B end moves to C's Ethernet1, then C is read.
+	res = s.Put("t3", devC.read(map[string]Neighbor{"Ethernet1": devA.on("Ethernet1")}))
+	assert.Empty(t, res.Links)
+
+	// B is read, its Ethernet1 silent.
+	res = s.Put("t2", devB.read(nil))
+	assert.Empty(t, res.Links)
+	assert.Empty(t, s.Match("t1").Links)
+
+	// A is read again and now hears C's Ethernet1.
+	res = s.Put("t1", devA.read(map[string]Neighbor{"Ethernet1": devC.on("Ethernet1")}))
+	moved := []ends{{A: [2]string{"dev-a", "Ethernet1"}, B: [2]string{"dev-c", "Ethernet1"}, Confirmed: ConfirmedBothEnds}}
+	assert.Equal(t, moved, linksOf(res))
+	assert.Equal(t, moved, linksOf(s.Match("t3")))
 }
 
 func TestRemoveDropsLinks(t *testing.T) {
@@ -654,7 +696,9 @@ func TestPutWorkGrowsWithTheHearers(t *testing.T) {
 }
 
 // claimsByScan finds the claims on a port by walking every row of the records
-// that have it and of their hearers, as the matcher once did.
+// that have it and of their hearers, as the matcher once did. A claim is a
+// link that passed checks 1 and 2, on either of its ends, or one refused
+// because another port heard its near port, on its far end.
 func claimsByScan(m *matcher, p port) []*candidate {
 	var cs []*candidate
 	looked := map[port]bool{}
@@ -667,7 +711,9 @@ func claimsByScan(m *matcher, p port) []*candidate {
 				}
 				looked[portOf(v.rec, idx)] = true
 				c := m.candidate(portOf(v.rec, idx))
-				if c != nil && c.reason == "" && (c.near == p || c.far == p) {
+				switch {
+				case c == nil:
+				case c.reason == "" && (c.near == p || c.far == p), c.deniedElsewhere && c.far == p:
 					cs = append(cs, c)
 				}
 			}
@@ -802,7 +848,7 @@ func randomStore(rng *rand.Rand) *Store {
 // The claims the matcher finds on a port are the claims a walk of every row of
 // the records that have it and of their hearers finds.
 func TestClaimsAreFoundAsAScanWould(t *testing.T) {
-	var claims, bothEnds, oneEnd, refused, several int
+	var claims, bothEnds, oneEnd, deniedElsewhere, refused, several int
 	for seed := range uint64(60) {
 		s := randomStore(rand.New(rand.NewPCG(seed, 7)))
 		m, ref := newMatcher(s), newMatcher(s)
@@ -826,6 +872,8 @@ func TestClaimsAreFoundAsAScanWould(t *testing.T) {
 				bothEnds++
 			case c.confirmed == ConfirmedOneEnd:
 				oneEnd++
+			case c.deniedElsewhere:
+				deniedElsewhere++
 			default:
 				refused++
 			}
@@ -835,6 +883,7 @@ func TestClaimsAreFoundAsAScanWould(t *testing.T) {
 	assert.Positive(t, claims)
 	assert.Positive(t, bothEnds)
 	assert.Positive(t, oneEnd)
+	assert.Positive(t, deniedElsewhere)
 	assert.Positive(t, refused)
 	assert.Positive(t, several)
 }
