@@ -3,8 +3,6 @@ package fleet
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,8 +35,7 @@ type AuthTokenManager struct {
 	mu             sync.RWMutex
 	logger         *slog.Logger
 	tokenURL       string
-	skipTLS        bool
-	rootCAs        *x509.CertPool
+	tlsPolicy      TLSPolicy
 	timeout        time.Duration
 	clientID       string
 	clientSecret   string
@@ -53,14 +50,6 @@ func NewAuthTokenManager(logger *slog.Logger) *AuthTokenManager {
 	}
 }
 
-// SetRootCAs sets what the token endpoint's certificate is verified against;
-// the system roots when nil.
-func (fleetManager *AuthTokenManager) SetRootCAs(rootCAs *x509.CertPool) {
-	fleetManager.mu.Lock()
-	fleetManager.rootCAs = rootCAs
-	fleetManager.mu.Unlock()
-}
-
 // TokenResponse is the response from the auth token endpoint
 type TokenResponse struct {
 	AccessToken string `json:"access_token"`
@@ -68,8 +57,9 @@ type TokenResponse struct {
 	ExpiresIn   int    `json:"expires_in"`
 }
 
-// GetToken gets an auth token from the auth token endpoint
-func (fleetManager *AuthTokenManager) GetToken(ctx context.Context, tokenURL string, skipTLS bool, timeout time.Duration, clientID string, clientSecret string) (*TokenResponse, error) {
+// GetToken gets an auth token from the auth token endpoint, which tlsPolicy
+// says how to trust. A refresh uses the same policy.
+func (fleetManager *AuthTokenManager) GetToken(ctx context.Context, tokenURL string, tlsPolicy TLSPolicy, timeout time.Duration, clientID string, clientSecret string) (*TokenResponse, error) {
 	// Input validation
 	if tokenURL == "" {
 		return nil, fmt.Errorf("token URL cannot be empty")
@@ -102,29 +92,16 @@ func (fleetManager *AuthTokenManager) GetToken(ctx context.Context, tokenURL str
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	fleetManager.mu.RLock()
-	rootCAs := fleetManager.rootCAs
-	fleetManager.mu.RUnlock()
-	if rootCAs != nil {
-		if err := RequireTLSTokenURL(tokenURL); err != nil {
-			return nil, err
-		}
+	if err := tlsPolicy.CheckTokenURL(tokenURL); err != nil {
+		return nil, err
 	}
 
 	// HTTP client with configurable timeout and TLS settings
 	httpClient := &http.Client{
-		Timeout: timeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if rootCAs != nil && req.URL.Scheme != "https" {
-				return &redirectRefusedError{scheme: req.URL.Scheme}
-			}
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
-			return nil
-		},
+		Timeout:       timeout,
+		CheckRedirect: tlsPolicy.CheckRedirect,
 		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: skipTLS, RootCAs: rootCAs}, //nolint:gosec // opt-in via skip_tls
+			TLSClientConfig: tlsPolicy.ClientConfig(),
 		},
 	}
 
@@ -220,7 +197,7 @@ func (fleetManager *AuthTokenManager) GetToken(ctx context.Context, tokenURL str
 	// outside the lock to avoid holding it during I/O.
 	fleetManager.mu.Lock()
 	fleetManager.tokenURL = tokenURL
-	fleetManager.skipTLS = skipTLS
+	fleetManager.tlsPolicy = tlsPolicy
 	fleetManager.timeout = timeout
 	fleetManager.clientID = clientID
 	fleetManager.clientSecret = clientSecret
@@ -235,7 +212,7 @@ func (fleetManager *AuthTokenManager) GetToken(ctx context.Context, tokenURL str
 func (fleetManager *AuthTokenManager) RefreshToken(ctx context.Context) (*TokenResponse, error) {
 	fleetManager.mu.RLock()
 	tokenURL := fleetManager.tokenURL
-	skipTLS := fleetManager.skipTLS
+	tlsPolicy := fleetManager.tlsPolicy
 	timeout := fleetManager.timeout
 	clientID := fleetManager.clientID
 	clientSecret := fleetManager.clientSecret
@@ -246,7 +223,7 @@ func (fleetManager *AuthTokenManager) RefreshToken(ctx context.Context) (*TokenR
 	}
 
 	fleetManager.logger.Debug("refreshing JWT token")
-	return fleetManager.GetToken(ctx, tokenURL, skipTLS, timeout, clientID, clientSecret)
+	return fleetManager.GetToken(ctx, tokenURL, tlsPolicy, timeout, clientID, clientSecret)
 }
 
 // GetFreshToken returns the cached access token if it is still valid, otherwise

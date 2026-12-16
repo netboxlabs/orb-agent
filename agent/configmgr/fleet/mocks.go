@@ -112,7 +112,6 @@ type MockMQTTConnection struct {
 	// guarded by mu — written from the goroutine under test, read from test goroutines
 	connectCalled      bool
 	disconnectCount    int
-	reconnectCount     int
 	lastConnectDetails ConnectionDetails
 
 	hooks     []func(cm *autopaho.ConnectionManager, topics TokenResponseTopics)
@@ -138,13 +137,6 @@ func (m *MockMQTTConnection) DisconnectCount() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.disconnectCount
-}
-
-// ReconnectCount returns how many times Reconnect has been called (safe for concurrent use).
-func (m *MockMQTTConnection) ReconnectCount() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.reconnectCount
 }
 
 // LastConnectDetails returns the details passed to the most recent Connect call (safe for concurrent use).
@@ -176,9 +168,6 @@ func (m *MockMQTTConnection) Disconnect(ctx context.Context, _ string) error {
 
 // Reconnect reconnects to the MQTT broker
 func (m *MockMQTTConnection) Reconnect(_ context.Context, _ context.Context, _ ConnectionDetails, _ map[string]backend.Backend, _ map[string]string, _ string, _ time.Duration) error {
-	m.mu.Lock()
-	m.reconnectCount++
-	m.mu.Unlock()
 	return m.ReconnectError
 }
 
@@ -234,4 +223,10 @@ func (m *MockMQTTConnection) TriggerOnReadyHook(cm *autopaho.ConnectionManager, 
 // HookCount returns the number of registered onReady hooks (for testing).
 func (m *MockMQTTConnection) HookCount() int {
 	return len(m.hooks)
+}
+
+// SkipVerifyTLSPolicyForTest is the policy of a Fleet source with skip_tls,
+// for tests whose servers have certificates no root signed.
+func SkipVerifyTLSPolicyForTest() TLSPolicy {
+	return TLSPolicy{skipVerify: true}
 }

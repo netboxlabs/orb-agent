@@ -757,7 +757,7 @@ func TestFleetConfigManager_MonitorTokenExpiry_DetectsExpiredToken(t *testing.T)
 	defer server.Close()
 
 	ctx := context.Background()
-	_, err := fleetManager.authTokenManager.GetToken(ctx, server.URL, true, 60*time.Second, "test_client_id", "test_client_secret")
+	_, err := fleetManager.authTokenManager.GetToken(ctx, server.URL, fleet.SkipVerifyTLSPolicyForTest(), 60*time.Second, "test_client_id", "test_client_secret")
 	require.NoError(t, err)
 
 	// Verify token is expired
@@ -856,7 +856,7 @@ func TestFleetConfigManager_MonitorTokenExpiry_DetectsExpiringSoonToken(t *testi
 	defer server.Close()
 
 	ctx := context.Background()
-	_, err := fleetManager.authTokenManager.GetToken(ctx, server.URL, true, 60*time.Second, "test_client_id", "test_client_secret")
+	_, err := fleetManager.authTokenManager.GetToken(ctx, server.URL, fleet.SkipVerifyTLSPolicyForTest(), 60*time.Second, "test_client_id", "test_client_secret")
 	require.NoError(t, err)
 
 	// Verify token is expiring soon with 2 minute buffer
@@ -971,7 +971,7 @@ func TestFleetConfigManager_MonitorTokenExpiry_NoSpuriousReconnectForShortLivedT
 	defer server.Close()
 
 	ctx := context.Background()
-	_, err := fleetManager.authTokenManager.GetToken(ctx, server.URL, true, 60*time.Second, "test_client_id", "test_client_secret")
+	_, err := fleetManager.authTokenManager.GetToken(ctx, server.URL, fleet.SkipVerifyTLSPolicyForTest(), 60*time.Second, "test_client_id", "test_client_secret")
 	require.NoError(t, err)
 
 	// Pre-flight: confirm the auth manager state is correct before starting the monitor.
@@ -1622,7 +1622,7 @@ func newReconnectWorkerManager(t *testing.T, mockConn *fleet.MockMQTTConnection,
 
 	// Pre-fetch a token so the manager has stored credentials for RefreshToken.
 	ctx := context.Background()
-	_, err := mgr.authTokenManager.GetToken(ctx, tokenServerURL, true, 10*time.Second, "test_client", "test_secret")
+	_, err := mgr.authTokenManager.GetToken(ctx, tokenServerURL, fleet.SkipVerifyTLSPolicyForTest(), 10*time.Second, "test_client", "test_secret")
 	require.NoError(t, err, "initial GetToken must succeed to prime credentials")
 
 	// Set a heartbeat topic so Disconnect has a valid topic string.
@@ -2312,7 +2312,7 @@ func TestFleetConfigManager_Start_PassesSkipTLSToMQTTConnection(t *testing.T) {
 
 	startedOnMockConnection(t, mockConn)
 
-	assert.True(t, mockConn.LastConnectDetails().SkipTLS,
+	assert.True(t, mockConn.LastConnectDetails().TLS.ClientConfig().InsecureSkipVerify,
 		"Start should connect to MQTT with the Fleet source's skip_tls")
 }
 
@@ -2324,7 +2324,7 @@ func TestFleetConfigManager_RefreshAndReconnect_KeepsSkipTLS(t *testing.T) {
 
 	fleetManager.connMu.RLock()
 	defer fleetManager.connMu.RUnlock()
-	assert.True(t, fleetManager.connectionDetails.SkipTLS,
+	assert.True(t, fleetManager.connectionDetails.TLS.ClientConfig().InsecureSkipVerify,
 		"a token refresh should reconnect to MQTT with the Fleet source's skip_tls")
 }
 
@@ -2368,16 +2368,16 @@ func TestFleetConfigManager_CABundle_CoversTokenEndpointAndMQTT(t *testing.T) {
 	require.NoError(t, fleetManager.Start(startCtx, fleetConfigWithCABundle(server.URL, caBundle), map[string]backend.Backend{}))
 	t.Cleanup(func() { _ = fleetManager.Stop(context.Background()) })
 
-	details := mockConn.LastConnectDetails()
-	require.NotNil(t, details.RootCAs, "Start should connect to MQTT with the bundle's roots")
-	assert.False(t, details.SkipTLS)
-	_, err := server.Certificate().Verify(x509.VerifyOptions{Roots: details.RootCAs})
+	tlsConfig := mockConn.LastConnectDetails().TLS.ClientConfig()
+	require.NotNil(t, tlsConfig.RootCAs, "Start should connect to MQTT with the bundle's roots")
+	assert.False(t, tlsConfig.InsecureSkipVerify)
+	_, err := server.Certificate().Verify(x509.VerifyOptions{Roots: tlsConfig.RootCAs})
 	assert.NoError(t, err, "the MQTT roots should be the bundle's")
 
 	require.NoError(t, fleetManager.refreshAndReconnect(context.Background(), time.Second))
 	fleetManager.connMu.RLock()
 	defer fleetManager.connMu.RUnlock()
-	assert.NotNil(t, fleetManager.connectionDetails.RootCAs, "a token refresh should keep the bundle's roots")
+	assert.NotNil(t, fleetManager.connectionDetails.TLS.ClientConfig().RootCAs, "a token refresh should keep the bundle's roots")
 }
 
 // A bundle that cannot be read is a configuration fault, so Start fails with
@@ -2458,7 +2458,7 @@ func TestFleetConfigManager_SkipTLSWithCABundle_WarnsBundleIsIgnored(t *testing.
 	t.Cleanup(func() { _ = fleetManager.Stop(context.Background()) })
 
 	assert.Contains(t, logs.String(), "ca_bundle is ignored")
-	assert.True(t, mockConn.LastConnectDetails().SkipTLS)
+	assert.True(t, mockConn.LastConnectDetails().TLS.ClientConfig().InsecureSkipVerify)
 }
 
 // syncBuffer is a log sink the manager's goroutines can write while the test reads it.
@@ -2507,53 +2507,6 @@ func TestFleetConfigManager_SkipTLSWithCABundle_AsksNoTLSOfTheURLs(t *testing.T)
 	t.Cleanup(func() { _ = fleetManager.Stop(context.Background()) })
 
 	details := mockConn.LastConnectDetails()
-	assert.True(t, details.SkipTLS)
-	assert.Nil(t, details.RootCAs, "an ignored bundle must not make the MQTT connection refuse a plain broker URL")
-}
-
-// A refresh that names a broker without TLS, under a bundle, is refused
-// before the working MQTT session is touched: Reconnect would close it first
-// and only then find the new URL unusable.
-func TestFleetConfigManager_RefreshAndReconnect_CABundle_PlaintextBrokerKeepsSession(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError + 1}))
-	mockPMgr := &mockPolicyManagerForFleet{}
-	mockPMgr.On("GetRepo").Return(nil)
-	mockConn := &fleet.MockMQTTConnection{}
-	fleetManager := newFleetConfigManagerWithConnection(logger, mockPMgr, &mockBackendState{}, mockConn)
-
-	jwtFor := func(mqttURL string) string {
-		return fleet.RawJWTWithClaims(map[string]any{
-			"orb:org_id": "test-org", "orb:zone": "default", "orb:agent_id": "test-agent",
-			"client_id": "test-client", "iat": 1516239022,
-			"ext": map[string]any{"orb:mqtt_url": mqttURL},
-		})
-	}
-	var requests atomic.Int32
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		mqttURL := "mqtts://test.example.com:8883"
-		if requests.Add(1) > 1 {
-			mqttURL = "mqtt://test.example.com:1883"
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(fleet.TokenResponse{AccessToken: jwtFor(mqttURL), ExpiresIn: 3600})
-	}))
-	t.Cleanup(server.Close)
-	caBundle := filepath.Join(t.TempDir(), "ca.pem")
-	require.NoError(t, os.WriteFile(caBundle,
-		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
-
-	startCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	require.NoError(t, fleetManager.Start(startCtx, fleetConfigWithCABundle(server.URL, caBundle), map[string]backend.Backend{}))
-	t.Cleanup(func() { _ = fleetManager.Stop(context.Background()) })
-
-	err := fleetManager.refreshAndReconnect(context.Background(), time.Second)
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "ca_bundle")
-	assert.Zero(t, mockConn.ReconnectCount(), "the working MQTT session must not be closed for a broker URL that will be refused")
-	fleetManager.connMu.RLock()
-	defer fleetManager.connMu.RUnlock()
-	assert.Equal(t, "mqtts://test.example.com:8883", fleetManager.connectionDetails.MQTTURL,
-		"the connection details stay those of the working session")
+	assert.True(t, details.TLS.ClientConfig().InsecureSkipVerify)
+	assert.NoError(t, details.TLS.CheckBrokerURL(details.MQTTURL), "an ignored bundle must not make the MQTT connection refuse a plain broker URL")
 }

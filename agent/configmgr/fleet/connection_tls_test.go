@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"io"
 	"log/slog"
 	"math/big"
 	"net"
@@ -130,7 +131,7 @@ func TestConnect_SkipTLS_AcceptsUnverifiedBrokerCertificate(t *testing.T) {
 	cert, _ := privateCA(t)
 	addr, handshakes := tlsOnlyBroker(t, cert)
 
-	err := brokerHandshake(t, addr, handshakes, ConnectionDetails{SkipTLS: true})
+	err := brokerHandshake(t, addr, handshakes, ConnectionDetails{TLS: TLSPolicy{skipVerify: true}})
 
 	assert.NoError(t, err, "skip_tls must reach the MQTT connection, not just the token request")
 }
@@ -139,20 +140,20 @@ func TestConnect_RootCAs_AcceptsBrokerCertificateTheBundleSigned(t *testing.T) {
 	cert, pool := privateCA(t)
 	addr, handshakes := tlsOnlyBroker(t, cert)
 
-	err := brokerHandshake(t, addr, handshakes, ConnectionDetails{RootCAs: pool})
+	err := brokerHandshake(t, addr, handshakes, ConnectionDetails{TLS: TLSPolicy{rootCAs: pool}})
 
 	assert.NoError(t, err, "the CA bundle is what the broker's certificate is verified against")
 }
 
 func TestLoadCABundle_EmptyPathMeansSystemRoots(t *testing.T) {
-	pool, err := LoadCABundle("")
+	pool, err := loadCABundle("")
 
 	require.NoError(t, err)
 	assert.Nil(t, pool)
 }
 
 func TestLoadCABundle_MissingFile(t *testing.T) {
-	_, err := LoadCABundle(filepath.Join(t.TempDir(), "absent.pem"))
+	_, err := loadCABundle(filepath.Join(t.TempDir(), "absent.pem"))
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "ca_bundle")
@@ -162,7 +163,7 @@ func TestLoadCABundle_NoCertificates(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "ca.pem")
 	require.NoError(t, os.WriteFile(path, []byte("not a certificate"), 0o600))
 
-	_, err := LoadCABundle(path)
+	_, err := loadCABundle(path)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no parseable certificates")
@@ -181,13 +182,13 @@ func tokenServer(t *testing.T) *httptest.Server {
 
 func TestGetToken_RootCAs_AcceptsTokenEndpointTheBundleSigned(t *testing.T) {
 	server := tokenServer(t)
-	pool, err := LoadCABundle(writeCABundle(t, server.Certificate()))
+	pool, err := loadCABundle(writeCABundle(t, server.Certificate()))
 	require.NoError(t, err)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError + 1}))
 	manager := NewAuthTokenManager(logger)
-	manager.SetRootCAs(pool)
+	policy := TLSPolicy{rootCAs: pool}
 
-	token, err := manager.GetToken(context.Background(), server.URL, false, 5*time.Second, "id", "secret")
+	token, err := manager.GetToken(context.Background(), server.URL, policy, 5*time.Second, "id", "secret")
 
 	require.NoError(t, err)
 	assert.Equal(t, "token", token.AccessToken)
@@ -202,7 +203,7 @@ func TestGetToken_WithoutRootCAs_RefusesTokenEndpointNoSystemRootSigned(t *testi
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError + 1}))
 	manager := NewAuthTokenManager(logger)
 
-	_, err := manager.GetToken(context.Background(), server.URL, false, 5*time.Second, "id", "secret")
+	_, err := manager.GetToken(context.Background(), server.URL, TLSPolicy{}, 5*time.Second, "id", "secret")
 
 	assert.Error(t, err)
 }
@@ -229,7 +230,7 @@ func TestConnect_RootCAs_RefusesPlaintextBrokerURL(t *testing.T) {
 		connection := NewMQTTConnection(logger, noopPM{}, make(chan struct{}, 1), make(chan struct{}, 1), noopBackendState{}, nil)
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		err = connection.Connect(ctx, ctx,
-			ConnectionDetails{MQTTURL: scheme + "://" + listener.Addr().String(), Token: "t", AgentID: "a", ClientID: "a", Zone: "z", RootCAs: pool},
+			ConnectionDetails{MQTTURL: scheme + "://" + listener.Addr().String(), Token: "t", AgentID: "a", ClientID: "a", Zone: "z", TLS: TLSPolicy{rootCAs: pool}},
 			map[string]backend.Backend{}, map[string]string{}, "")
 		cancel()
 
@@ -253,9 +254,9 @@ func TestGetToken_RootCAs_RefusesPlaintextTokenURL(t *testing.T) {
 	_, pool := privateCA(t)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError + 1}))
 	manager := NewAuthTokenManager(logger)
-	manager.SetRootCAs(pool)
+	policy := TLSPolicy{rootCAs: pool}
 
-	_, err := manager.GetToken(context.Background(), server.URL, false, 5*time.Second, "id", "secret")
+	_, err := manager.GetToken(context.Background(), server.URL, policy, 5*time.Second, "id", "secret")
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "ca_bundle")
@@ -279,9 +280,9 @@ func TestGetToken_RootCAs_RefusesRedirectToPlaintext(t *testing.T) {
 	pool.AddCert(redirecting.Certificate())
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError + 1}))
 	manager := NewAuthTokenManager(logger)
-	manager.SetRootCAs(pool)
+	policy := TLSPolicy{rootCAs: pool}
 
-	_, err := manager.GetToken(context.Background(), redirecting.URL, false, 5*time.Second, "id", "secret")
+	_, err := manager.GetToken(context.Background(), redirecting.URL, policy, 5*time.Second, "id", "secret")
 
 	require.Error(t, err)
 	assert.Zero(t, plainRequests.Load(), "the client secret must not follow a redirect to a plain endpoint")
@@ -316,7 +317,7 @@ func TestConnect_RootCAs_RefusesBrokerCertificateTheBundleDidNotSign(t *testing.
 	cert, _ := privateCA(t)
 	addr, handshakes := tlsOnlyBroker(t, cert)
 
-	err := brokerHandshake(t, addr, handshakes, ConnectionDetails{RootCAs: unrelatedRoots(t)})
+	err := brokerHandshake(t, addr, handshakes, ConnectionDetails{TLS: TLSPolicy{rootCAs: unrelatedRoots(t)}})
 
 	assert.Error(t, err, "a broker certificate the bundle did not sign is refused")
 }
@@ -330,9 +331,9 @@ func TestGetToken_RootCAs_RefusesTokenEndpointTheBundleDidNotSign(t *testing.T) 
 	t.Cleanup(server.Close)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError + 1}))
 	manager := NewAuthTokenManager(logger)
-	manager.SetRootCAs(unrelatedRoots(t))
+	policy := TLSPolicy{rootCAs: unrelatedRoots(t)}
 
-	_, err := manager.GetToken(context.Background(), server.URL, false, 5*time.Second, "id", "secret")
+	_, err := manager.GetToken(context.Background(), server.URL, policy, 5*time.Second, "id", "secret")
 
 	require.Error(t, err)
 	assert.Zero(t, requests.Load(), "the client secret must not reach a token endpoint the bundle did not sign")
@@ -340,25 +341,25 @@ func TestGetToken_RootCAs_RefusesTokenEndpointTheBundleDidNotSign(t *testing.T) 
 
 // A token URL with no host is a config fault the transport would refuse on
 // every attempt.
-func TestRequireTLSTokenURL_RefusesURLWithoutHost(t *testing.T) {
+func TestCheckTokenURL_RefusesURLWithoutHost(t *testing.T) {
 	for _, tokenURL := range []string{"https:///token", "https://", "https://:8443/token"} {
-		err := RequireTLSTokenURL(tokenURL)
+		err := strictPolicy(t).CheckTokenURL(tokenURL)
 
 		require.Error(t, err, tokenURL)
 		assert.Contains(t, err.Error(), "host", tokenURL)
 	}
-	assert.NoError(t, RequireTLSTokenURL("https://fleet.example.com/token"))
+	assert.NoError(t, strictPolicy(t).CheckTokenURL("https://fleet.example.com/token"))
 }
 
 // A token URL can carry credentials or query values, which a start-up error
 // must not repeat.
-func TestRequireTLSTokenURL_ErrorsDoNotRepeatTheURL(t *testing.T) {
+func TestCheckTokenURL_ErrorsDoNotRepeatTheURL(t *testing.T) {
 	for _, tokenURL := range []string{
 		"http://user:hunter2@fleet.example.com/token?key=hunter2",
 		"https://user:hunter2@/token?key=hunter2",
 		"https://user:hunter2@fleet.example.com:bad/token",
 	} {
-		err := RequireTLSTokenURL(tokenURL)
+		err := strictPolicy(t).CheckTokenURL(tokenURL)
 
 		require.Error(t, err, tokenURL)
 		assert.Contains(t, err.Error(), "token_url")
@@ -367,20 +368,20 @@ func TestRequireTLSTokenURL_ErrorsDoNotRepeatTheURL(t *testing.T) {
 }
 
 // A broker URL with no host cannot be dialed, with TLS or not.
-func TestRequireTLSBrokerURL_RefusesURLWithoutHost(t *testing.T) {
+func TestCheckBrokerURL_RefusesURLWithoutHost(t *testing.T) {
 	for _, brokerURL := range []string{"mqtts:///", "mqtts://:8883", "wss:///mqtt"} {
-		err := RequireTLSBrokerURL(brokerURL)
+		err := strictPolicy(t).CheckBrokerURL(brokerURL)
 
 		require.Error(t, err, brokerURL)
 		assert.Contains(t, err.Error(), "host", brokerURL)
 	}
-	assert.NoError(t, RequireTLSBrokerURL("mqtts://broker.example.com:8883"))
+	assert.NoError(t, strictPolicy(t).CheckBrokerURL("mqtts://broker.example.com:8883"))
 }
 
 // The broker's name goes into the TLS config, not left for the dialer to
 // fill: autopaho's dial through all_proxy fills none, which sends no SNI and,
 // with verification on, has no name to verify.
-func TestBrokerTLSConfig_NamesTheBrokerHost(t *testing.T) {
+func TestTLSPolicy_BrokerConfigNamesTheBrokerHost(t *testing.T) {
 	_, pool := privateCA(t)
 	for rawURL, want := range map[string]string{
 		"mqtts://fleet.example.com:8883": "fleet.example.com",
@@ -390,7 +391,7 @@ func TestBrokerTLSConfig_NamesTheBrokerHost(t *testing.T) {
 		serverURL, err := url.Parse(rawURL)
 		require.NoError(t, err)
 
-		cfg := brokerTLSConfig(serverURL, ConnectionDetails{SkipTLS: true, RootCAs: pool})
+		cfg := TLSPolicy{skipVerify: true, rootCAs: pool}.brokerConfig(serverURL)
 
 		assert.Equal(t, want, cfg.ServerName, rawURL)
 		assert.True(t, cfg.InsecureSkipVerify)
@@ -409,9 +410,9 @@ func TestGetToken_RootCAs_RefusedRedirectDoesNotRepeatItsURL(t *testing.T) {
 	pool.AddCert(redirecting.Certificate())
 	var logs bytes.Buffer
 	manager := NewAuthTokenManager(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	manager.SetRootCAs(pool)
+	policy := TLSPolicy{rootCAs: pool}
 
-	_, err := manager.GetToken(context.Background(), redirecting.URL, false, 5*time.Second, "id", "secret")
+	_, err := manager.GetToken(context.Background(), redirecting.URL, policy, 5*time.Second, "id", "secret")
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "ca_bundle")
@@ -430,11 +431,96 @@ func TestConnect_RootCAs_RefusalDoesNotLogTheBrokerURL(t *testing.T) {
 	defer cancel()
 
 	err := connection.Connect(ctx, ctx,
-		ConnectionDetails{MQTTURL: "mqtt://user:hunter2@127.0.0.1:1/?key=hunter2", Token: "t", AgentID: "a", ClientID: "a", Zone: "z", RootCAs: pool},
+		ConnectionDetails{MQTTURL: "mqtt://user:hunter2@127.0.0.1:1/?key=hunter2", Token: "t", AgentID: "a", ClientID: "a", Zone: "z", TLS: TLSPolicy{rootCAs: pool}},
 		map[string]backend.Backend{}, map[string]string{}, "")
 
 	require.Error(t, err)
 	assert.Contains(t, logs.String(), "ca_bundle")
 	assert.NotContains(t, logs.String(), "hunter2")
 	assert.NotContains(t, err.Error(), "hunter2")
+}
+
+// strictPolicy is the policy of a Fleet source with a ca_bundle.
+func strictPolicy(t *testing.T) TLSPolicy {
+	t.Helper()
+	_, pool := privateCA(t)
+	return TLSPolicy{rootCAs: pool}
+}
+
+func quietLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+// The zero policy is a Fleet source with neither option: the system roots,
+// and nothing asked of the URLs.
+func TestTLSPolicy_ZeroValueAsksNothingOfTheURLs(t *testing.T) {
+	var policy TLSPolicy
+
+	assert.NoError(t, policy.CheckTokenURL("http://fleet.example.com/token"))
+	assert.NoError(t, policy.CheckBrokerURL("mqtt://fleet.example.com:1883"))
+	cfg := policy.ClientConfig()
+	assert.False(t, cfg.InsecureSkipVerify)
+	assert.Nil(t, cfg.RootCAs)
+}
+
+func TestNewTLSPolicy_BundleMakesItStrict(t *testing.T) {
+	server := tokenServer(t)
+
+	policy, err := NewTLSPolicy(false, writeCABundle(t, server.Certificate()), quietLogger())
+
+	require.NoError(t, err)
+	assert.NotNil(t, policy.ClientConfig().RootCAs)
+	assert.Error(t, policy.CheckTokenURL("http://fleet.example.com/token"))
+	assert.Error(t, policy.CheckBrokerURL("mqtt://fleet.example.com:1883"))
+	assert.NoError(t, policy.CheckTokenURL("https://fleet.example.com/token"))
+	assert.NoError(t, policy.CheckBrokerURL("mqtts://fleet.example.com:8883"))
+}
+
+// skip_tls verifies nothing, so a bundle set with it is dropped, and with it
+// what the bundle asks of the URLs; the policy says so in the log.
+func TestNewTLSPolicy_SkipTLSDropsTheBundle(t *testing.T) {
+	server := tokenServer(t)
+	var logs bytes.Buffer
+
+	policy, err := NewTLSPolicy(true, writeCABundle(t, server.Certificate()), slog.New(slog.NewTextHandler(&logs, nil)))
+
+	require.NoError(t, err)
+	cfg := policy.ClientConfig()
+	assert.True(t, cfg.InsecureSkipVerify)
+	assert.Nil(t, cfg.RootCAs)
+	assert.NoError(t, policy.CheckTokenURL("http://fleet.example.com/token"))
+	assert.NoError(t, policy.CheckBrokerURL("mqtt://fleet.example.com:1883"))
+	assert.Contains(t, logs.String(), "ca_bundle is ignored")
+}
+
+// A bundle that cannot be read is a fault with skip_tls too.
+func TestNewTLSPolicy_UnreadableBundleIsAnErrorEvenWithSkipTLS(t *testing.T) {
+	for _, skipTLS := range []bool{false, true} {
+		_, err := NewTLSPolicy(skipTLS, filepath.Join(t.TempDir(), "absent.pem"), quietLogger())
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "ca_bundle")
+	}
+}
+
+// A refresh that names a broker a strict policy refuses is turned away before
+// the working session is closed for it: Connect would refuse it too, but only
+// after Reconnect had disconnected.
+func TestReconnect_RefusedBrokerURLKeepsTheWorkingSession(t *testing.T) {
+	withGroupMembershipsRequestDelay(t, 10*time.Millisecond)
+	b := startTestBroker(t)
+	conn, details, _ := newBrokerConnection(t, b)
+	connectToBroker(t, conn, b, details)
+	connected := b.connections()
+	refreshed := details
+	refreshed.TLS = strictPolicy(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := conn.Reconnect(context.Background(), ctx, refreshed, map[string]backend.Backend{}, map[string]string{}, "", time.Second)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "ca_bundle")
+	assert.True(t, conn.managerOpen(), "the working session must stay open")
+	assert.Equal(t, connected, b.connections(), "the broker must see no new connection")
 }

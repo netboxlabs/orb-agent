@@ -5,15 +5,49 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
 )
 
-// LoadCABundle reads the PEM CA bundle at path into a pool that Fleet's
+// TLSPolicy is how the Fleet source trusts Fleet: the token endpoint and the
+// MQTT broker are verified the same way, so both take this one value. The
+// zero value verifies against the system roots and asks nothing of the URLs.
+//
+// A policy with a ca_bundle is strict: the bundle says both connections are
+// to be verified, which a plain one cannot be, so its checks refuse URLs
+// without TLS. skip_tls verifies nothing, and a policy with it is never
+// strict, bundle or not.
+type TLSPolicy struct {
+	skipVerify bool
+	rootCAs    *x509.CertPool
+}
+
+// NewTLSPolicy makes the policy for a Fleet source's skip_tls and ca_bundle
+// (a path to a PEM file; none when empty). A bundle that cannot be read or
+// holds no certificate is an error, with skip_tls too: it is a fault in the
+// config either way.
+func NewTLSPolicy(skipTLS bool, caBundle string, logger *slog.Logger) (TLSPolicy, error) {
+	rootCAs, err := loadCABundle(caBundle)
+	if err != nil {
+		return TLSPolicy{}, err
+	}
+	if skipTLS {
+		logger.Warn("fleet: TLS certificate verification disabled via skip_tls, for the token endpoint and the MQTT broker")
+		if rootCAs != nil {
+			logger.Warn("fleet: ca_bundle is ignored while skip_tls is set; unset skip_tls to verify against the bundle")
+			rootCAs = nil
+		}
+	}
+	return TLSPolicy{skipVerify: skipTLS, rootCAs: rootCAs}, nil
+}
+
+// loadCABundle reads the PEM CA bundle at path into a pool that Fleet's
 // certificates are verified against in place of the system roots. An empty
 // path is no bundle: it returns a nil pool, which is the system roots.
-func LoadCABundle(path string) (*x509.CertPool, error) {
+func loadCABundle(path string) (*x509.CertPool, error) {
 	if path == "" {
 		return nil, nil
 	}
@@ -28,12 +62,37 @@ func LoadCABundle(path string) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// RequireTLSTokenURL returns an error for a token URL that is not https, or
-// that names no host. It is for a source with a ca_bundle: the bundle says
-// the token endpoint is to be verified, and a plain one would get the client
+// strict is whether the policy refuses connections without TLS.
+func (p TLSPolicy) strict() bool {
+	return p.rootCAs != nil
+}
+
+// ClientConfig is the TLS config for a connection to Fleet.
+func (p TLSPolicy) ClientConfig() *tls.Config {
+	return &tls.Config{
+		InsecureSkipVerify: p.skipVerify, //nolint:gosec // opt-in via skip_tls
+		RootCAs:            p.rootCAs,
+	}
+}
+
+// brokerConfig is ClientConfig for the MQTT broker at serverURL. It names the
+// broker itself: autopaho's dial through all_proxy leaves the name empty,
+// which sends no SNI and, with verification on, fails for want of a name to
+// verify. A broker behind an SNI router is reached by that name.
+func (p TLSPolicy) brokerConfig(serverURL *url.URL) *tls.Config {
+	cfg := p.ClientConfig()
+	cfg.ServerName = serverURL.Hostname()
+	return cfg
+}
+
+// CheckTokenURL returns an error for a token URL a strict policy refuses: one
+// that is not https, or names no host. A plain one would get the client
 // secret unverified. Its errors leave the URL out, which can carry
 // credentials, and so they leave out url.Parse's error, which quotes it.
-func RequireTLSTokenURL(tokenURL string) error {
+func (p TLSPolicy) CheckTokenURL(tokenURL string) error {
+	if !p.strict() {
+		return nil
+	}
 	parsed, err := url.Parse(tokenURL)
 	if err != nil {
 		return errors.New("fleet: token_url is not a valid URL")
@@ -47,46 +106,44 @@ func RequireTLSTokenURL(tokenURL string) error {
 	return nil
 }
 
-// RequireTLSBrokerURL is requireTLSBrokerURL for a broker URL not yet parsed,
-// for a caller to check one before it gives up a working connection for it.
-func RequireTLSBrokerURL(brokerURL string) error {
+// CheckBrokerURL is CheckTokenURL for the MQTT broker, whose URL Fleet names
+// in the token: under a strict policy the access token goes only to a broker
+// the bundle can vouch for, which takes TLS and a host to name. The schemes
+// are the ones autopaho dials with TLS.
+func (p TLSPolicy) CheckBrokerURL(brokerURL string) error {
+	if !p.strict() {
+		return nil
+	}
 	parsed, err := url.Parse(brokerURL)
 	if err != nil {
 		return errors.New("fleet: the MQTT broker URL is not a valid URL")
 	}
-	return requireTLSBrokerURL(parsed)
-}
-
-// requireTLSBrokerURL is RequireTLSTokenURL for the MQTT broker, whose URL
-// Fleet names in the token: with a bundle the access token goes only to a
-// broker the bundle can vouch for, which takes a host to name. The schemes
-// are the ones autopaho dials with TLS.
-func requireTLSBrokerURL(brokerURL *url.URL) error {
-	switch strings.ToLower(brokerURL.Scheme) {
+	switch strings.ToLower(parsed.Scheme) {
 	case "mqtts", "ssl", "tls", "mqtt+ssl", "tcps", "wss":
 	default:
-		return fmt.Errorf("fleet: ca_bundle is set, so the MQTT broker URL must use TLS, not %q", brokerURL.Scheme)
+		return fmt.Errorf("fleet: ca_bundle is set, so the MQTT broker URL must use TLS, not %q", parsed.Scheme)
 	}
-	if brokerURL.Hostname() == "" {
+	if parsed.Hostname() == "" {
 		return errors.New("fleet: ca_bundle is set, so the MQTT broker URL must name a host")
 	}
 	return nil
 }
 
-// brokerTLSConfig is the TLS config for the MQTT broker at serverURL. It
-// names the broker itself: autopaho's dial through all_proxy leaves the name
-// empty, which sends no SNI and, with verification on, fails for want of a
-// name to verify. A broker behind an SNI router is reached by that name.
-func brokerTLSConfig(serverURL *url.URL, details ConnectionDetails) *tls.Config {
-	return &tls.Config{
-		ServerName:         serverURL.Hostname(),
-		InsecureSkipVerify: details.SkipTLS, //nolint:gosec // opt-in via skip_tls
-		RootCAs:            details.RootCAs,
+// CheckRedirect is the token client's redirect rule: at most ten, as the
+// default client allows, and under a strict policy none to an endpoint
+// without TLS.
+func (p TLSPolicy) CheckRedirect(req *http.Request, via []*http.Request) error {
+	if p.strict() && req.URL.Scheme != "https" {
+		return &redirectRefusedError{scheme: req.URL.Scheme}
 	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return nil
 }
 
-// redirectRefusedError is the token client refusing, under a ca_bundle, a
-// redirect to an endpoint without TLS. It names the scheme and not the
+// redirectRefusedError is a strict policy refusing a redirect of the token
+// request to an endpoint without TLS. It names the scheme and not the
 // destination, which can carry credentials.
 type redirectRefusedError struct{ scheme string }
 

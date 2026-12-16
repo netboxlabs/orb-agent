@@ -2,7 +2,6 @@ package configmgr
 
 import (
 	"context"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -55,10 +54,10 @@ type FleetConfigManager struct {
 	// concurrently by the reset goroutine and the reconnect worker.
 	connMu            sync.RWMutex
 	connectionDetails fleet.ConnectionDetails
-	// rootCAs is the Fleet source's ca_bundle, which the token endpoint's and
-	// the MQTT broker's certificates are verified against; the system roots
-	// when nil. Start sets it, before anything reads it.
-	rootCAs       *x509.CertPool
+	// tlsPolicy is how the Fleet source's skip_tls and ca_bundle say to trust
+	// the token endpoint and the MQTT broker. Start sets it, before anything
+	// reads it.
+	tlsPolicy     fleet.TLSPolicy
 	monitorCtx    context.Context
 	monitorCancel context.CancelFunc
 	// connCtx/connCancel control the MQTT connection lifetime independently of
@@ -355,29 +354,15 @@ func (fleetManager *FleetConfigManager) Start(ctx context.Context, cfg config.Co
 	if err != nil {
 		return err
 	}
-	// A bundle that cannot be read is a fault in the config, which no retry
-	// mends, so it fails the start here.
-	fleetManager.rootCAs, err = fleet.LoadCABundle(cfg.OrbAgent.ConfigManager.Sources.Fleet.CABundle)
+	// A bundle that cannot be read, and a token URL the policy refuses, are
+	// faults in the config, which no retry mends, so they fail the start here.
+	fleetManager.tlsPolicy, err = fleet.NewTLSPolicy(cfg.OrbAgent.ConfigManager.Sources.Fleet.SkipTLS,
+		cfg.OrbAgent.ConfigManager.Sources.Fleet.CABundle, fleetManager.logger)
 	if err != nil {
 		return err
 	}
-	if cfg.OrbAgent.ConfigManager.Sources.Fleet.SkipTLS {
-		fleetManager.logger.Warn("fleet: TLS certificate verification disabled via skip_tls, for the token endpoint and the MQTT broker")
-		if fleetManager.rootCAs != nil {
-			// skip_tls verifies nothing, so the bundle, read above so a
-			// bad one still fails the start, is dropped: it asks nothing
-			// of the connections, their URLs included.
-			fleetManager.logger.Warn("fleet: ca_bundle is ignored while skip_tls is set; unset skip_tls to verify against the bundle")
-			fleetManager.rootCAs = nil
-		}
-	}
-	fleetManager.authTokenManager.SetRootCAs(fleetManager.rootCAs)
-	if fleetManager.rootCAs != nil {
-		// A bundle says the token endpoint is to be verified, which a plain
-		// one cannot be: that too is a fault in the config.
-		if err := fleet.RequireTLSTokenURL(cfg.OrbAgent.ConfigManager.Sources.Fleet.TokenURL); err != nil {
-			return err
-		}
+	if err := fleetManager.tlsPolicy.CheckTokenURL(cfg.OrbAgent.ConfigManager.Sources.Fleet.TokenURL); err != nil {
+		return err
 	}
 
 	fleetManager.logger.Info("starting fleet config manager",
@@ -527,7 +512,7 @@ func (fleetManager *FleetConfigManager) Start(ctx context.Context, cfg config.Co
 func (fleetManager *FleetConfigManager) startConnection(ctx context.Context, cfg config.Config, backends map[string]backend.Backend, timeout time.Duration) error {
 	token, err := fleetManager.authTokenManager.GetToken(ctx,
 		cfg.OrbAgent.ConfigManager.Sources.Fleet.TokenURL,
-		cfg.OrbAgent.ConfigManager.Sources.Fleet.SkipTLS, timeout,
+		fleetManager.tlsPolicy, timeout,
 		cfg.OrbAgent.ConfigManager.Sources.Fleet.ClientID,
 		cfg.OrbAgent.ConfigManager.Sources.Fleet.ClientSecret)
 	if err != nil {
@@ -559,8 +544,7 @@ func (fleetManager *FleetConfigManager) startConnection(ctx context.Context, cfg
 		Topics:   *topics,
 		ClientID: cfg.OrbAgent.ConfigManager.Sources.Fleet.ClientID,
 		Zone:     jwtClaims.Zone,
-		SkipTLS:  cfg.OrbAgent.ConfigManager.Sources.Fleet.SkipTLS,
-		RootCAs:  fleetManager.rootCAs,
+		TLS:      fleetManager.tlsPolicy,
 	}
 	configYaml, err := fleetManager.configToSafeString(cfg)
 	if err != nil {
@@ -893,15 +877,6 @@ func (fleetManager *FleetConfigManager) refreshAndReconnect(ctx context.Context,
 		"inbox_topic", topics.Inbox,
 		"outbox_topic", topics.Outbox)
 
-	// Reconnect closes the working MQTT session before it connects again, and
-	// Connect refuses a broker without TLS under a ca_bundle: refuse it here,
-	// while the session is still up.
-	if fleetManager.rootCAs != nil {
-		if err := fleet.RequireTLSBrokerURL(jwtClaims.MqttURL); err != nil {
-			return err
-		}
-	}
-
 	// Update connection details
 	newConnectionDetails := fleet.ConnectionDetails{
 		MQTTURL:  jwtClaims.MqttURL,
@@ -910,8 +885,7 @@ func (fleetManager *FleetConfigManager) refreshAndReconnect(ctx context.Context,
 		Topics:   *topics,
 		ClientID: fleetManager.config.OrbAgent.ConfigManager.Sources.Fleet.ClientID,
 		Zone:     jwtClaims.Zone,
-		SkipTLS:  fleetManager.config.OrbAgent.ConfigManager.Sources.Fleet.SkipTLS,
-		RootCAs:  fleetManager.rootCAs,
+		TLS:      fleetManager.tlsPolicy,
 	}
 
 	// Store updated connection details under write lock so the reset goroutine and
