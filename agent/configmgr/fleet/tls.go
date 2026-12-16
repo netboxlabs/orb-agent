@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -29,17 +30,18 @@ func LoadCABundle(path string) (*x509.CertPool, error) {
 // RequireTLSTokenURL returns an error for a token URL that is not https, or
 // that names no host. It is for a source with a ca_bundle: the bundle says
 // the token endpoint is to be verified, and a plain one would get the client
-// secret unverified.
+// secret unverified. Its errors leave the URL out, which can carry
+// credentials, and so they leave out url.Parse's error, which quotes it.
 func RequireTLSTokenURL(tokenURL string) error {
 	parsed, err := url.Parse(tokenURL)
 	if err != nil {
-		return fmt.Errorf("fleet: parse token_url: %w", err)
+		return errors.New("fleet: token_url is not a valid URL")
 	}
 	if parsed.Scheme != "https" {
 		return fmt.Errorf("fleet: ca_bundle is set, so token_url must be https, not %q", parsed.Scheme)
 	}
 	if parsed.Hostname() == "" {
-		return fmt.Errorf("fleet: ca_bundle is set, so token_url must name a host: %q", tokenURL)
+		return errors.New("fleet: ca_bundle is set, so token_url must name a host")
 	}
 	return nil
 }
@@ -49,19 +51,23 @@ func RequireTLSTokenURL(tokenURL string) error {
 func RequireTLSBrokerURL(brokerURL string) error {
 	parsed, err := url.Parse(brokerURL)
 	if err != nil {
-		return fmt.Errorf("fleet: parse MQTT broker URL: %w", err)
+		return errors.New("fleet: the MQTT broker URL is not a valid URL")
 	}
 	return requireTLSBrokerURL(parsed)
 }
 
 // requireTLSBrokerURL is RequireTLSTokenURL for the MQTT broker, whose URL
 // Fleet names in the token: with a bundle the access token goes only to a
-// broker the bundle can vouch for. The schemes are the ones autopaho dials
-// with TLS.
+// broker the bundle can vouch for, which takes a host to name. The schemes
+// are the ones autopaho dials with TLS.
 func requireTLSBrokerURL(brokerURL *url.URL) error {
 	switch strings.ToLower(brokerURL.Scheme) {
 	case "mqtts", "ssl", "tls", "mqtt+ssl", "tcps", "wss":
-		return nil
+	default:
+		return fmt.Errorf("fleet: ca_bundle is set, so the MQTT broker URL must use TLS, not %q", brokerURL.Scheme)
 	}
-	return fmt.Errorf("fleet: ca_bundle is set, so the MQTT broker URL must use TLS, not %q", brokerURL.Scheme)
+	if brokerURL.Hostname() == "" {
+		return errors.New("fleet: ca_bundle is set, so the MQTT broker URL must name a host")
+	}
+	return nil
 }

@@ -347,3 +347,30 @@ func TestRequireTLSTokenURL_RefusesURLWithoutHost(t *testing.T) {
 	}
 	assert.NoError(t, RequireTLSTokenURL("https://fleet.example.com/token"))
 }
+
+// A token URL can carry credentials or query values, which a start-up error
+// must not repeat.
+func TestRequireTLSTokenURL_ErrorsDoNotRepeatTheURL(t *testing.T) {
+	for _, tokenURL := range []string{
+		"http://user:hunter2@fleet.example.com/token?key=hunter2",
+		"https://user:hunter2@/token?key=hunter2",
+		"https://user:hunter2@fleet.example.com:bad/token",
+	} {
+		err := RequireTLSTokenURL(tokenURL)
+
+		require.Error(t, err, tokenURL)
+		assert.Contains(t, err.Error(), "token_url")
+		assert.NotContains(t, err.Error(), "hunter2")
+	}
+}
+
+// A broker URL with no host cannot be dialed, with TLS or not.
+func TestRequireTLSBrokerURL_RefusesURLWithoutHost(t *testing.T) {
+	for _, brokerURL := range []string{"mqtts:///", "mqtts://:8883", "wss:///mqtt"} {
+		err := RequireTLSBrokerURL(brokerURL)
+
+		require.Error(t, err, brokerURL)
+		assert.Contains(t, err.Error(), "host", brokerURL)
+	}
+	assert.NoError(t, RequireTLSBrokerURL("mqtts://broker.example.com:8883"))
+}

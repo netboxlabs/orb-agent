@@ -356,7 +356,7 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 	}
 	if details.RootCAs != nil {
 		if err := requireTLSBrokerURL(serverURL); err != nil {
-			connection.logger.Error("refusing a MQTT broker URL without TLS", "url", details.MQTTURL, "error", err)
+			connection.logger.Error("refusing a MQTT broker URL the ca_bundle cannot verify", "url", details.MQTTURL, "error", err)
 			return err
 		}
 	}
