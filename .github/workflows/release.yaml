@@ -50,7 +50,7 @@ jobs:
       gnmi-telemetry: ${{ steps.detect.outputs.gnmi-telemetry }}
       agent: ${{ steps.detect.outputs.agent }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Detect changed paths
@@ -194,7 +194,7 @@ jobs:
       telemetry: ${{ steps.versions.outputs.telemetry }}
       gnmi-telemetry: ${{ steps.versions.outputs.gnmi-telemetry }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # wait-for-backend-releases has ensured any changed backend already tagged
       # its new version, so ls-remote returns the freshly-released versions.
       - id: versions
