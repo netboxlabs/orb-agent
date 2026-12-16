@@ -84,3 +84,12 @@ func brokerTLSConfig(serverURL *url.URL, details ConnectionDetails) *tls.Config 
 		RootCAs:            details.RootCAs,
 	}
 }
+
+// redirectRefusedError is the token client refusing, under a ca_bundle, a
+// redirect to an endpoint without TLS. It names the scheme and not the
+// destination, which can carry credentials.
+type redirectRefusedError struct{ scheme string }
+
+func (e *redirectRefusedError) Error() string {
+	return fmt.Sprintf("fleet: ca_bundle is set, so the token endpoint cannot redirect to %q", e.scheme)
+}

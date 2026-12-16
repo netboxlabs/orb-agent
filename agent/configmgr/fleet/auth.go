@@ -116,7 +116,7 @@ func (fleetManager *AuthTokenManager) GetToken(ctx context.Context, tokenURL str
 		Timeout: timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if rootCAs != nil && req.URL.Scheme != "https" {
-				return fmt.Errorf("fleet: ca_bundle is set, so the token endpoint cannot redirect to %q", req.URL.Scheme)
+				return &redirectRefusedError{scheme: req.URL.Scheme}
 			}
 			if len(via) >= 10 {
 				return errors.New("stopped after 10 redirects")
@@ -136,6 +136,12 @@ func (fleetManager *AuthTokenManager) GetToken(ctx context.Context, tokenURL str
 	// but should not retry on auth failures without fixing the credentials.
 	resp, err := httpClient.Do(req.WithContext(ctx))
 	if err != nil {
+		// The client wraps a refused redirect with its destination, which can
+		// carry credentials: keep the refusal, drop the wrapper.
+		var refused *redirectRefusedError
+		if errors.As(err, &refused) {
+			err = refused
+		}
 		fleetManager.logger.Warn("failed to send token request", "error", err, "token_url", tokenURL)
 		return nil, fmt.Errorf("failed to send request to %s: %w", tokenURL, err)
 	}

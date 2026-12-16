@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -395,4 +396,45 @@ func TestBrokerTLSConfig_NamesTheBrokerHost(t *testing.T) {
 		assert.True(t, cfg.InsecureSkipVerify)
 		assert.Same(t, pool, cfg.RootCAs)
 	}
+}
+
+// A refused redirect's destination can carry credentials, which neither the
+// error nor the log repeats.
+func TestGetToken_RootCAs_RefusedRedirectDoesNotRepeatItsURL(t *testing.T) {
+	redirecting := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://user:hunter2@127.0.0.1:1/token?key=hunter2", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redirecting.Close)
+	pool := x509.NewCertPool()
+	pool.AddCert(redirecting.Certificate())
+	var logs bytes.Buffer
+	manager := NewAuthTokenManager(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	manager.SetRootCAs(pool)
+
+	_, err := manager.GetToken(context.Background(), redirecting.URL, false, 5*time.Second, "id", "secret")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "ca_bundle")
+	assert.NotContains(t, err.Error(), "hunter2")
+	assert.NotContains(t, logs.String(), "hunter2")
+}
+
+// The broker URL is Fleet's to name and can carry credentials, which the log
+// of a refusal does not repeat.
+func TestConnect_RootCAs_RefusalDoesNotLogTheBrokerURL(t *testing.T) {
+	_, pool := privateCA(t)
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	connection := NewMQTTConnection(logger, noopPM{}, make(chan struct{}, 1), make(chan struct{}, 1), noopBackendState{}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	err := connection.Connect(ctx, ctx,
+		ConnectionDetails{MQTTURL: "mqtt://user:hunter2@127.0.0.1:1/?key=hunter2", Token: "t", AgentID: "a", ClientID: "a", Zone: "z", RootCAs: pool},
+		map[string]backend.Backend{}, map[string]string{}, "")
+
+	require.Error(t, err)
+	assert.Contains(t, logs.String(), "ca_bundle")
+	assert.NotContains(t, logs.String(), "hunter2")
+	assert.NotContains(t, err.Error(), "hunter2")
 }
