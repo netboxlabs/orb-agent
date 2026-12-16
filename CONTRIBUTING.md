@@ -146,10 +146,11 @@ The workflows that run on `pull_request` (the test and lint workflows,
 `Dependency Review` and `Build & Scan`) run when a pull request is opened,
 reopened or gets a new commit. Changing its base branch does not run them
 again: after retargeting a pull request to `develop`, push a commit, or close
-and reopen it. `Validate PR title` runs on `pull_request_target`, which
-includes edits, so it runs again after any change to the title or the base
-branch. A head commit whose message contains `[skip ci]` runs none of the
-`pull_request` workflows, so their checks never report.
+and reopen it. `Validate PR title` runs on `pull_request` as well, and also on
+edits, so it runs again after the title changes or the pull request is
+retargeted to `develop`. A head commit whose message contains `[skip ci]` runs
+none of these workflows, the title check included, so their checks never
+report.
 
 ### When a check fails
 
