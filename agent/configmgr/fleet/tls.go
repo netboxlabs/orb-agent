@@ -26,9 +26,10 @@ func LoadCABundle(path string) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// RequireTLSTokenURL returns an error for a token URL that is not https. It
-// is for a source with a ca_bundle: the bundle says the token endpoint is to
-// be verified, and a plain one would get the client secret unverified.
+// RequireTLSTokenURL returns an error for a token URL that is not https, or
+// that names no host. It is for a source with a ca_bundle: the bundle says
+// the token endpoint is to be verified, and a plain one would get the client
+// secret unverified.
 func RequireTLSTokenURL(tokenURL string) error {
 	parsed, err := url.Parse(tokenURL)
 	if err != nil {
@@ -37,7 +38,20 @@ func RequireTLSTokenURL(tokenURL string) error {
 	if parsed.Scheme != "https" {
 		return fmt.Errorf("fleet: ca_bundle is set, so token_url must be https, not %q", parsed.Scheme)
 	}
+	if parsed.Hostname() == "" {
+		return fmt.Errorf("fleet: ca_bundle is set, so token_url must name a host: %q", tokenURL)
+	}
 	return nil
+}
+
+// RequireTLSBrokerURL is requireTLSBrokerURL for a broker URL not yet parsed,
+// for a caller to check one before it gives up a working connection for it.
+func RequireTLSBrokerURL(brokerURL string) error {
+	parsed, err := url.Parse(brokerURL)
+	if err != nil {
+		return fmt.Errorf("fleet: parse MQTT broker URL: %w", err)
+	}
+	return requireTLSBrokerURL(parsed)
 }
 
 // requireTLSBrokerURL is RequireTLSTokenURL for the MQTT broker, whose URL

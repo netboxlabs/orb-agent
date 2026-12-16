@@ -2,11 +2,16 @@ package fleet
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -278,4 +283,67 @@ func TestGetToken_RootCAs_RefusesRedirectToPlaintext(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Zero(t, plainRequests.Load(), "the client secret must not follow a redirect to a plain endpoint")
+}
+
+// unrelatedRoots is a pool of one CA that signed none of the servers in these
+// tests: a ca_bundle for some other deployment.
+func unrelatedRoots(t *testing.T) *x509.CertPool {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "unrelated CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+	return pool
+}
+
+// A bundle replaces the roots; it does not switch verification off.
+func TestConnect_RootCAs_RefusesBrokerCertificateTheBundleDidNotSign(t *testing.T) {
+	cert, _ := privateCA(t)
+	addr, handshakes := tlsOnlyBroker(t, cert)
+
+	err := brokerHandshake(t, addr, handshakes, ConnectionDetails{RootCAs: unrelatedRoots(t)})
+
+	assert.Error(t, err, "a broker certificate the bundle did not sign is refused")
+}
+
+func TestGetToken_RootCAs_RefusesTokenEndpointTheBundleDidNotSign(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		_ = json.NewEncoder(w).Encode(TokenResponse{AccessToken: "token", ExpiresIn: 3600})
+	}))
+	t.Cleanup(server.Close)
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError + 1}))
+	manager := NewAuthTokenManager(logger)
+	manager.SetRootCAs(unrelatedRoots(t))
+
+	_, err := manager.GetToken(context.Background(), server.URL, false, 5*time.Second, "id", "secret")
+
+	require.Error(t, err)
+	assert.Zero(t, requests.Load(), "the client secret must not reach a token endpoint the bundle did not sign")
+}
+
+// A token URL with no host is a config fault the transport would refuse on
+// every attempt.
+func TestRequireTLSTokenURL_RefusesURLWithoutHost(t *testing.T) {
+	for _, tokenURL := range []string{"https:///token", "https://", "https://:8443/token"} {
+		err := RequireTLSTokenURL(tokenURL)
+
+		require.Error(t, err, tokenURL)
+		assert.Contains(t, err.Error(), "host", tokenURL)
+	}
+	assert.NoError(t, RequireTLSTokenURL("https://fleet.example.com/token"))
 }

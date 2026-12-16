@@ -893,6 +893,15 @@ func (fleetManager *FleetConfigManager) refreshAndReconnect(ctx context.Context,
 		"inbox_topic", topics.Inbox,
 		"outbox_topic", topics.Outbox)
 
+	// Reconnect closes the working MQTT session before it connects again, and
+	// Connect refuses a broker without TLS under a ca_bundle: refuse it here,
+	// while the session is still up.
+	if fleetManager.rootCAs != nil {
+		if err := fleet.RequireTLSBrokerURL(jwtClaims.MqttURL); err != nil {
+			return err
+		}
+	}
+
 	// Update connection details
 	newConnectionDetails := fleet.ConnectionDetails{
 		MQTTURL:  jwtClaims.MqttURL,
