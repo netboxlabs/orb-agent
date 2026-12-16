@@ -71,6 +71,12 @@ func (fleetManager *AuthTokenManager) GetToken(ctx context.Context, tokenURL str
 		return nil, fmt.Errorf("client secret cannot be empty")
 	}
 
+	// Before the URL is logged or handed to the HTTP client, whose errors
+	// quote it: a refused one stays out of both.
+	if err := tlsPolicy.CheckTokenURL(tokenURL); err != nil {
+		return nil, err
+	}
+
 	fleetManager.logger.Debug("requesting access token", "token_url", tokenURL, "client_id", clientID)
 
 	scopes := []string{
@@ -92,10 +98,6 @@ func (fleetManager *AuthTokenManager) GetToken(ctx context.Context, tokenURL str
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	if err := tlsPolicy.CheckTokenURL(tokenURL); err != nil {
-		return nil, err
-	}
-
 	// HTTP client with configurable timeout and TLS settings
 	httpClient := &http.Client{
 		Timeout:       timeout,
@@ -114,10 +116,10 @@ func (fleetManager *AuthTokenManager) GetToken(ctx context.Context, tokenURL str
 	resp, err := httpClient.Do(req.WithContext(ctx))
 	if err != nil {
 		// The client wraps a refused redirect with its destination, which can
-		// carry credentials: keep the refusal, drop the wrapper.
-		var refused *redirectRefusedError
-		if errors.As(err, &refused) {
-			err = refused
+		// carry credentials, as the token URL can: say only that it was refused.
+		if errors.Is(err, errRedirectRefused) {
+			fleetManager.logger.Warn("refused a redirect of the token request", "error", errRedirectRefused)
+			return nil, errRedirectRefused
 		}
 		fleetManager.logger.Warn("failed to send token request", "error", err, "token_url", tokenURL)
 		return nil, fmt.Errorf("failed to send request to %s: %w", tokenURL, err)

@@ -524,3 +524,90 @@ func TestReconnect_RefusedBrokerURLKeepsTheWorkingSession(t *testing.T) {
 	assert.True(t, conn.managerOpen(), "the working session must stay open")
 	assert.Equal(t, connected, b.connections(), "the broker must see no new connection")
 }
+
+// redirectingTokenServer is a TLS token endpoint that answers the token
+// request with a 307 to location, and a pool that trusts it.
+func redirectingTokenServer(t *testing.T, location func(self *httptest.Server) string) (*httptest.Server, TLSPolicy) {
+	t.Helper()
+	var server *httptest.Server
+	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/moved" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(TokenResponse{AccessToken: "token", ExpiresIn: 3600})
+			return
+		}
+		w.Header().Set("Location", location(server))
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(server.Close)
+	pool := x509.NewCertPool()
+	pool.AddCert(server.Certificate())
+	return server, TLSPolicy{rootCAs: pool}
+}
+
+// A 307 carries the request body, the client secret in it, to wherever it
+// points. Under a bundle that is the token endpoint's own origin or nowhere:
+// another origin the bundle happens to trust is still not the one configured.
+func TestGetToken_RootCAs_RefusesRedirectToAnotherOrigin(t *testing.T) {
+	var otherRequests atomic.Int32
+	other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		otherRequests.Add(1)
+		_ = json.NewEncoder(w).Encode(TokenResponse{AccessToken: "token", ExpiresIn: 3600})
+	}))
+	t.Cleanup(other.Close)
+	server, policy := redirectingTokenServer(t, func(*httptest.Server) string { return other.URL + "/token" })
+	manager := NewAuthTokenManager(quietLogger())
+
+	_, err := manager.GetToken(context.Background(), server.URL, policy, 5*time.Second, "id", "secret")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "ca_bundle")
+	assert.Zero(t, otherRequests.Load(), "the client secret must not follow a redirect to another origin")
+}
+
+func TestGetToken_RootCAs_FollowsRedirectWithinTheTokenEndpointsOrigin(t *testing.T) {
+	server, policy := redirectingTokenServer(t, func(self *httptest.Server) string { return self.URL + "/moved" })
+	manager := NewAuthTokenManager(quietLogger())
+
+	token, err := manager.GetToken(context.Background(), server.URL, policy, 5*time.Second, "id", "secret")
+
+	require.NoError(t, err)
+	assert.Equal(t, "token", token.AccessToken)
+}
+
+// A refused redirect says nothing of either URL: not of the destination, a
+// part of which Go takes for the scheme when it has none, nor of the
+// configured token URL.
+func TestGetToken_RootCAs_RefusedRedirectRepeatsNeitherURL(t *testing.T) {
+	for _, location := range []string{
+		"hunter2:pw@fleet.example.com/token",
+		"https:///token?key=hunter2",
+		"http://fleet.example.com/token?key=hunter2",
+	} {
+		server, policy := redirectingTokenServer(t, func(*httptest.Server) string { return location })
+		var logs bytes.Buffer
+		manager := NewAuthTokenManager(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+
+		_, err := manager.GetToken(context.Background(), server.URL+"/token?key=tokensecret", policy, 5*time.Second, "id", "secret")
+
+		require.Error(t, err, location)
+		assert.Contains(t, err.Error(), "ca_bundle", location)
+		for _, secret := range []string{"hunter2", "tokensecret"} {
+			assert.NotContains(t, err.Error(), secret, location)
+			assert.NotContains(t, logs.String(), secret, location)
+		}
+	}
+}
+
+// A token URL the policy refuses is refused before GetToken logs it or hands
+// it to the HTTP client, whose errors quote it.
+func TestGetToken_RootCAs_RefusedTokenURLIsNotLogged(t *testing.T) {
+	var logs bytes.Buffer
+	manager := NewAuthTokenManager(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+
+	_, err := manager.GetToken(context.Background(), "https://user:hunter2@fleet.example.com:bad/token", strictPolicy(t), 5*time.Second, "id", "secret")
+
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "hunter2")
+	assert.NotContains(t, logs.String(), "hunter2")
+}

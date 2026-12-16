@@ -1496,7 +1496,10 @@ func startedOnMockConnection(t *testing.T, mockConn *fleet.MockMQTTConnection) *
 		OTLPBridgeGRPCPort: &ephemeralPort, OTLPBridgeHTTPPort: &ephemeralPort,
 	}}}}}
 
-	require.NoError(t, fleetManager.Start(context.Background(), cfg, map[string]backend.Backend{}))
+	// The deadline ends Start's retries if skip_tls does not reach the token request.
+	startCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	require.NoError(t, fleetManager.Start(startCtx, cfg, map[string]backend.Backend{}))
 	t.Cleanup(func() { _ = fleetManager.Stop(context.Background()) })
 	require.NotNil(t, fleetManager.otlpBridge)
 	return fleetManager

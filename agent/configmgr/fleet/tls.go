@@ -130,11 +130,13 @@ func (p TLSPolicy) CheckBrokerURL(brokerURL string) error {
 }
 
 // CheckRedirect is the token client's redirect rule: at most ten, as the
-// default client allows, and under a strict policy none to an endpoint
-// without TLS.
+// default client allows, and under a strict policy none that leaves the token
+// endpoint's own https origin. A 307 or 308 carries the request body, the
+// client secret in it, to wherever it points, and the bundle vouching for
+// another origin does not make that the endpoint the config names.
 func (p TLSPolicy) CheckRedirect(req *http.Request, via []*http.Request) error {
-	if p.strict() && req.URL.Scheme != "https" {
-		return &redirectRefusedError{scheme: req.URL.Scheme}
+	if p.strict() && (len(via) == 0 || req.URL.Scheme != "https" || !sameOrigin(req.URL, via[0].URL)) {
+		return errRedirectRefused
 	}
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")
@@ -142,11 +144,18 @@ func (p TLSPolicy) CheckRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-// redirectRefusedError is a strict policy refusing a redirect of the token
-// request to an endpoint without TLS. It names the scheme and not the
-// destination, which can carry credentials.
-type redirectRefusedError struct{ scheme string }
+// errRedirectRefused is a strict policy refusing a redirect of the token
+// request. It names no part of either URL, which can carry credentials: Go
+// takes the start of a destination with no scheme for one.
+var errRedirectRefused = errors.New("fleet: ca_bundle is set, so the token endpoint cannot redirect to another origin or to one without TLS")
 
-func (e *redirectRefusedError) Error() string {
-	return fmt.Sprintf("fleet: ca_bundle is set, so the token endpoint cannot redirect to %q", e.scheme)
+// sameOrigin is whether two https URLs name the same host and port.
+func sameOrigin(a, b *url.URL) bool {
+	port := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		return "443"
+	}
+	return a.Hostname() != "" && strings.EqualFold(a.Hostname(), b.Hostname()) && port(a) == port(b)
 }
