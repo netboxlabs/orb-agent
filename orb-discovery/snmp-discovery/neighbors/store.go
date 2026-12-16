@@ -96,17 +96,18 @@ func (s *Store) record(key string) *Record {
 type indexKind uint8
 
 const (
-	chassisIDIndex    indexKind = iota // the record's own chassis ID, by value
-	chassisMACIndex                    // the record's own chassis ID, as a MAC
-	macIndex                           // the MAC of one of its interfaces
-	nameIndex                          // one of its names, whole
-	nameCutIndex                       // one of its names, cut before a dot
-	interfaceIndex                     // one of its interfaces
-	deviceIndex                        // the device of one of its interfaces
-	heardIDIndex                       // the chassis ID of one of its rows, by value
-	heardMACIndex                      // the chassis ID of one of its rows, as a MAC
-	heardNameIndex                     // the system name of one of its rows, whole
-	heardNameCutIndex                  // the system name of one of its rows, cut before a dot
+	chassisIDIndex     indexKind = iota // the record's own chassis ID, by value
+	chassisMACIndex                     // the record's own chassis ID, as a MAC
+	chassisAnyMACIndex                  // the record's own chassis ID, as the MAC it could be
+	macIndex                            // the MAC of one of its interfaces
+	nameIndex                           // one of its names, whole
+	nameCutIndex                        // one of its names, cut before a dot
+	interfaceIndex                      // one of its interfaces
+	deviceIndex                         // the device of one of its interfaces
+	heardIDIndex                        // the chassis ID of one of its rows, by value
+	heardMACIndex                       // the chassis ID of one of its rows, as a MAC
+	heardNameIndex                      // the system name of one of its rows, whole
+	heardNameCutIndex                   // the system name of one of its rows, cut before a dot
 )
 
 // lookup is one thing a record is filed under in the store's index.
@@ -121,6 +122,9 @@ func lookupsOf(rec *Record) []lookup {
 	var ls []lookup
 	if rec.ChassisID != nil {
 		ls = append(ls, idLookups(chassisIDIndex, chassisMACIndex, *rec.ChassisID)...)
+		if mac, ok := rec.ChassisID.anyMAC(ChassisSubtypeMAC); ok {
+			ls = append(ls, lookup{kind: chassisAnyMACIndex, text: mac})
+		}
 	}
 	for _, name := range rec.Names {
 		ls = append(ls, nameFilings(nameIndex, nameCutIndex, name)...)

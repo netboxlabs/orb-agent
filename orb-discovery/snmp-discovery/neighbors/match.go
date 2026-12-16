@@ -400,7 +400,7 @@ type matcher struct {
 	ownFar     map[keyPort]*farEnd
 	devicesOf  map[string][]string
 	readsOf    map[string][]string
-	twinsOf    map[string][]string
+	kinOf      map[string][]string
 }
 
 // keyPort is a port as one record's rows see it.
@@ -425,7 +425,7 @@ func newMatcher(s *Store) *matcher {
 		ownFar:     map[keyPort]*farEnd{},
 		devicesOf:  map[string][]string{},
 		readsOf:    map[string][]string{},
-		twinsOf:    map[string][]string{},
+		kinOf:      map[string][]string{},
 	}
 }
 
@@ -635,7 +635,7 @@ func (m *matcher) oneRowProves(key string, mine []rowRef) *farEnd {
 		return &farEnd{reason: reason}
 	case together.reason != "":
 		return &farEnd{reason: together.reason}
-	case m.leadsElsewhere(key, mine, reads, together.port):
+	case m.leadsElsewhere(key, mine, m.family(reads), together.port):
 		return &farEnd{reason: ReasonPortAmbiguous}
 	case !together.proven:
 		return &farEnd{reason: ReasonDeviceNotProven}
@@ -1014,8 +1014,22 @@ func (m *matcher) everyRead(n *neighbor) []string {
 			keys = append(keys, m.s.keysNamed(name)...)
 		}
 	}
-	slices.Sort(keys)
-	return slices.Compact(keys)
+	return m.family(keys)
+}
+
+// idReads returns the records the chassis IDs of a neighbor's rows find or,
+// when none finds any, everyRead: a device only a system name finds beside
+// them does not leave the far device in doubt.
+func (m *matcher) idReads(n *neighbor) []string {
+	var keys []string
+	for _, id := range n.chassisIDs {
+		found, _ := m.byChassisID(id)
+		keys = append(keys, found...)
+	}
+	if len(keys) == 0 {
+		return m.everyRead(n)
+	}
+	return keys
 }
 
 // named returns the ports a neighbor's port IDs find, each alone, in the
@@ -1078,42 +1092,105 @@ func (m *matcher) reads(key string) []string {
 	return keys
 }
 
-// copies reports whether the records are all reads of one device: they, and
-// their twins, have the same set of devices.
+// copies reports whether the records, and every read of the same device as
+// one of them (family), all hold the same set of devices.
 func (m *matcher) copies(keys []string) bool {
-	first := m.devices(keys[0])
-	for _, key := range keys {
+	all := m.family(keys)
+	if len(all) == 0 {
+		return true
+	}
+	first := m.devices(all[0])
+	for _, key := range all[1:] {
 		if !slices.Equal(first, m.devices(key)) {
 			return false
-		}
-		for _, twin := range m.twins(key) {
-			if !slices.Equal(first, m.devices(twin)) {
-				return false
-			}
 		}
 	}
 	return true
 }
 
-// twins returns the records that answer to the chassis MAC a record gave only
-// through the MAC of one of their interfaces, and gave no chassis MAC of their
-// own: another entry or read of the device whose neighbor walk failed or
-// missed the chassis subtype. They are reads of its device, and they may hold
-// other devices.
-func (m *matcher) twins(key string) []string {
-	if twins, ok := m.twinsOf[key]; ok {
-		return twins
+// family returns the records and every record that is a read of the same
+// device as one of them by kin, directly or through other records, sorted.
+func (m *matcher) family(keys []string) []string {
+	seen := map[string]bool{}
+	var all []string
+	for queue := slices.Clone(keys); len(queue) > 0; queue = queue[1:] {
+		if k := queue[0]; !seen[k] {
+			seen[k] = true
+			all = append(all, k)
+			queue = append(queue, m.kin(k)...)
+		}
 	}
-	var twins []string
-	if mac, ok := chassisMAC(m.s.record(key)); ok {
-		for _, k := range m.s.keysWithMAC(mac) {
-			if _, gave := chassisMAC(m.s.record(k)); !gave {
-				twins = append(twins, k)
+	slices.Sort(all)
+	return all
+}
+
+// kin returns the other records that are reads of the same device as a record:
+// the two gave the same chassis ID, or chassis IDs that could be the same MAC;
+// one gave a chassis ID that could be a MAC, and the other gave no chassis MAC
+// and has an interface with that MAC (another entry or read of the device whose
+// neighbor walk failed or missed the chassis subtype); or both hold the same
+// device (a stack read before and after a member left). A port MAC two records
+// share does not count: the units of a firewall pair share theirs. Which reads
+// may be of one device only holds links back, so a chassis ID counts here in
+// forms that prove nothing, such as six bytes without a subtype.
+func (m *matcher) kin(key string) []string {
+	if kin, ok := m.kinOf[key]; ok {
+		return kin
+	}
+	rec := m.s.record(key)
+	_, gave := chassisMAC(rec)
+	var ls []lookup
+	mac, asMAC := "", false
+	if id := rec.ChassisID; id != nil && !id.None(ChassisSubtypeMAC) {
+		ls = append(ls, idLookups(chassisIDIndex, chassisMACIndex, *id)...)
+		if mac, asMAC = id.anyMAC(ChassisSubtypeMAC); asMAC {
+			ls = append(ls, lookup{kind: chassisAnyMACIndex, text: mac}, lookup{kind: macIndex, text: mac})
+		}
+	}
+	// A record that gave no chassis MAC is a read of a device whose chassis MAC
+	// is the MAC of one of its interfaces.
+	ifMACs, devices := map[string]bool{}, map[string]bool{}
+	for _, f := range rec.Interfaces {
+		if x := macOf(f); !gave && x != "" && !ifMACs[x] {
+			ifMACs[x] = true
+			ls = append(ls, lookup{kind: chassisAnyMACIndex, text: x})
+		}
+		if !devices[f.Device] {
+			devices[f.Device] = true
+			ls = append(ls, lookup{kind: deviceIndex, text: f.Device})
+		}
+	}
+	kin := m.others(key, ls, func(r *Record) bool {
+		if r.ChassisID != nil && rec.ChassisID != nil && SameID(*r.ChassisID, *rec.ChassisID, ChassisSubtypeMAC) {
+			return true
+		}
+		rMAC, rAsMAC := "", false
+		if r.ChassisID != nil {
+			rMAC, rAsMAC = r.ChassisID.anyMAC(ChassisSubtypeMAC)
+		}
+		_, rGave := chassisMAC(r)
+		return asMAC && rAsMAC && rMAC == mac ||
+			asMAC && !rGave && slices.ContainsFunc(r.Interfaces, func(f Interface) bool { return macOf(f) == mac }) ||
+			rAsMAC && ifMACs[rMAC] ||
+			slices.ContainsFunc(r.Interfaces, func(f Interface) bool { return devices[f.Device] })
+	})
+	m.kinOf[key] = kin
+	return kin
+}
+
+// others returns, sorted, the keys other than self filed under any of ls whose
+// records keep accepts. Self is not read again.
+func (m *matcher) others(self string, ls []lookup, keep func(*Record) bool) []string {
+	var keys []string
+	for _, l := range ls {
+		for k := range m.s.index[l] {
+			if k != self {
+				keys = append(keys, k)
 			}
 		}
 	}
-	m.twinsOf[key] = twins
-	return twins
+	slices.Sort(keys)
+	return slices.DeleteFunc(slices.Compact(keys), func(k string) bool { return !keep(m.s.record(k)) })
 }
 
 // chassisMAC returns the MAC a record gave as its own chassis ID, if it gave one.
@@ -1308,7 +1385,7 @@ func (m *matcher) verdict(c *candidate) string {
 func (m *matcher) strays(n *neighbor) string {
 	fe := m.farEnd(n)
 	switch {
-	case !m.copies(m.everyRead(n)):
+	case !m.copies(m.idReads(n)):
 		return ReasonDeviceAmbiguous
 	case slices.ContainsFunc(m.named(n), func(p port) bool { return p != fe.port }):
 		return ReasonPortAmbiguous

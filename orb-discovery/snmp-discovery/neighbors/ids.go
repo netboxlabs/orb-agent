@@ -79,6 +79,24 @@ func (id ID) MAC(macSubtype int) (mac string, ok bool) {
 	return MACFromText(id.Value)
 }
 
+// anyMAC returns the MAC the ID could be, whatever its subtype: a MAC, six bytes
+// without a subtype, or MAC text. It tells which reads may be of one device,
+// which only holds links back; it never proves one.
+func (id ID) anyMAC(macSubtype int) (string, bool) {
+	if id.None(macSubtype) {
+		return "", false
+	}
+	if mac, ok := id.MAC(macSubtype); ok {
+		return mac, true
+	}
+	if id.Subtype == 0 && len(id.Value) == 6 {
+		mac := hex.EncodeToString([]byte(id.Value))
+		return mac, mac != zeroMACText
+	}
+	mac, ok := MACFromText(id.Value)
+	return mac, ok && mac != zeroMACText
+}
+
 // None reports whether the ID is no ID at all: an empty value or the all-zero MAC.
 func (id ID) None(macSubtype int) bool {
 	if id.Value == "" {
