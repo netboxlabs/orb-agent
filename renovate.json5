@@ -109,11 +109,16 @@
       groupSlug: 'non-major-go',
     },
     {
-      description: 'Group non-major Python dependency updates for the Python backends',
-      matchManagers: ['pep621'],
+      description: 'Group non-major Python dependency updates for the Python backends. Renovate reads their pyproject.toml with the poetry manager, so pep621 alone matches nothing',
+      matchManagers: ['pep621', 'poetry'],
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'non-major Python dependencies',
       groupSlug: 'non-major-python',
+    },
+    {
+      description: 'httpx keeps its own PR outside the Python group, so the closed PR that declined its 0.29 update keeps blocking it. Renovate recreates a closed group PR, so closing one cannot decline a single update inside it. Remove this rule once httpx is past 0.29',
+      matchPackageNames: ['httpx'],
+      groupName: null,
     },
     {
       description: 'Group non-major Docker updates (excludes the golang image, whose pin is ARG GO_VERSION in the Go version group)',
