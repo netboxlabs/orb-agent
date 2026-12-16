@@ -400,6 +400,7 @@ type matcher struct {
 	ownFar     map[keyPort]*farEnd
 	devicesOf  map[string][]string
 	readsOf    map[string][]string
+	twinsOf    map[string][]string
 }
 
 // keyPort is a port as one record's rows see it.
@@ -424,6 +425,7 @@ func newMatcher(s *Store) *matcher {
 		ownFar:     map[keyPort]*farEnd{},
 		devicesOf:  map[string][]string{},
 		readsOf:    map[string][]string{},
+		twinsOf:    map[string][]string{},
 	}
 }
 
@@ -825,24 +827,33 @@ func toPort(rec *Record, i int) hit {
 	return hit{idx: parents[0], viaParent: true}
 }
 
-// byName finds the port a text names in one record: among the ports first,
-// then among the other interfaces, then once more for the parent of the name,
-// unless the name is a lane of that parent.
+// byName finds the port a text names in one record.
 func (m *matcher) byName(rec *Record, text string) hit {
-	text = strings.TrimSpace(text)
-	if text == "" {
+	found, viaParent := m.nameLookup(rec, text)
+	h, ok := pick(rec, found)
+	if !ok {
 		return noHit
 	}
-	if h, ok := byNameOnce(rec, text); ok {
-		return h
+	h.viaParent = h.viaParent || viaParent
+	return h
+}
+
+// nameLookup returns the interfaces a text names in one record: among the
+// ports first, then among the other interfaces, then once more for the parent
+// of the name, unless the name is a lane of that parent. viaParent says the
+// parent's name found them.
+func (m *matcher) nameLookup(rec *Record, text string) (found []int, viaParent bool) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil, false
+	}
+	if found := nameGroups(rec, text); len(found) > 0 {
+		return found, false
 	}
 	if parent := m.s.parentName(text); parent != "" && !isLane(text, parent) {
-		if h, ok := byNameOnce(rec, strings.TrimSpace(parent)); ok {
-			h.viaParent = true
-			return h
-		}
+		return nameGroups(rec, strings.TrimSpace(parent)), true
 	}
-	return noHit
+	return nil, false
 }
 
 // isLane reports whether name is a channel or breakout lane of parent, such
@@ -853,15 +864,15 @@ func isLane(name, parent string) bool {
 	return strings.HasPrefix(name, parent) && strings.HasPrefix(name[len(parent):], ":")
 }
 
-// byNameOnce is steps 1 and 2 of the name procedure. ok is false when no
-// interface matched.
-func byNameOnce(rec *Record, text string) (h hit, ok bool) {
+// nameGroups is steps 1 and 2 of the name procedure: the first group of
+// interfaces a text names, among the ports or else among the others.
+func nameGroups(rec *Record, text string) []int {
 	for _, ports := range [...]bool{true, false} {
-		if h, ok := pick(rec, nameGroup(rec, text, ports)); ok {
-			return h, true
+		if found := nameGroup(rec, text, ports); len(found) > 0 {
+			return found
 		}
 	}
-	return noHit, false
+	return nil
 }
 
 // nameGroup returns the first group of interfaces that is not empty, among the
@@ -889,25 +900,38 @@ func nameGroup(rec *Record, text string, ports bool) []int {
 
 // byPortID finds the port a port ID leads to in one record.
 func (m *matcher) byPortID(rec *Record, pid ID) hit {
-	if h, ok := pick(rec, interfacesWhere(rec, func(f Interface) bool {
+	found, how := m.portLookup(rec, pid)
+	h, ok := pick(rec, found)
+	if !ok {
+		return noHit
+	}
+	h.ownID, h.byMAC = how.ownID, how.byMAC
+	h.viaParent = h.viaParent || how.viaParent
+	return h
+}
+
+// portLookup returns the interfaces a port ID finds in one record, at the
+// first step that finds any: the port ID the far device gave of its own port,
+// then the port's MAC, then its name. how has the step's flag set.
+func (m *matcher) portLookup(rec *Record, pid ID) (found []int, how hit) {
+	if found := interfacesWhere(rec, func(f Interface) bool {
 		return f.PortID != nil && SameID(*f.PortID, pid, PortSubtypeMAC)
-	})); ok {
-		h.ownID = true
-		return h
+	}); len(found) > 0 {
+		return found, hit{ownID: true}
 	}
 	if mac, isMAC := pid.MAC(PortSubtypeMAC); isMAC {
-		if h, ok := pick(rec, interfacesWhere(rec, func(f Interface) bool {
+		if found := interfacesWhere(rec, func(f Interface) bool {
 			return CanCable(f.Type) && macOf(f) == mac
-		})); ok {
-			h.byMAC = true
-			return h
+		}); len(found) > 0 {
+			return found, hit{byMAC: true}
 		}
 	}
 	switch pid.Subtype {
 	case 0, PortSubtypeInterfaceName, PortSubtypeLocal:
-		return m.byName(rec, pid.Value)
+		found, viaParent := m.nameLookup(rec, pid.Value)
+		return found, hit{viaParent: viaParent}
 	}
-	return noHit
+	return nil, hit{}
 }
 
 // farDevice returns the records of the device a neighbor leads to, and
@@ -931,17 +955,7 @@ func (m *matcher) farReads(n *neighbor) ([]string, bool, string) {
 	var keys []string
 	byMAC := false
 	if id != nil {
-		mac, isMAC := id.MAC(ChassisSubtypeMAC)
-		if keys = m.s.keysWithChassisID(*id); len(keys) > 0 {
-			// The device's own chassis ID proves it only when the device gave it as a MAC.
-			byMAC = isMAC && !slices.ContainsFunc(keys, func(key string) bool {
-				_, own := m.s.record(key).ChassisID.MAC(ChassisSubtypeMAC)
-				return !own
-			})
-		} else if isMAC {
-			keys = m.s.keysWithMAC(mac)
-			byMAC = len(keys) > 0
-		}
+		keys, byMAC = m.byChassisID(*id)
 	}
 	if len(keys) == 0 {
 		var named []string
@@ -965,34 +979,58 @@ func (m *matcher) farReads(n *neighbor) ([]string, bool, string) {
 	return keys, byMAC, ""
 }
 
-// everyRead returns the records the chassis ID of any row of a neighbor finds,
-// or, for one that finds none, its system names: the reads of the far device
-// whichever row leads it.
-func (m *matcher) everyRead(n *neighbor) []string {
-	if len(n.chassisIDs) == 0 {
-		keys, _, _ := m.farReads(n)
-		return keys
+// byChassisID returns the records a chassis ID finds, and whether it found
+// them as a MAC: the records that gave it, or, for a MAC none gave, those with
+// an interface of that MAC.
+func (m *matcher) byChassisID(id ID) ([]string, bool) {
+	mac, isMAC := id.MAC(ChassisSubtypeMAC)
+	if keys := m.s.keysWithChassisID(id); len(keys) > 0 {
+		// The device's own chassis ID proves it only when the device gave it as a MAC.
+		return keys, isMAC && !slices.ContainsFunc(keys, func(key string) bool {
+			_, own := m.s.record(key).ChassisID.MAC(ChassisSubtypeMAC)
+			return !own
+		})
 	}
+	if isMAC {
+		keys := m.s.keysWithMAC(mac)
+		return keys, len(keys) > 0
+	}
+	return nil, false
+}
+
+// everyRead returns the records the chassis ID of any row of a neighbor finds,
+// and, when one finds none, every record its system names find, even one that
+// gave another chassis ID: the reads of the far device whichever row leads it.
+func (m *matcher) everyRead(n *neighbor) []string {
 	var keys []string
+	byName := len(n.chassisIDs) == 0
 	for _, id := range n.chassisIDs {
-		found, _, _ := m.farReads(&neighbor{heard: Heard{ChassisID: &id, SystemNames: n.heard.SystemNames}})
+		found, _ := m.byChassisID(id)
 		keys = append(keys, found...)
+		byName = byName || len(found) == 0
+	}
+	if byName {
+		for _, name := range n.heard.SystemNames {
+			keys = append(keys, m.s.keysNamed(name)...)
+		}
 	}
 	slices.Sort(keys)
 	return slices.Compact(keys)
 }
 
 // named returns the ports a neighbor's port IDs find, each alone, in the
-// records the chassis ID of any of its rows finds, or, for one that finds
-// none, its system names: the ports it may have been heard on, whichever row
-// leads it.
+// records everyRead gives: the ports it may have been heard on, whichever row
+// leads it. A port ID that finds several ports names each of them.
 func (m *matcher) named(n *neighbor) []port {
 	var ports []port
 	for _, key := range m.everyRead(n) {
 		rec := m.s.record(key)
 		for _, pid := range n.heard.PortIDs {
-			if x := m.byPortID(rec, pid); x.idx != unresolved {
-				ports = append(ports, portOf(rec, x.idx))
+			found, _ := m.portLookup(rec, pid)
+			for _, i := range found {
+				if h := toPort(rec, i); h.idx != unresolved {
+					ports = append(ports, portOf(rec, h.idx))
+				}
 			}
 		}
 	}
@@ -1040,16 +1078,50 @@ func (m *matcher) reads(key string) []string {
 	return keys
 }
 
-// copies reports whether the records are all reads of one device: they have
-// the same set of devices.
+// copies reports whether the records are all reads of one device: they, and
+// their twins, have the same set of devices.
 func (m *matcher) copies(keys []string) bool {
 	first := m.devices(keys[0])
-	for _, key := range keys[1:] {
+	for _, key := range keys {
 		if !slices.Equal(first, m.devices(key)) {
 			return false
 		}
+		for _, twin := range m.twins(key) {
+			if !slices.Equal(first, m.devices(twin)) {
+				return false
+			}
+		}
 	}
 	return true
+}
+
+// twins returns the records that answer to the chassis MAC a record gave only
+// through the MAC of one of their interfaces, and gave no chassis MAC of their
+// own: another entry or read of the device whose neighbor walk failed or
+// missed the chassis subtype. They are reads of its device, and they may hold
+// other devices.
+func (m *matcher) twins(key string) []string {
+	if twins, ok := m.twinsOf[key]; ok {
+		return twins
+	}
+	var twins []string
+	if mac, ok := chassisMAC(m.s.record(key)); ok {
+		for _, k := range m.s.keysWithMAC(mac) {
+			if _, gave := chassisMAC(m.s.record(k)); !gave {
+				twins = append(twins, k)
+			}
+		}
+	}
+	m.twinsOf[key] = twins
+	return twins
+}
+
+// chassisMAC returns the MAC a record gave as its own chassis ID, if it gave one.
+func chassisMAC(rec *Record) (string, bool) {
+	if rec.ChassisID == nil || rec.ChassisID.None(ChassisSubtypeMAC) {
+		return "", false
+	}
+	return rec.ChassisID.MAC(ChassisSubtypeMAC)
 }
 
 // devices returns the devices of a record, sorted, each once.
