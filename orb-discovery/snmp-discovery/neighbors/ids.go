@@ -97,6 +97,15 @@ func (id ID) anyMAC(macSubtype int) (string, bool) {
 	return mac, ok && mac != zeroMACText
 }
 
+// zeroMAC reports whether the ID could be the all-zero MAC in any form: six
+// zero bytes, or zero MAC text, under any subtype. Many devices can give it.
+func (id ID) zeroMAC() bool {
+	if mac, ok := MACFromText(id.Value); ok {
+		return mac == zeroMACText
+	}
+	return id.Value == "\x00\x00\x00\x00\x00\x00"
+}
+
 // None reports whether the ID is no ID at all: an empty value or the all-zero MAC.
 func (id ID) None(macSubtype int) bool {
 	if id.Value == "" {
