@@ -59,3 +59,22 @@ func TestPortNamesMatch(t *testing.T) {
 		assert.Equal(t, tt.want, PortNamesMatch(tt.b, tt.a), "%q %q", tt.b, tt.a)
 	}
 }
+
+// Two names the port name rule calls the same have the same nameRest, which
+// the matcher files interfaces under to look a name up.
+func TestPortNamesThatMatchHaveOneNameRest(t *testing.T) {
+	names := append([]string{
+		"TenGigE0/0/0/1", "Te0/0/0/1", "te0/0/0/1", "TE0/0/0/1 ", "GigabitEthernet", "Gi", "1", "ETH1", "eth 1",
+		"Ethernet1/1", "ethernet1/1", "Eth1/1", "e1/1", "xe-0/0/1", "XE-0/0/1", "ge-0/0/1", "1/1/49:1",
+	}, lookupNames...)
+	matches := 0
+	for _, a := range names {
+		for _, b := range names {
+			if PortNamesMatch(a, b) {
+				matches++
+				assert.Equal(t, nameRest(a), nameRest(b), "%q %q", a, b)
+			}
+		}
+	}
+	assert.Greater(t, matches, len(names), "names that match others than themselves")
+}

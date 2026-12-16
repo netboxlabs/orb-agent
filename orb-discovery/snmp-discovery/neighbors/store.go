@@ -138,18 +138,20 @@ func lookupsOf(rec *Record) []lookup {
 	// Rows on no port are filed too: they still say which port was heard.
 	for _, rows := range [2][]Neighbor{rec.Neighbors, rec.Unplaced} {
 		for _, row := range rows {
-			if row.ChassisID != nil {
-				ls = append(ls, idLookups(heardIDIndex, heardMACIndex, *row.ChassisID)...)
-			}
-			ls = append(ls, nameFilings(heardNameIndex, heardNameCutIndex, row.SystemName)...)
+			ls = append(ls, rowLookups(row)...)
 		}
 	}
 	return ls
 }
 
-// hasRow reports whether a row of rec, on a port or on none, is one keep accepts.
-func hasRow(rec *Record, keep func(Neighbor) bool) bool {
-	return slices.ContainsFunc(rec.Neighbors, keep) || slices.ContainsFunc(rec.Unplaced, keep)
+// rowLookups returns what a record is filed under for one of its rows: the
+// chassis ID and the system name it heard.
+func rowLookups(row Neighbor) []lookup {
+	var ls []lookup
+	if row.ChassisID != nil {
+		ls = append(ls, idLookups(heardIDIndex, heardMACIndex, *row.ChassisID)...)
+	}
+	return append(ls, nameFilings(heardNameIndex, heardNameCutIndex, row.SystemName)...)
 }
 
 // idLookups returns the value of a chassis ID and, when it is one, its MAC:
@@ -236,49 +238,9 @@ func (s *Store) keysNamed(name string) []string {
 	})
 }
 
-// keysWithInterface returns the records that have an interface with this
-// device and name.
-func (s *Store) keysWithInterface(device, name string) []string {
-	return s.keysWhere([]lookup{{kind: interfaceIndex, text: device, name: name}}, func(r *Record) bool {
-		return slices.ContainsFunc(r.Interfaces, func(i Interface) bool {
-			return i.Device == device && i.Name == name
-		})
-	})
-}
-
 // keysWithDevice returns the records that have an interface on this device.
 func (s *Store) keysWithDevice(device string) []string {
 	return s.keysWhere([]lookup{{kind: deviceIndex, text: device}}, func(r *Record) bool {
 		return slices.ContainsFunc(r.Interfaces, func(i Interface) bool { return i.Device == device })
-	})
-}
-
-// keysHearingID returns the records with a row whose chassis ID is id.
-func (s *Store) keysHearingID(id ID) []string {
-	return s.keysWhere(idLookups(heardIDIndex, heardMACIndex, id), func(r *Record) bool {
-		return hasRow(r, func(n Neighbor) bool {
-			return n.ChassisID != nil && SameID(*n.ChassisID, id, ChassisSubtypeMAC)
-		})
-	})
-}
-
-// keysHearingMAC returns the records with a row whose chassis ID is this MAC.
-func (s *Store) keysHearingMAC(mac string) []string {
-	return s.keysWhere([]lookup{{kind: heardMACIndex, text: mac}}, func(r *Record) bool {
-		return hasRow(r, func(n Neighbor) bool {
-			if n.ChassisID == nil {
-				return false
-			}
-			heard, ok := n.ChassisID.MAC(ChassisSubtypeMAC)
-			return ok && heard == mac
-		})
-	})
-}
-
-// keysHearingName returns the records with a row whose system name matches
-// name by the device name rule.
-func (s *Store) keysHearingName(name string) []string {
-	return s.keysWhere(nameLookups(heardNameIndex, heardNameCutIndex, name), func(r *Record) bool {
-		return hasRow(r, func(n Neighbor) bool { return DeviceNamesMatch(n.SystemName, name) })
 	})
 }

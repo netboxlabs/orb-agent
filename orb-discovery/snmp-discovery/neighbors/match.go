@@ -2,6 +2,7 @@ package neighbors
 
 import (
 	"cmp"
+	"iter"
 	"slices"
 	"strconv"
 	"strings"
@@ -339,10 +340,12 @@ type view struct {
 	rec     *Record
 	rows    []Neighbor            // rec.Neighbors without the IDs that are no ID
 	local   []int                 // per row of Neighbors: the index of its port, or unresolved
+	on      map[port][]int        // the rows of Neighbors on each port, in order
 	own     map[rowRef]*neighbor  // the neighbors of the rows on no port, dropped rows left out
 	leadsTo map[port][]port       // its ports by the ports their neighbors lead to; nil until asked
 	doubtTo map[port][]port       // its ports whose neighbor leads to no one port or names another, by the ports it names; set with leadsTo
 	offTo   map[port]bool         // the ports its rows on no port name; nil until asked
+	said    map[port][]saying     // what its rows say of each port (said); nil until asked
 	claims  map[port][]*candidate // the links of its ports that passed checks 1 and 2, by each end; nil until asked
 }
 
@@ -402,6 +405,12 @@ type matcher struct {
 	devicesOf  map[string][]string
 	readsOf    map[string][]string
 	familyOf   map[string][]string
+	withPort   map[port][]string
+	finds      map[ID]*chassisFind
+	filed      map[*Record]map[ifLookup][]int
+	rowsFiled  map[*Record]map[lookup][]*Neighbor
+	asked      map[string]*asking[saying]
+	arounds    map[string]*asking[*candidate]
 }
 
 // keyPort is a port as one record's rows see it.
@@ -427,6 +436,12 @@ func newMatcher(s *Store) *matcher {
 		devicesOf:  map[string][]string{},
 		readsOf:    map[string][]string{},
 		familyOf:   map[string][]string{},
+		withPort:   map[port][]string{},
+		finds:      map[ID]*chassisFind{},
+		filed:      map[*Record]map[ifLookup][]int{},
+		rowsFiled:  map[*Record]map[lookup][]*Neighbor{},
+		asked:      map[string]*asking[saying]{},
+		arounds:    map[string]*asking[*candidate]{},
 	}
 }
 
@@ -682,6 +697,7 @@ func (m *matcher) view(key string) *view {
 		rec:   rec,
 		rows:  make([]Neighbor, len(rec.Neighbors)),
 		local: make([]int, len(rec.Neighbors)),
+		on:    map[port][]int{},
 		own:   map[rowRef]*neighbor{},
 	}
 	m.views[key] = v
@@ -693,13 +709,16 @@ func (m *matcher) view(key string) *view {
 		if dropped(row) {
 			continue
 		}
-		if v.local[i] = m.localPort(rec, row); v.local[i] == unresolved {
-			at := [2]string{row.LocalDevice, row.LocalPort}
-			if byLocal[at] == nil {
-				locals = append(locals, at)
-			}
-			byLocal[at] = append(byLocal[at], rowAt{ref: rowRef{key: key, i: i}, row: row})
+		if v.local[i] = m.localPort(rec, row); v.local[i] != unresolved {
+			p := portOf(rec, v.local[i])
+			v.on[p] = append(v.on[p], i)
+			continue
 		}
+		at := [2]string{row.LocalDevice, row.LocalPort}
+		if byLocal[at] == nil {
+			locals = append(locals, at)
+		}
+		byLocal[at] = append(byLocal[at], rowAt{ref: rowRef{key: key, i: i}, row: row})
 	}
 	for _, at := range locals {
 		v.keep(byLocal[at])
@@ -720,9 +739,7 @@ func (m *matcher) localPort(rec *Record, row Neighbor) int {
 		return m.byName(rec, row.LocalPort).idx
 	}
 	// The backend already said which interface it means: no name rule applies.
-	h, _ := pick(rec, interfacesWhere(rec, func(f Interface) bool {
-		return f.Device == row.LocalDevice && f.Name == row.LocalPort
-	}))
+	h, _ := m.pick(rec, m.interfacesAt(rec, port{row.LocalDevice, row.LocalPort}))
 	return h.idx
 }
 
@@ -743,12 +760,10 @@ func (m *matcher) neighborsOf(p port) []*neighbor {
 		return ns
 	}
 	var rows []rowAt
-	for _, key := range m.s.keysWithInterface(p.device, p.name) {
+	for _, key := range m.keysWithPort(p) {
 		v := m.view(key)
-		for i, row := range v.rows {
-			if v.local[i] != unresolved && portOf(v.rec, v.local[i]) == p {
-				rows = append(rows, rowAt{ref: rowRef{key: key, i: i}, row: row})
-			}
+		for _, i := range v.on[p] {
+			rows = append(rows, rowAt{ref: rowRef{key: key, i: i}, row: v.rows[i]})
 		}
 	}
 	ns := joinRows(rows, true, func(first Neighbor) *neighbor {
@@ -784,25 +799,98 @@ func macOf(f Interface) string {
 	return f.MAC
 }
 
-// interfacesWhere returns the indexes of the interfaces keep accepts.
-func interfacesWhere(rec *Record, keep func(Interface) bool) []int {
+// ifLookup is one thing an interface of a record is filed under in the
+// record's interface index.
+type ifLookup struct {
+	kind ifKind
+	text string
+	name string // the interface name of an ifPort lookup, whose text is the device
+}
+
+// ifKind says what an ifLookup finds an interface by.
+type ifKind uint8
+
+const (
+	ifNameRest  ifKind = iota // its name or an alias, by what follows the leading letters (nameRest)
+	ifMAC                     // its MAC
+	ifPortID                  // the port ID its device gave, by value
+	ifPortIDMAC               // the port ID its device gave, as a MAC
+	ifPort                    // its device and name
+)
+
+// interfaces returns, in order, the indexes of the interfaces of rec filed
+// under any of ls that keep accepts. A record's interfaces are filed once per
+// match: a port is looked up in a record with thousands of them many times.
+// The index only narrows the search: keep decides.
+func (m *matcher) interfaces(rec *Record, ls []ifLookup, keep func(Interface) bool) []int {
+	filed := m.filed[rec]
+	if filed == nil {
+		filed = fileInterfaces(rec)
+		m.filed[rec] = filed
+	}
 	var found []int
-	for i, f := range rec.Interfaces {
-		if keep(f) {
-			found = append(found, i)
+	for _, l := range ls {
+		found = append(found, filed[l]...)
+	}
+	if len(ls) > 1 {
+		slices.Sort(found)
+		found = slices.Compact(found)
+	}
+	return slices.DeleteFunc(found, func(i int) bool { return !keep(rec.Interfaces[i]) })
+}
+
+// fileInterfaces files each interface of a record under everything an
+// ifLookup finds it by, each list in interface order.
+func fileInterfaces(rec *Record) map[ifLookup][]int {
+	filed := map[ifLookup][]int{}
+	file := func(l ifLookup, i int) {
+		if at := filed[l]; len(at) == 0 || at[len(at)-1] != i {
+			filed[l] = append(at, i)
 		}
 	}
-	return found
+	for i, f := range rec.Interfaces {
+		file(ifLookup{kind: ifPort, text: f.Device, name: f.Name}, i)
+		file(ifLookup{kind: ifNameRest, text: nameRest(f.Name)}, i)
+		for _, alt := range f.AltNames {
+			file(ifLookup{kind: ifNameRest, text: nameRest(alt)}, i)
+		}
+		if mac := macOf(f); mac != "" {
+			file(ifLookup{kind: ifMAC, text: mac}, i)
+		}
+		if f.PortID != nil {
+			for _, l := range portIDLookups(*f.PortID) {
+				file(l, i)
+			}
+		}
+	}
+	return filed
+}
+
+// portIDLookups returns where the port IDs SameID calls the same as id are
+// filed: under its value, and under its MAC when it is one.
+func portIDLookups(id ID) []ifLookup {
+	ls := []ifLookup{{kind: ifPortID, text: id.Value}}
+	if mac, ok := id.MAC(PortSubtypeMAC); ok {
+		ls = append(ls, ifLookup{kind: ifPortIDMAC, text: mac})
+	}
+	return ls
+}
+
+// interfacesAt returns, in order, the interfaces of rec with p's device and name.
+func (m *matcher) interfacesAt(rec *Record, p port) []int {
+	return m.interfaces(rec, []ifLookup{{kind: ifPort, text: p.device, name: p.name}}, func(f Interface) bool {
+		return f.Device == p.device && f.Name == p.name
+	})
 }
 
 // pick takes the one interface a lookup found to its port. ok is false when
 // the lookup found none.
-func pick(rec *Record, found []int) (h hit, ok bool) {
+func (m *matcher) pick(rec *Record, found []int) (h hit, ok bool) {
 	switch len(found) {
 	case 0:
 		return noHit, false
 	case 1:
-		return toPort(rec, found[0]), true
+		return m.toPort(rec, found[0]), true
 	}
 	return hit{idx: unresolved, ambiguous: true}, true
 }
@@ -810,7 +898,7 @@ func pick(rec *Record, found []int) (h hit, ok bool) {
 // toPort goes from an interface to the port it stands for: itself, or the
 // parent it names on its own device when that is a port, the interface is not
 // a lane of it, and no MAC says the two are different hardware.
-func toPort(rec *Record, i int) hit {
+func (m *matcher) toPort(rec *Record, i int) hit {
 	f := rec.Interfaces[i]
 	if CanCable(f.Type) {
 		return hit{idx: i}
@@ -818,7 +906,7 @@ func toPort(rec *Record, i int) hit {
 	if f.Parent == "" || isLane(f.Name, f.Parent) {
 		return noHit
 	}
-	parents := interfacesWhere(rec, func(g Interface) bool { return g.Device == f.Device && g.Name == f.Parent })
+	parents := m.interfacesAt(rec, port{f.Device, f.Parent})
 	if len(parents) != 1 || !CanCable(rec.Interfaces[parents[0]].Type) {
 		return noHit
 	}
@@ -831,7 +919,7 @@ func toPort(rec *Record, i int) hit {
 // byName finds the port a text names in one record.
 func (m *matcher) byName(rec *Record, text string) hit {
 	found, viaParent := m.nameLookup(rec, text)
-	h, ok := pick(rec, found)
+	h, ok := m.pick(rec, found)
 	if !ok {
 		return noHit
 	}
@@ -848,11 +936,11 @@ func (m *matcher) nameLookup(rec *Record, text string) (found []int, viaParent b
 	if text == "" {
 		return nil, false
 	}
-	if found := nameGroups(rec, text); len(found) > 0 {
+	if found := m.nameGroups(rec, text); len(found) > 0 {
 		return found, false
 	}
 	if parent := m.s.parentName(text); parent != "" && !isLane(text, parent) {
-		return nameGroups(rec, strings.TrimSpace(parent)), true
+		return m.nameGroups(rec, strings.TrimSpace(parent)), true
 	}
 	return nil, false
 }
@@ -867,9 +955,9 @@ func isLane(name, parent string) bool {
 
 // nameGroups is steps 1 and 2 of the name procedure: the first group of
 // interfaces a text names, among the ports or else among the others.
-func nameGroups(rec *Record, text string) []int {
+func (m *matcher) nameGroups(rec *Record, text string) []int {
 	for _, ports := range [...]bool{true, false} {
-		if found := nameGroup(rec, text, ports); len(found) > 0 {
+		if found := m.nameGroup(rec, text, ports); len(found) > 0 {
 			return found
 		}
 	}
@@ -879,7 +967,8 @@ func nameGroups(rec *Record, text string) []int {
 // nameGroup returns the first group of interfaces that is not empty, among the
 // ports or among the others: those named text exactly, those all of whose
 // names match it by the port name rule, and those one of whose names does.
-func nameGroup(rec *Record, text string, ports bool) []int {
+// Each has a name with the same nameRest as text.
+func (m *matcher) nameGroup(rec *Record, text string, ports bool) []int {
 	tests := [...]func(Interface) bool{
 		func(f Interface) bool { return equalFoldASCII(strings.TrimSpace(f.Name), text) },
 		func(f Interface) bool {
@@ -891,8 +980,9 @@ func nameGroup(rec *Record, text string, ports bool) []int {
 				slices.ContainsFunc(f.AltNames, func(n string) bool { return PortNamesMatch(n, text) })
 		},
 	}
+	byRest := []ifLookup{{kind: ifNameRest, text: nameRest(text)}}
 	for _, test := range tests {
-		if found := interfacesWhere(rec, func(f Interface) bool { return CanCable(f.Type) == ports && test(f) }); len(found) > 0 {
+		if found := m.interfaces(rec, byRest, func(f Interface) bool { return CanCable(f.Type) == ports && test(f) }); len(found) > 0 {
 			return found
 		}
 	}
@@ -902,7 +992,7 @@ func nameGroup(rec *Record, text string, ports bool) []int {
 // byPortID finds the port a port ID leads to in one record.
 func (m *matcher) byPortID(rec *Record, pid ID) hit {
 	found, how := m.portLookup(rec, pid)
-	h, ok := pick(rec, found)
+	h, ok := m.pick(rec, found)
 	if !ok {
 		return noHit
 	}
@@ -915,13 +1005,13 @@ func (m *matcher) byPortID(rec *Record, pid ID) hit {
 // first step that finds any: the port ID the far device gave of its own port,
 // then the port's MAC, then its name. how has the step's flag set.
 func (m *matcher) portLookup(rec *Record, pid ID) (found []int, how hit) {
-	if found := interfacesWhere(rec, func(f Interface) bool {
+	if found := m.interfaces(rec, portIDLookups(pid), func(f Interface) bool {
 		return f.PortID != nil && SameID(*f.PortID, pid, PortSubtypeMAC)
 	}); len(found) > 0 {
 		return found, hit{ownID: true}
 	}
 	if mac, isMAC := pid.MAC(PortSubtypeMAC); isMAC {
-		if found := interfacesWhere(rec, func(f Interface) bool {
+		if found := m.interfaces(rec, []ifLookup{{kind: ifMAC, text: mac}}, func(f Interface) bool {
 			return CanCable(f.Type) && macOf(f) == mac
 		}); len(found) > 0 {
 			return found, hit{byMAC: true}
@@ -943,10 +1033,28 @@ func (m *matcher) farDevice(n *neighbor) ([]string, bool, string) {
 	switch {
 	case reason != "":
 		return nil, false, reason
-	case !m.copies(keys):
+	case !m.oneDevice(n.heard.ChassisID, keys):
 		return nil, false, ReasonDeviceAmbiguous
 	}
 	return keys, byMAC, ""
+}
+
+// oneDevice is copies for the records farReads found. When the chassis ID
+// found them, every neighbor that gives it finds the same records, so the
+// answer is kept with what the ID finds: many neighbors can give one ID.
+func (m *matcher) oneDevice(id *ID, keys []string) bool {
+	if id == nil {
+		return m.copies(keys)
+	}
+	f := m.findChassis(*id)
+	if len(f.keys) == 0 {
+		return m.copies(keys)
+	}
+	if f.copies == nil {
+		copies := m.copies(f.keys)
+		f.copies = &copies
+	}
+	return *f.copies
 }
 
 // farReads returns the records a neighbor's chassis ID or system names find,
@@ -984,19 +1092,37 @@ func (m *matcher) farReads(n *neighbor) ([]string, bool, string) {
 // them as a MAC: the records that gave it, or, for a MAC none gave, those with
 // an interface of that MAC.
 func (m *matcher) byChassisID(id ID) ([]string, bool) {
+	f := m.findChassis(id)
+	return f.keys, f.byMAC
+}
+
+// chassisFind is what a chassis ID finds: see byChassisID. Its keys are
+// shared, so they are not to be changed.
+type chassisFind struct {
+	keys   []string
+	byMAC  bool
+	copies *bool // whether keys are copies of one device; nil until asked
+}
+
+// findChassis returns what a chassis ID finds, worked out once per match.
+func (m *matcher) findChassis(id ID) *chassisFind {
+	if f, ok := m.finds[id]; ok {
+		return f
+	}
+	f := &chassisFind{}
+	m.finds[id] = f
 	mac, isMAC := id.MAC(ChassisSubtypeMAC)
 	if keys := m.s.keysWithChassisID(id); len(keys) > 0 {
 		// The device's own chassis ID proves it only when the device gave it as a MAC.
-		return keys, isMAC && !slices.ContainsFunc(keys, func(key string) bool {
+		f.keys, f.byMAC = keys, isMAC && !slices.ContainsFunc(keys, func(key string) bool {
 			_, own := m.s.record(key).ChassisID.MAC(ChassisSubtypeMAC)
 			return !own
 		})
+	} else if isMAC {
+		f.keys = m.s.keysWithMAC(mac)
+		f.byMAC = len(f.keys) > 0
 	}
-	if isMAC {
-		keys := m.s.keysWithMAC(mac)
-		return keys, len(keys) > 0
-	}
-	return nil, false
+	return f
 }
 
 // everyRead returns the records the chassis ID of any row of a neighbor finds,
@@ -1043,7 +1169,7 @@ func (m *matcher) named(n *neighbor) []port {
 		for _, pid := range n.heard.PortIDs {
 			found, _ := m.portLookup(rec, pid)
 			for _, i := range found {
-				if h := toPort(rec, i); h.idx != unresolved {
+				if h := m.toPort(rec, i); h.idx != unresolved {
 					ports = append(ports, portOf(rec, h.idx))
 				}
 			}
@@ -1328,7 +1454,7 @@ func (m *matcher) isName(rec *Record, pid ID, idx int) bool {
 func (m *matcher) namesOther(rec *Record, text string, found int) bool {
 	switch x := m.byName(rec, text); {
 	case x.ambiguous:
-		return !namesAmong(rec, text, found)
+		return !m.namesAmong(rec, text, found)
 	case x.idx != unresolved:
 		return x.idx != found
 	}
@@ -1350,11 +1476,11 @@ func (m *matcher) isLaneOf(name, text string) bool {
 // namesAmong reports whether found is one of the ports a text names when it
 // names several: the first group nameGroup gives, among the ports, then among
 // the other interfaces.
-func namesAmong(rec *Record, text string, found int) bool {
+func (m *matcher) namesAmong(rec *Record, text string, found int) bool {
 	text = strings.TrimSpace(text)
 	for _, ports := range [...]bool{true, false} {
-		if group := nameGroup(rec, text, ports); len(group) > 0 {
-			return slices.ContainsFunc(group, func(i int) bool { return toPort(rec, i).idx == found })
+		if group := m.nameGroup(rec, text, ports); len(group) > 0 {
+			return slices.ContainsFunc(group, func(i int) bool { return m.toPort(rec, i).idx == found })
 		}
 	}
 	return false
@@ -1487,29 +1613,152 @@ func (m *matcher) checkFarPort(c *candidate, confirm bool, strays string) {
 // a record with the other port may be that port's own. Such rows sit in the
 // records that have either port and in their hearers.
 func (m *matcher) putElsewhere(near, far port) bool {
-	nearKeys := m.s.keysWithInterface(near.device, near.name)
-	farKeys := m.s.keysWithInterface(far.device, far.name)
-	says := func(key string) bool {
-		v := m.view(key)
-		to := m.leadsTo(v)
-		doubt, off := v.doubtTo, m.offTo(v)
-		return slices.ContainsFunc(to[near], func(on port) bool { return on != far }) ||
-			slices.ContainsFunc(doubt[near], func(on port) bool { return on != far }) ||
-			off[near] && !slices.Contains(farKeys, key) ||
-			slices.ContainsFunc(to[far], func(on port) bool { return on != near && len(m.neighborsOf(on)) > 1 }) ||
-			slices.ContainsFunc(doubt[far], func(on port) bool { return on != near }) ||
-			off[far] && !slices.Contains(nearKeys, key)
-	}
+	nearKeys := m.keysWithPort(near)
+	farKeys := m.keysWithPort(far)
 	// A neighbor can name either port through a read of the same device as
 	// one of these, so each such read and its hearers are asked too.
-	for _, keys := range [2][]string{m.family(nearKeys), m.family(farKeys)} {
-		for _, key := range keys {
-			if says(key) || slices.ContainsFunc(m.hearersOf(key), says) {
+	for _, keys := range [2][]string{nearKeys, farKeys} {
+		asked := m.askedOf(m.family(keys))
+		for s := range asked.at(near, m.said) {
+			if s.kind == saysOff && !slices.Contains(farKeys, s.key) || s.kind != saysOff && s.on != far {
 				return true
+			}
+		}
+		for s := range asked.at(far, m.said) {
+			switch s.kind {
+			case saysTo:
+				if s.on != near && len(m.neighborsOf(s.on)) > 1 {
+					return true
+				}
+			case saysDoubt:
+				if s.on != near {
+					return true
+				}
+			case saysOff:
+				if !slices.Contains(nearKeys, s.key) {
+					return true
+				}
 			}
 		}
 	}
 	return false
+}
+
+// askedOf returns the records putElsewhere asks for a family of reads: the
+// reads and their hearers.
+func (m *matcher) askedOf(family []string) *asking[saying] {
+	id := strings.Join(family, "\x00")
+	if a, ok := m.asked[id]; ok {
+		return a
+	}
+	var keys []string
+	for _, key := range family {
+		keys = append(keys, key)
+		keys = append(keys, m.hearersOf(key)...)
+	}
+	a := &asking[saying]{keys: onceEach(keys)}
+	m.asked[id] = a
+	return a
+}
+
+// saying is what a row of a record says of a port: that the neighbor on port
+// on leads there (saysTo) or may (saysDoubt), or that a row on no port names
+// it (saysOff).
+type saying struct {
+	kind sayingKind
+	on   port
+	key  string
+}
+
+// sayingKind says how a row says a port.
+type sayingKind uint8
+
+const (
+	saysTo sayingKind = iota
+	saysDoubt
+	saysOff
+)
+
+// said returns what the rows of a record say of ports, by port: leadsTo,
+// doubtTo and offTo, in that order.
+func (m *matcher) said(key string) map[port][]saying {
+	v := m.view(key)
+	if v.said != nil {
+		return v.said
+	}
+	v.said = map[port][]saying{}
+	for far, ons := range m.leadsTo(v) {
+		for _, on := range ons {
+			v.said[far] = append(v.said[far], saying{kind: saysTo, on: on, key: key})
+		}
+	}
+	for far, ons := range v.doubtTo {
+		for _, on := range ons {
+			v.said[far] = append(v.said[far], saying{kind: saysDoubt, on: on, key: key})
+		}
+	}
+	for far := range m.offTo(v) {
+		v.said[far] = append(v.said[far], saying{kind: saysOff, key: key})
+	}
+	return v.said
+}
+
+// asking is a set of records asked, one port at a time, what they say of it.
+// What each record says is kept, so the first asks read the records one by
+// one. Once those reads have cost about what merging what they say costs, it
+// is merged: a set of many records asked about many ports, such as the
+// hearers of a core switch, costs the size of what they say, while a few
+// records asked once cost no more than reading them, though one of them is
+// a core switch that says much.
+type asking[T any] struct {
+	keys   []string
+	spent  int
+	merged map[port][]T
+}
+
+// at yields what the records say of p, record by record in the order of
+// keys, as says gives it for each.
+func (a *asking[T]) at(p port, says func(key string) map[port][]T) iter.Seq[T] {
+	return func(yield func(T) bool) {
+		if a.merged != nil {
+			for _, t := range a.merged[p] {
+				if !yield(t) {
+					return
+				}
+			}
+			return
+		}
+		size := 0
+		for _, key := range a.keys {
+			all := says(key)
+			size += len(all)
+			for _, t := range all[p] {
+				if !yield(t) {
+					return
+				}
+			}
+		}
+		if a.spent += len(a.keys); a.spent >= size {
+			a.merged = map[port][]T{}
+			for _, key := range a.keys {
+				for q, ts := range says(key) {
+					a.merged[q] = append(a.merged[q], ts...)
+				}
+			}
+		}
+	}
+}
+
+// onceEach returns keys without the repeats, in the order each first appears.
+func onceEach(keys []string) []string {
+	seen := map[string]bool{}
+	return slices.DeleteFunc(keys, func(k string) bool {
+		if seen[k] {
+			return true
+		}
+		seen[k] = true
+		return false
+	})
 }
 
 // leadsTo files the ports of a record by the ports their neighbors lead to.
@@ -1574,7 +1823,7 @@ func (m *matcher) offTo(v *view) map[port]bool {
 // why tells a far port that is silent from one whose device may have heard
 // the near port without saying where.
 func (m *matcher) why(p port) string {
-	keys := m.s.keysWithInterface(p.device, p.name)
+	keys := m.keysWithPort(p)
 	switch {
 	case !slices.ContainsFunc(keys, func(k string) bool { return m.s.record(k).LLDPRead }):
 		return WhyFarDeviceNotRead
@@ -1592,8 +1841,8 @@ func (m *matcher) claimsOn(p port) []*candidate {
 	}
 	var cs []*candidate
 	var seen map[*candidate]bool
-	collect := func(key string) {
-		for _, c := range m.claimsIn(m.view(key))[p] {
+	for _, key := range m.keysWithPort(p) {
+		for c := range m.around(key).at(p, m.claimsOf) {
 			if seen == nil {
 				seen = map[*candidate]bool{}
 			}
@@ -1603,14 +1852,23 @@ func (m *matcher) claimsOn(p port) []*candidate {
 			}
 		}
 	}
-	for _, key := range m.s.keysWithInterface(p.device, p.name) {
-		collect(key)
-		for _, h := range m.hearersOf(key) {
-			collect(h)
-		}
-	}
 	m.claims[p] = cs
 	return cs
+}
+
+// around returns a record and its hearers, as claimsOn asks them.
+func (m *matcher) around(key string) *asking[*candidate] {
+	if a, ok := m.arounds[key]; ok {
+		return a
+	}
+	a := &asking[*candidate]{keys: onceEach(append([]string{key}, m.hearersOf(key)...))}
+	m.arounds[key] = a
+	return a
+}
+
+// claimsOf is claimsIn for the record of key.
+func (m *matcher) claimsOf(key string) map[port][]*candidate {
+	return m.claimsIn(m.view(key))
 }
 
 // claimsIn files the links of a record's ports that passed checks 1 and 2
@@ -1650,15 +1908,25 @@ func (m *matcher) hearersOf(key string) []string {
 	rec := m.s.record(key)
 	var keys []string
 	if id := rec.ChassisID; id != nil && !id.None(ChassisSubtypeMAC) {
-		keys = append(keys, m.s.keysHearingID(*id)...)
+		keys = append(keys, m.hearing(idLookups(heardIDIndex, heardMACIndex, *id), func(row *Neighbor) bool {
+			return row.ChassisID != nil && SameID(*row.ChassisID, *id, ChassisSubtypeMAC)
+		})...)
 	}
 	for _, f := range rec.Interfaces {
 		if mac := macOf(f); mac != "" {
-			keys = append(keys, m.s.keysHearingMAC(mac)...)
+			keys = append(keys, m.hearing([]lookup{{kind: heardMACIndex, text: mac}}, func(row *Neighbor) bool {
+				if row.ChassisID == nil {
+					return false
+				}
+				heard, ok := row.ChassisID.MAC(ChassisSubtypeMAC)
+				return ok && heard == mac
+			})...)
 		}
 	}
 	for _, name := range rec.Names {
-		keys = append(keys, m.s.keysHearingName(name)...)
+		keys = append(keys, m.hearing(nameLookups(heardNameIndex, heardNameCutIndex, name), func(row *Neighbor) bool {
+			return DeviceNamesMatch(row.SystemName, name)
+		})...)
 	}
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
@@ -1666,25 +1934,68 @@ func (m *matcher) hearersOf(key string) []string {
 	return keys
 }
 
+// hearing returns, in key order, the records with a row, on a port or on
+// none, filed under any of ls that keep accepts. A record's rows are filed
+// once per match, so a record with thousands of rows is not read whole for
+// each device it may have heard. The index only narrows the search: keep
+// decides.
+func (m *matcher) hearing(ls []lookup, keep func(*Neighbor) bool) []string {
+	return m.s.keysWhere(ls, func(r *Record) bool {
+		rows := m.rowsFiled[r]
+		if rows == nil {
+			rows = fileRows(r)
+			m.rowsFiled[r] = rows
+		}
+		return slices.ContainsFunc(ls, func(l lookup) bool { return slices.ContainsFunc(rows[l], keep) })
+	})
+}
+
+// fileRows files each row of a record, on a port or on none, under what the
+// store files the record under for it (rowLookups).
+func fileRows(rec *Record) map[lookup][]*Neighbor {
+	rows := map[lookup][]*Neighbor{}
+	for _, list := range [2][]Neighbor{rec.Neighbors, rec.Unplaced} {
+		for i := range list {
+			for _, l := range rowLookups(list[i]) {
+				rows[l] = append(rows[l], &list[i])
+			}
+		}
+	}
+	return rows
+}
+
 // payload comes from the record asked about when it has the port, else from
 // the record with the smallest key that has it.
 func (m *matcher) payload(v *view, p port) any {
-	if pl, ok := portPayload(v.rec, p); ok {
+	if pl, ok := m.portPayload(v.rec, p); ok {
 		return pl
 	}
-	for _, key := range m.s.keysWithInterface(p.device, p.name) {
-		if pl, ok := portPayload(m.s.record(key), p); ok {
+	for _, key := range m.keysWithPort(p) {
+		if pl, ok := m.portPayload(m.s.record(key), p); ok {
 			return pl
 		}
 	}
 	return nil
 }
 
-func portPayload(rec *Record, p port) (any, bool) {
-	for _, f := range rec.Interfaces {
-		if f.Device == p.device && f.Name == p.name && CanCable(f.Type) {
+func (m *matcher) portPayload(rec *Record, p port) (any, bool) {
+	for _, i := range m.interfacesAt(rec, p) {
+		if f := rec.Interfaces[i]; CanCable(f.Type) {
 			return f.Payload, true
 		}
 	}
 	return nil, false
+}
+
+// keysWithPort returns the records that have an interface with p's device and
+// name, worked out once per match.
+func (m *matcher) keysWithPort(p port) []string {
+	if keys, ok := m.withPort[p]; ok {
+		return keys
+	}
+	keys := m.s.keysWhere([]lookup{{kind: interfaceIndex, text: p.device, name: p.name}}, func(r *Record) bool {
+		return len(m.interfacesAt(r, p)) > 0
+	})
+	m.withPort[p] = keys
+	return keys
 }
