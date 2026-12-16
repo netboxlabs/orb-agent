@@ -58,9 +58,9 @@
 
   packageRules: [
     {
-      description: 'GitHub Actions: group non-major updates (workflow changes do not release)',
+      description: 'GitHub Actions: group non-major updates (workflow changes do not release). pinDigest is the update that adds a SHA to a tag-only reference',
       matchManagers: ['github-actions'],
-      matchUpdateTypes: ['minor', 'patch', 'pin', 'digest'],
+      matchUpdateTypes: ['minor', 'patch', 'pin', 'pinDigest', 'digest'],
       groupName: 'github-actions non-major',
       semanticCommitType: 'ci',
       semanticCommitScope: 'repo',
