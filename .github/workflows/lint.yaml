@@ -116,7 +116,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
       - name: Install Ruff
         # Pinned so blocking lint is deterministic (matches the pinned go-lint).
         run: pip install ruff==0.15.10
