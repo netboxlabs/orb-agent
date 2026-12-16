@@ -909,11 +909,6 @@ func timedPuts(put func(rows int) func() Result, rows, n int) time.Duration {
 // Puts of a 64th of the rows take about as long as one Put of them all. Both
 // sides span the same time, so a loaded host slows both alike. Each shape
 // builds a store of rows rows and returns the Put to time.
-//
-// The shapes put the rows on one port or on no port. Rows spread one per port
-// over thousands of ports still cost rows times ports, through localPort,
-// neighborsOf and the record check in keysWithInterface; that is known and
-// not measured here.
 func TestPutWorkGrowsWithTheRows(t *testing.T) {
 	chassis := func(i int) *ID { return &ID{Subtype: 7, Value: fmt.Sprintf("chassis-%05d", i)} }
 	shapes := []struct {
@@ -933,6 +928,31 @@ func TestPutWorkGrowsWithTheRows(t *testing.T) {
 			},
 			check: func(t *testing.T, res Result, rows int) {
 				assert.Len(t, res.NoCable, rows)
+			},
+		},
+		{
+			// Every other row names its port by device and name, the others by
+			// name alone.
+			name: "one row on each of as many ports",
+			put: func(rows int) func() Result {
+				s := NewStore(noParent, Options{})
+				rec := Record{Names: []string{"sw-a"}, ChassisID: chassisOf("sw-a"), LLDPRead: true}
+				for i := range rows {
+					p := fmt.Sprintf("Ethernet%d", i+1)
+					rec.Interfaces = append(rec.Interfaces, Interface{Device: "dev-a", Name: p, Type: "1000base-t"})
+					row := Neighbor{LocalPort: p, ChassisID: chassis(i)}
+					if i%2 == 1 {
+						row.LocalDevice = "dev-a"
+					}
+					rec.Neighbors = append(rec.Neighbors, row)
+				}
+				return func() Result { return s.Put("t1", rec) }
+			},
+			check: func(t *testing.T, res Result, rows int) {
+				require.Len(t, res.NoCable, rows)
+				for i, nc := range res.NoCable {
+					assert.Equal(t, fmt.Sprintf("Ethernet%d %s", i+1, ReasonDeviceNotFound), nc.LocalPort+" "+nc.Reason)
+				}
 			},
 		},
 		{
@@ -1180,6 +1200,140 @@ func TestPutWorkGrowsWithTheHearers(t *testing.T) {
 	}, 256)
 }
 
+// accessChassis is the chassis MAC of access switch i.
+func accessChassis(i int) *ID {
+	return &ID{Subtype: ChassisSubtypeMAC, Value: string([]byte{0x02, 0x00, 0x00, 0x01, byte(i >> 8), byte(i)})}
+}
+
+// accessSwitch is a read of access switch i, with ports Ethernet1 and
+// Ethernet2 and a vlan1 whose MAC is its chassis MAC. A read one hears the
+// core on Ethernet1, at the core's port Ethernet<i+1>; when the neighbor walk
+// failed (read false), the read has no chassis ID either.
+func accessSwitch(i int, read bool) Record {
+	device := fmt.Sprintf("dev-acc%04d", i)
+	rec := Record{Names: []string{fmt.Sprintf("sw-acc%04d", i)}, LLDPRead: read, Interfaces: []Interface{
+		{Device: device, Name: "Ethernet1", Type: "1000base-t"},
+		{Device: device, Name: "Ethernet2", Type: "1000base-t"},
+		{Device: device, Name: "vlan1", Type: "virtual", MAC: fmt.Sprintf("%x", accessChassis(i).Value)},
+	}}
+	if read {
+		rec.ChassisID = accessChassis(i)
+		rec.Neighbors = []Neighbor{{
+			LocalPort: "Ethernet1", ChassisID: chassisOf("sw-core"), SystemName: "sw-core",
+			PortID: &ID{Subtype: PortSubtypeInterfaceName, Value: fmt.Sprintf("Ethernet%d", i+1)},
+		}}
+	}
+	return rec
+}
+
+// coreHearing is a read of a core switch whose port Ethernet<i+1> hears
+// access switch i by its chassis MAC, name and port Ethernet1, for each of n.
+func coreHearing(n int) Record {
+	rec := Record{Names: []string{"sw-core"}, ChassisID: chassisOf("sw-core"), LLDPRead: true}
+	for i := range n {
+		p := fmt.Sprintf("Ethernet%d", i+1)
+		rec.Interfaces = append(rec.Interfaces, Interface{Device: "dev-core", Name: p, Type: "1000base-t"})
+		rec.Neighbors = append(rec.Neighbors, Neighbor{
+			LocalPort: p, ChassisID: accessChassis(i), SystemName: fmt.Sprintf("sw-acc%04d", i),
+			PortID: &ID{Subtype: PortSubtypeInterfaceName, Value: "Ethernet1"},
+		})
+	}
+	return rec
+}
+
+// A Put in a store where a core hears many access switches, each on a port of
+// its own, grows with them as they do, not as their square, whether the core
+// or one of the access switches is read last. Every third access switch was
+// not read for its neighbors, so its link stands on the core's word.
+func TestPutWorkGrowsWithTheDevicesACoreHears(t *testing.T) {
+	build := func(n int) *Store {
+		s := NewStore(noParent, Options{})
+		for i := range n {
+			s.Put(fmt.Sprintf("a%04d", i), accessSwitch(i, i%3 != 0))
+		}
+		return s
+	}
+	core := build(12).Put("core", coreHearing(12))
+	require.Len(t, core.Links, 12)
+	oneEnd := 0
+	for _, l := range core.Links {
+		if l.Confirmed == ConfirmedOneEnd {
+			oneEnd++
+		}
+	}
+	assert.Equal(t, 4, oneEnd, "the links to the access switches whose neighbors were not read")
+	s := build(12)
+	s.Put("core", coreHearing(12))
+	assert.Equal(t, []ends{{A: [2]string{"dev-acc0001", "Ethernet1"}, B: [2]string{"dev-core", "Ethernet2"}, Confirmed: ConfirmedBothEnds}},
+		linksOf(s.Put("a0001", accessSwitch(1, true))))
+
+	t.Run("the core last", func(t *testing.T) {
+		assertLinearPuts(t, func(n int) func() Result {
+			s := build(n)
+			return func() Result { return s.Put("core", coreHearing(n)) }
+		}, 1024)
+	})
+	t.Run("an access switch last", func(t *testing.T) {
+		assertLinearPuts(t, func(n int) func() Result {
+			s := build(n)
+			s.Put("core", coreHearing(n))
+			return func() Result { return s.Put("a0001", accessSwitch(1, true)) }
+		}, 1024)
+	})
+}
+
+// A Put of one of many devices that gave one chassis ID, which a core hears
+// each of on a port of its own, grows with them as they do, not as their
+// square, in time and in the records it reads. The core's row on the far port
+// gives the chassis ID, which finds them all, so it leads to no one device and
+// denies the link.
+func TestPutWorkGrowsWithTheDevicesThatGaveOneChassisID(t *testing.T) {
+	shared := ID{Subtype: 7, Value: "lldp"}
+	member := func(i int) Record {
+		return Record{
+			Names: []string{fmt.Sprintf("sw-m%04d", i)}, ChassisID: &shared, LLDPRead: true,
+			Interfaces: []Interface{{Device: fmt.Sprintf("dev-m%04d", i), Name: "Ethernet1", Type: "1000base-t"}},
+			Neighbors: []Neighbor{{
+				LocalPort: "Ethernet1", ChassisID: chassisOf("sw-core"), SystemName: "sw-core",
+				PortID: &ID{Subtype: PortSubtypeInterfaceName, Value: fmt.Sprintf("Ethernet%d", i+1)},
+			}},
+		}
+	}
+	build := func(n int) *Store {
+		s := NewStore(noParent, Options{})
+		for i := range n {
+			s.Put(fmt.Sprintf("m%04d", i), member(i))
+		}
+		core := Record{Names: []string{"sw-core"}, ChassisID: chassisOf("sw-core"), LLDPRead: true}
+		for i := range n {
+			p := fmt.Sprintf("Ethernet%d", i+1)
+			core.Interfaces = append(core.Interfaces, Interface{Device: "dev-core", Name: p, Type: "1000base-t"})
+			core.Neighbors = append(core.Neighbors, Neighbor{
+				LocalPort: p, ChassisID: &shared, SystemName: fmt.Sprintf("sw-m%04d", i),
+				PortID: &ID{Subtype: PortSubtypeInterfaceName, Value: "Ethernet1"},
+			})
+		}
+		s.Put("core", core)
+		return s
+	}
+	res := build(12).Put("m0001", member(1))
+	assert.Empty(t, res.Links)
+	assert.Equal(t, []string{"Ethernet1 " + ReasonContradicted}, reasonsOf(res))
+
+	examined := func(n int) int {
+		s := build(n)
+		s.examined = 0
+		s.Put("m0001", member(1))
+		return s.examined
+	}
+	few, many := examined(256), examined(1024)
+	assert.Less(t, many, 8*few, "a Put among 256 such devices read %d records, among 1024 %d", few, many)
+	assertLinearPuts(t, func(n int) func() Result {
+		s := build(n)
+		return func() Result { return s.Put("m0001", member(1)) }
+	}, 1024)
+}
+
 // formsOfOneMAC returns every chassis ID that is the MAC 00:00:5e:00:53:ab: six
 // bytes under the MAC subtype, and its text in each layout MACFromText takes,
 // with each hex letter in either case, under the MAC subtype or none.
@@ -1269,7 +1423,7 @@ func TestPutWorkDoesNotGrowWithTheFormsOfAChassisMAC(t *testing.T) {
 func claimsByScan(m *matcher, p port) []*candidate {
 	var cs []*candidate
 	looked := map[port]bool{}
-	for _, key := range m.s.keysWithInterface(p.device, p.name) {
+	for _, key := range m.keysWithPort(p) {
 		for _, h := range append([]string{key}, m.hearersOf(key)...) {
 			v := m.view(h)
 			for _, idx := range v.local {

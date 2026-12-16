@@ -37,6 +37,14 @@ func PortNamesMatch(a, b string) bool {
 	return strings.HasPrefix(al, bl) || strings.HasPrefix(bl, al)
 }
 
+// nameRest is what follows the leading letters of a port name, without the
+// space around it and with A to Z as a to z. Two names PortNamesMatch calls
+// the same have the same nameRest.
+func nameRest(name string) string {
+	_, rest := splitLetters(foldASCII(strings.TrimSpace(name)))
+	return rest
+}
+
 // splitLetters splits s into its leading ASCII letters and the rest.
 func splitLetters(s string) (letters, rest string) {
 	i := 0
