@@ -128,7 +128,8 @@ func newNeighbor(first Neighbor) *neighbor {
 	return &neighbor{first: first, heard: Heard{ChassisID: first.ChassisID}}
 }
 
-// dropped is a row that names nothing to look for.
+// dropped is a row that names nothing to look for. It gets no reason, but the
+// port it was heard on hears it: something else is plugged in there too.
 func dropped(row Neighbor) bool {
 	return row.ChassisID == nil && row.SystemName == ""
 }
@@ -480,7 +481,7 @@ func (m *matcher) result(key string) Result {
 
 	reported := map[*neighbor]bool{}
 	report := func(n *neighbor, localPort string) {
-		if n == nil || reported[n] {
+		if n == nil || reported[n] || dropped(n.first) {
 			return
 		}
 		reported[n] = true
@@ -706,12 +707,12 @@ func (m *matcher) view(key string) *view {
 	for i, row := range rec.Neighbors {
 		row = withoutNoneIDs(row)
 		v.rows[i], v.local[i] = row, unresolved
-		if dropped(row) {
-			continue
-		}
 		if v.local[i] = m.localPort(rec, row); v.local[i] != unresolved {
 			p := portOf(rec, v.local[i])
 			v.on[p] = append(v.on[p], i)
+			continue
+		}
+		if dropped(row) {
 			continue
 		}
 		at := [2]string{row.LocalDevice, row.LocalPort}
