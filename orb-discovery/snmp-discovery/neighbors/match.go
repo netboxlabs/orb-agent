@@ -341,7 +341,9 @@ type view struct {
 	rec     *Record
 	rows    []Neighbor            // rec.Neighbors without the IDs that are no ID
 	local   []int                 // per row of Neighbors: the index of its port, or unresolved
-	on      map[port][]int        // the rows of Neighbors on each port, in order
+	on      map[port][]int        // the rows of Neighbors heard on each port, in order, those of twice too
+	twice   map[int]port          // per row of Neighbors heard on a port it lists more than once: that port
+	lost    bool                  // whether a row on no port was heard where no port it lists twice is
 	own     map[rowRef]*neighbor  // the neighbors of the rows on no port, dropped rows left out
 	leadsTo map[port][]port       // its ports by the ports their neighbors lead to; nil until asked
 	doubtTo map[port][]port       // its ports whose neighbor leads to no one port or names another, by the ports it names; set with leadsTo
@@ -564,8 +566,9 @@ func (m *matcher) ownFarEnd(key string, p port) *farEnd {
 	var mine []rowRef
 	ns := m.neighborsOf(p)
 	if len(ns) == 1 {
+		// Rows on a port the record lists twice prove nothing for it.
 		for _, r := range ns[0].rows {
-			if r.key == key {
+			if r.key == key && m.view(key).local[r.i] != unresolved {
 				mine = append(mine, r)
 			}
 		}
@@ -699,6 +702,7 @@ func (m *matcher) view(key string) *view {
 		rows:  make([]Neighbor, len(rec.Neighbors)),
 		local: make([]int, len(rec.Neighbors)),
 		on:    map[port][]int{},
+		twice: map[int]port{},
 		own:   map[rowRef]*neighbor{},
 	}
 	m.views[key] = v
@@ -712,9 +716,17 @@ func (m *matcher) view(key string) *view {
 			v.on[p] = append(v.on[p], i)
 			continue
 		}
+		// The record cannot tell which of a port's copies heard the row, so the
+		// row sends nothing; but the port heard it.
+		p, twice := m.listedTwice(rec, row)
+		if twice {
+			v.on[p] = append(v.on[p], i)
+			v.twice[i] = p
+		}
 		if dropped(row) {
 			continue
 		}
+		v.lost = v.lost || !twice
 		at := [2]string{row.LocalDevice, row.LocalPort}
 		if byLocal[at] == nil {
 			locals = append(locals, at)
@@ -728,6 +740,7 @@ func (m *matcher) view(key string) *view {
 	for i, row := range rec.Unplaced {
 		if row = withoutNoneIDs(row); !dropped(row) {
 			unplaced = append(unplaced, rowAt{ref: rowRef{key: key, i: i, unplaced: true}, row: row})
+			v.lost = true
 		}
 	}
 	v.keep(unplaced)
@@ -742,6 +755,61 @@ func (m *matcher) localPort(rec *Record, row Neighbor) int {
 	// The backend already said which interface it means: no name rule applies.
 	h, _ := m.pick(rec, m.interfacesAt(rec, port{row.LocalDevice, row.LocalPort}))
 	return h.idx
+}
+
+// heardOn returns the port a row of Neighbors was heard on: its local port, or
+// a port its record lists twice.
+func heardOn(v *view, i int) (port, bool) {
+	if v.local[i] != unresolved {
+		return portOf(v.rec, v.local[i]), true
+	}
+	p, ok := v.twice[i]
+	return p, ok
+}
+
+// listedTwice returns the port a row was heard on when the record lists that
+// port more than once: several interfaces of one device under one name, which
+// NetBox keeps as one interface. A unit of such a port was heard on it too.
+func (m *matcher) listedTwice(rec *Record, row Neighbor) (port, bool) {
+	var found []int
+	if row.LocalDevice == "" {
+		found, _ = m.nameLookup(rec, row.LocalPort)
+	} else {
+		found = m.interfacesAt(rec, port{row.LocalDevice, row.LocalPort})
+	}
+	if len(found) == 1 {
+		found = m.parentCopies(rec, found[0])
+	}
+	if len(found) < 2 {
+		return port{}, false
+	}
+	var p port
+	for i, idx := range found {
+		h := m.toPort(rec, idx)
+		if h.idx == unresolved || (i > 0 && portOf(rec, h.idx) != p) {
+			return port{}, false
+		}
+		p = portOf(rec, h.idx)
+	}
+	return p, true
+}
+
+// parentCopies returns the interfaces under the parent name a unit gives on its
+// own device, which toPort takes when there is one, unless the unit is a lane
+// of them or its MAC says it is other hardware than every one of them.
+func (m *matcher) parentCopies(rec *Record, i int) []int {
+	f := rec.Interfaces[i]
+	if CanCable(f.Type) || f.Parent == "" || isLane(f.Name, f.Parent) {
+		return nil
+	}
+	parents := m.interfacesAt(rec, port{f.Device, f.Parent})
+	if a := macOf(f); a != "" && !slices.ContainsFunc(parents, func(p int) bool {
+		b := macOf(rec.Interfaces[p])
+		return b == "" || b == a
+	}) {
+		return nil
+	}
+	return parents
 }
 
 // withoutNoneIDs drops the IDs of a row that are no ID.
@@ -1789,9 +1857,10 @@ func onceEach(keys []string) []string {
 }
 
 // leadsTo files the ports of a record by the ports their neighbors lead to.
-// A row on no port is left out: where it was heard is not known. A neighbor
-// that leads to no one port, or that strays, claims none, but each port it
-// names is filed in doubtTo: that port may be the one plugged there.
+// A row on no port is left out: where it was heard is not known, unless the
+// record lists that port twice. A neighbor that leads to no one port, or that
+// strays, claims none, but each port it names is filed in doubtTo: that port
+// may be the one plugged there.
 func (m *matcher) leadsTo(v *view) map[port][]port {
 	if v.leadsTo != nil {
 		return v.leadsTo
@@ -1805,16 +1874,17 @@ func (m *matcher) leadsTo(v *view) map[port][]port {
 		}
 	}
 	done := map[*neighbor]bool{}
-	for i, idx := range v.local {
-		if idx == unresolved {
+	for i := range v.local {
+		on, ok := heardOn(v, i)
+		if !ok {
 			continue
 		}
-		n := m.neighborOfRow(v, i)
+		m.neighborsOf(on)
+		n := m.rowNbr[rowRef{key: v.key, i: i}]
 		if done[n] {
 			continue
 		}
 		done[n] = true
-		on := portOf(v.rec, idx)
 		if fe := m.farEnd(n); fe.reason == "" && m.strays(n) == "" {
 			file(v.leadsTo, filed, fe.port, on)
 			continue
@@ -1826,17 +1896,18 @@ func (m *matcher) leadsTo(v *view) map[port][]port {
 	return v.leadsTo
 }
 
-// offTo files the ports a record's rows on no port name. A neighbor of own
-// joins rows heard on different ports: the rows say together which device it
-// is, and each port ID alone which port.
+// offTo files the ports a record's rows on no port name, those heard on a port
+// it lists twice left to leadsTo. A neighbor of own joins rows heard on
+// different ports: the rows say together which device it is, and each port ID
+// alone which port.
 func (m *matcher) offTo(v *view) map[port]bool {
 	if v.offTo != nil {
 		return v.offTo
 	}
 	v.offTo = map[port]bool{}
 	done := map[*neighbor]bool{}
-	for _, joined := range v.own {
-		if done[joined] {
+	for ref, joined := range v.own {
+		if _, twice := v.twice[ref.i]; done[joined] || twice && !ref.unplaced {
 			continue
 		}
 		done[joined] = true
@@ -1854,7 +1925,7 @@ func (m *matcher) why(p port) string {
 	switch {
 	case !slices.ContainsFunc(keys, func(k string) bool { return m.s.record(k).LLDPRead }):
 		return WhyFarDeviceNotRead
-	case slices.ContainsFunc(keys, func(k string) bool { return len(m.view(k).own) > 0 }):
+	case slices.ContainsFunc(keys, func(k string) bool { return m.view(k).lost }):
 		return WhyFarDeviceUnplaced
 	}
 	return WhyFarPortSilent
@@ -1908,12 +1979,13 @@ func (m *matcher) claimsIn(v *view) map[port][]*candidate {
 	}
 	v.claims = map[port][]*candidate{}
 	looked := map[port]bool{}
-	for _, idx := range v.local {
-		if idx == unresolved || looked[portOf(v.rec, idx)] {
+	for i := range v.local {
+		p, ok := heardOn(v, i)
+		if !ok || looked[p] {
 			continue
 		}
-		looked[portOf(v.rec, idx)] = true
-		switch c := m.candidate(portOf(v.rec, idx)); {
+		looked[p] = true
+		switch c := m.candidate(p); {
 		case c == nil:
 		case c.reason == "":
 			v.claims[c.near] = append(v.claims[c.near], c)
