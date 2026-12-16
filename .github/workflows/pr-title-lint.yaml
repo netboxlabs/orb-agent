@@ -1,6 +1,8 @@
 name: PR title lint
+# pull_request, not pull_request_target: GitHub blocks pull_request_target on
+# public repositories by default, and reading the title needs no secrets.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize, reopened]
     branches: [develop]
 
