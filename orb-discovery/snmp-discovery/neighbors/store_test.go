@@ -955,6 +955,57 @@ func TestPutWorkGrowsWithTheRows(t *testing.T) {
 				assert.Len(t, res.NoCable, rows)
 			},
 		},
+		{
+			name: "one chassis MAC on one port, each row proving the link",
+			put: func(rows int) func() Result {
+				s := NewStore(noParent, Options{})
+				s.Put("t2", recordB(nil))
+				rec := recordA(nil)
+				for i := range rows {
+					rec.Neighbors = append(rec.Neighbors, Neighbor{
+						LocalPort: "Ethernet1", ChassisID: chassisOf("sw-b"), SystemName: "sw-b",
+						PortID:   &ID{Subtype: PortSubtypeInterfaceName, Value: "Ethernet7"},
+						PortDesc: fmt.Sprintf("note %d", i),
+					})
+				}
+				return func() Result { return s.Put("t1", rec) }
+			},
+			check: func(t *testing.T, res Result, _ int) {
+				assert.Equal(t, []ends{abOneEnd}, linksOf(res))
+			},
+		},
+		{
+			// Half the rows give sw-b's MAC as text and prove the link; the others
+			// give its six bytes, which also find a read of sw-b that gave them
+			// without a subtype. Each row finds the far port by its MAC and has a
+			// description of its own, so each read the rows find is looked at once
+			// with all of them.
+			name: "one chassis MAC in two forms on one port, beside a read that gave it without a subtype",
+			put: func(rows int) func() Result {
+				s := NewStore(noParent, Options{})
+				s.Put("t2", recordB(nil, hearsA))
+				bare := recordB(nil)
+				bare.ChassisID = &ID{Value: chassisOf("sw-b").Value}
+				s.Put("t3", bare)
+				text := ID{Subtype: ChassisSubtypeMAC, Value: fmt.Sprintf("%x", chassisOf("sw-b").Value)}
+				rec := recordA(nil)
+				for i := range rows {
+					id := chassisOf("sw-b")
+					if i%2 == 0 {
+						id = &text
+					}
+					rec.Neighbors = append(rec.Neighbors, Neighbor{
+						LocalPort: "Ethernet1", ChassisID: id, SystemName: "sw-b",
+						PortID:   &ID{Subtype: PortSubtypeMAC, Value: "\x00\x00\x5e\x00\x53\x27"},
+						PortDesc: fmt.Sprintf("note %d", i),
+					})
+				}
+				return func() Result { return s.Put("t1", rec) }
+			},
+			check: func(t *testing.T, res Result, _ int) {
+				assert.Equal(t, []ends{abBothEnds}, linksOf(res))
+			},
+		},
 	}
 	for _, sh := range shapes {
 		t.Run(sh.name, func(t *testing.T) {
@@ -983,6 +1034,26 @@ func assertLinearPuts(t *testing.T, put func(n int) func() Result, many int) {
 		ratio = float64(large) / float64(small)
 	}
 	assert.Less(t, ratio, bound, "one Put of %d took %v, %d Puts of %d took %v", many, large, puts, few, small)
+}
+
+// assertSameWork checks that a Put of shape b takes about as long as a Put of
+// shape a. Work that does not depend on what tells the shapes apart gives a
+// ratio near 1.
+func assertSameWork(t *testing.T, put func(n int) func() Result, a, b int) {
+	t.Helper()
+	const bound = 5.0
+	var ta, tb time.Duration
+	ratio := bound
+	// A loaded host can skew one measure, while extra work is over the bound every time.
+	for try := 0; try < 3 && ratio >= bound; try++ {
+		ta, tb = timedPuts(put, a, 1), timedPuts(put, b, 1)
+		for range 2 {
+			ta = min(ta, timedPuts(put, a, 1))
+			tb = min(tb, timedPuts(put, b, 1))
+		}
+		ratio = float64(tb) / float64(ta)
+	}
+	assert.Less(t, ratio, bound, "a Put of shape %d took %v, of shape %d %v", b, tb, a, ta)
 }
 
 // hearer is a read of a device with 48 ports: the first hears the port named
@@ -1075,6 +1146,88 @@ func TestPutWorkGrowsWithTheHearers(t *testing.T) {
 		s, core := build(n)
 		return func() Result { return s.Put("core", core) }
 	}, 256)
+}
+
+// formsOfOneMAC returns every chassis ID that is the MAC 00:00:5e:00:53:ab: six
+// bytes under the MAC subtype, and its text in each layout MACFromText takes,
+// with each hex letter in either case, under the MAC subtype or none.
+func formsOfOneMAC() []ID {
+	const digits = "00005e0053ab"
+	forms := []ID{{Subtype: ChassisSubtypeMAC, Value: "\x00\x00\x5e\x00\x53\xab"}}
+	var letters []int
+	for i, c := range digits {
+		if c >= 'a' {
+			letters = append(letters, i)
+		}
+	}
+	for mask := range 1 << len(letters) {
+		d := []byte(digits)
+		for j, i := range letters {
+			if mask&(1<<j) != 0 {
+				d[i] = d[i] - 'a' + 'A'
+			}
+		}
+		s := string(d)
+		pairs := []string{s[0:2], s[2:4], s[4:6], s[6:8], s[8:10], s[10:12]}
+		for _, text := range []string{strings.Join(pairs, ":"), strings.Join(pairs, "-"), s[0:4] + "." + s[4:8] + "." + s[8:12], s} {
+			for _, subtype := range []int{0, ChassisSubtypeMAC} {
+				forms = append(forms, ID{Subtype: subtype, Value: text})
+			}
+		}
+	}
+	return forms
+}
+
+// A Put's work does not grow with the forms in which one neighbor's rows give
+// its chassis MAC. The rows of one neighbor give one MAC, but its text has a
+// form for each layout and for each case of each hex letter, as many forms as
+// rows for a MAC with enough letters: the rows must not be followed together
+// once per form. Each row here finds the far port by its MAC and has a
+// description of its own, and the far port hears the link back, so every row
+// proves the link.
+func TestPutWorkDoesNotGrowWithTheFormsOfAChassisMAC(t *testing.T) {
+	forms := formsOfOneMAC()
+	require.Len(t, forms, 65)
+	for _, f := range forms {
+		mac, ok := f.MAC(ChassisSubtypeMAC)
+		require.True(t, ok && mac == "00005e0053ab", "%q is not the MAC", f.Value)
+	}
+	const rows = 2080
+	swA := ID{Subtype: ChassisSubtypeMAC, Value: "\x00\x00\x5e\x00\x53\x01"}
+	put := func(d int) func() Result {
+		s := NewStore(noParent, Options{})
+		chassis := forms[0]
+		far := Record{Names: []string{"sw-b"}, ChassisID: &chassis, LLDPRead: true}
+		for p := 1; p <= 48; p++ {
+			far.Interfaces = append(far.Interfaces, Interface{
+				Device: "dev-b", Name: fmt.Sprintf("Ethernet%d", p), Type: "1000base-t", MAC: fmt.Sprintf("00005e0053%02x", 0x40+p),
+			})
+		}
+		far.Neighbors = []Neighbor{{
+			LocalPort: "Ethernet7", ChassisID: &swA, SystemName: "sw-a",
+			PortID: &ID{Subtype: PortSubtypeInterfaceName, Value: "Ethernet1"},
+		}}
+		s.Put("t2", far)
+		near := Record{
+			Names: []string{"sw-a"}, ChassisID: &swA, LLDPRead: true,
+			Interfaces: []Interface{{Device: "dev-a", Name: "Ethernet1", Type: "1000base-t", MAC: "00005e005311"}},
+		}
+		for i := range rows {
+			id := forms[i%d]
+			near.Neighbors = append(near.Neighbors, Neighbor{
+				LocalPort: "Ethernet1", ChassisID: &id, SystemName: "sw-b",
+				PortID:   &ID{Subtype: PortSubtypeMAC, Value: "\x00\x00\x5e\x00\x53\x47"},
+				PortDesc: fmt.Sprintf("note %d", i),
+			})
+		}
+		return func() Result { return s.Put("t1", near) }
+	}
+	for _, d := range []int{1, len(forms)} {
+		links := put(d)().Links
+		require.Len(t, links, 1, "rows in %d forms", d)
+		assert.Equal(t, ConfirmedBothEnds, links[0].Confirmed, "rows in %d forms", d)
+	}
+	assertSameWork(t, put, 1, len(forms))
 }
 
 // claimsByScan finds the claims on a port by walking every row of the records

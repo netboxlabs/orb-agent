@@ -550,10 +550,11 @@ func (m *matcher) ownFarEnd(key string, p port) *farEnd {
 
 // oneRowProves returns where several rows of key that joined on one port lead.
 // One of them must prove the link by itself: its chassis ID proves the device
-// and its port IDs find the far port. The others must then lead to no other
-// port and name no other device. Rows of one neighbor give the same chassis ID
-// in forms that can find different reads of a device, so each is tried in
-// turn, and their order does not matter.
+// and its port IDs find the far port. All of them together must then lead to
+// no other port, in any read the chassis ID of one of them finds, and name no
+// other device. Rows of one neighbor give the same chassis ID in forms that can
+// find different reads of a device, so each is tried in turn, and their order
+// does not matter.
 func (m *matcher) oneRowProves(key string, mine []rowRef) *farEnd {
 	v := m.view(key)
 	// A row whose chassis ID is no MAC can join one whose is, when one of them
@@ -567,9 +568,10 @@ func (m *matcher) oneRowProves(key string, mine []rowRef) *farEnd {
 	}
 	reason := ReasonDeviceNotProven
 	var best *farEnd
-	// The rows together lead the same way under one chassis ID, whichever row
-	// gives it, so each ID is followed once.
-	together := map[ID]*farEnd{}
+	// A chassis ID that proves the device finds the same reads of it in any
+	// form, the reads that gave its MAC as a MAC, so the rows together are
+	// followed once, under the first row that proves it.
+	var together *farEnd
 	for _, r := range mine {
 		alone := m.findFarEnd(m.ownNeighbor(key, r))
 		if !alone.proven {
@@ -577,11 +579,10 @@ func (m *matcher) oneRowProves(key string, mine []rowRef) *farEnd {
 		}
 		res := alone
 		if alone.reason == "" {
-			id := *v.rows[r.i].ChassisID
-			if together[id] == nil {
-				together[id] = m.findFarEnd(m.ownNeighbor(key, append([]rowRef{r}, mine...)...))
+			if together == nil {
+				together = m.findFarEnd(m.ownNeighbor(key, append([]rowRef{r}, mine...)...))
 			}
-			res = together[id]
+			res = together
 		}
 		switch {
 		case res.reason == ReasonPortAmbiguous:
@@ -590,10 +591,41 @@ func (m *matcher) oneRowProves(key string, mine []rowRef) *farEnd {
 			best = &farEnd{port: alone.port, confirm: alone.confirm, proven: true}
 		}
 	}
-	if best != nil {
-		return best
+	switch {
+	case best == nil:
+		return &farEnd{reason: reason}
+	case m.leadsElsewhere(key, mine, best.port):
+		return &farEnd{reason: ReasonPortAmbiguous}
 	}
-	return &farEnd{reason: reason}
+	return best
+}
+
+// leadsElsewhere reports whether rows of key that joined on one port lead, all
+// together, to a port other than p, or to several, in a read that the chassis
+// ID of one of them finds. Another form of the MAC that proves the device can
+// find a read the proving form does not: one that gave the same value with no
+// subtype, which no MAC proves, such as six bytes from a walk that missed the
+// subtype. Such a read can hold the link back, but it need not find the port:
+// a walk that missed the subtype often missed the port IDs too.
+func (m *matcher) leadsElsewhere(key string, mine []rowRef, p port) bool {
+	all := m.ownNeighbor(key, mine...)
+	var followed []string
+	for _, r := range mine {
+		// A chassis ID that finds no device, or several, finds no read here.
+		keys, _, _ := m.farDevice(m.ownNeighbor(key, r))
+		for _, k := range keys {
+			if slices.Contains(followed, k) {
+				continue
+			}
+			followed = append(followed, k)
+			rec := m.s.record(k)
+			idx, _, why := m.farPortIn(rec, all.heard)
+			if why == ReasonPortAmbiguous || idx != unresolved && portOf(rec, idx) != p {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ownNeighbor joins rows of the record key into one neighbor, the first
