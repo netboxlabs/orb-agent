@@ -611,3 +611,26 @@ func TestGetToken_RootCAs_RefusedTokenURLIsNotLogged(t *testing.T) {
 	assert.NotContains(t, err.Error(), "hunter2")
 	assert.NotContains(t, logs.String(), "hunter2")
 }
+
+// Hosts are the same only when their bytes are, give or take ASCII case:
+// Unicode folding calls some names equal that the transport dials apart.
+func TestSameOrigin(t *testing.T) {
+	parse := func(raw string) *url.URL {
+		u, err := url.Parse(raw)
+		require.NoError(t, err)
+		return u
+	}
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"https://fleet.example.com/a", "https://FLEET.example.com:443/b", true},
+		{"https://fleet.example.com:8443/a", "https://fleet.example.com:8443/b", true},
+		{"https://fleet.example.com/a", "https://fleet.example.com:8443/b", false},
+		{"https://fleet.example.com/a", "https://other.example.com/b", false},
+		{"https://Kexample.com/a", "https://kexample.com/b", false}, // KELVIN SIGN folds to k
+		{"https:///a", "https:///b", false},
+	} {
+		assert.Equal(t, tc.want, sameOrigin(parse(tc.a), parse(tc.b)), "%s vs %s", tc.a, tc.b)
+	}
+}

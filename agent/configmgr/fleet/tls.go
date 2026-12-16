@@ -149,13 +149,23 @@ func (p TLSPolicy) CheckRedirect(req *http.Request, via []*http.Request) error {
 // takes the start of a destination with no scheme for one.
 var errRedirectRefused = errors.New("fleet: ca_bundle is set, so the token endpoint cannot redirect to another origin or to one without TLS")
 
-// sameOrigin is whether two https URLs name the same host and port.
+// sameOrigin is whether two https URLs name the same host and port. Hosts are
+// compared byte for byte but for ASCII case: Unicode case folding calls some
+// names equal that the transport, after IDNA, dials as different hosts.
 func sameOrigin(a, b *url.URL) bool {
+	asciiLower := func(host string) string {
+		return strings.Map(func(r rune) rune {
+			if r >= 'A' && r <= 'Z' {
+				return r + ('a' - 'A')
+			}
+			return r
+		}, host)
+	}
 	port := func(u *url.URL) string {
 		if p := u.Port(); p != "" {
 			return p
 		}
 		return "443"
 	}
-	return a.Hostname() != "" && strings.EqualFold(a.Hostname(), b.Hostname()) && port(a) == port(b)
+	return a.Hostname() != "" && asciiLower(a.Hostname()) == asciiLower(b.Hostname()) && port(a) == port(b)
 }
