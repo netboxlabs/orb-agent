@@ -57,7 +57,8 @@ type FleetManager struct {
 	URL                       string `yaml:"url"`
 	TokenURL                  string `yaml:"token_url"`
 	Timeout                   *int   `yaml:"timeout,omitempty"`
-	SkipTLS                   bool   `yaml:"skip_tls"`
+	SkipTLS                   bool   `yaml:"skip_tls"`            // Skip certificate verification for the token endpoint and the MQTT broker (default: false)
+	CABundle                  string `yaml:"ca_bundle,omitempty"` // Path to a PEM CA bundle the token endpoint's and the MQTT broker's certificates are verified against, and plain token and broker URLs are refused; with skip_tls set the file must still be a readable bundle, and is otherwise ignored (default: the system roots)
 	ClientID                  string `yaml:"client_id"`
 	ClientSecret              string `yaml:"client_secret"`
 	TokenExpiryCheckInterval  *int   `yaml:"token_expiry_check_interval,omitempty"`   // Check interval in seconds (default: 30)

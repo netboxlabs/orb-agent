@@ -176,6 +176,8 @@ type ConnectionDetails struct {
 	Topics   TokenResponseTopics
 	ClientID string
 	Zone     string
+	// TLS is how the broker is trusted, which is how the token endpoint is.
+	TLS TLSPolicy
 }
 
 // MQTTConnector defines the interface for MQTT connection operations.
@@ -347,6 +349,10 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 		connection.logger.Error("failed to parse MQTT URL", "url", details.MQTTURL, "error", err)
 		return err
 	}
+	if err := details.TLS.CheckBrokerURL(details.MQTTURL); err != nil {
+		connection.logger.Error("refusing a MQTT broker URL the ca_bundle cannot verify", "error", err)
+		return err
+	}
 
 	// Tear down any prior state so repeated Connect calls don't leak goroutines.
 	// Only needed when a previous Connect left a running connection manager.
@@ -381,7 +387,10 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 	connection.startDispatchWorker()
 
 	cfg := autopaho.ClientConfig{
-		ServerUrls:                    []*url.URL{serverURL},
+		ServerUrls: []*url.URL{serverURL},
+		// The broker is Fleet's, as the token endpoint is, so it is verified
+		// the way that is: skip_tls and ca_bundle cover both.
+		TlsCfg:                        details.TLS.brokerConfig(serverURL),
 		KeepAlive:                     30,
 		CleanStartOnInitialConnection: true,
 		ConnectTimeout:                10 * time.Second,
@@ -522,6 +531,13 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 
 // Reconnect reconnects to the MQTT broker with new connection details (e.g., refreshed JWT)
 func (connection *MQTTConnection) Reconnect(ctx context.Context, waitCtx context.Context, details ConnectionDetails, backends map[string]backend.Backend, labels map[string]string, configFile string, timeout time.Duration) error {
+	// Connect refuses these details too, but only after the working session
+	// below is closed for them: refuse them while it is still up.
+	if err := details.TLS.CheckBrokerURL(details.MQTTURL); err != nil {
+		connection.logger.Error("refusing a MQTT broker URL the ca_bundle cannot verify", "error", err)
+		return err
+	}
+
 	connection.logger.Info("reconnecting to MQTT broker with refreshed credentials")
 
 	// Disconnect the existing connection, unless the agent has closed it

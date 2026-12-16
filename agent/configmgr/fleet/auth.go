@@ -3,8 +3,8 @@ package fleet
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -35,7 +35,7 @@ type AuthTokenManager struct {
 	mu             sync.RWMutex
 	logger         *slog.Logger
 	tokenURL       string
-	skipTLS        bool
+	tlsPolicy      TLSPolicy
 	timeout        time.Duration
 	clientID       string
 	clientSecret   string
@@ -57,8 +57,9 @@ type TokenResponse struct {
 	ExpiresIn   int    `json:"expires_in"`
 }
 
-// GetToken gets an auth token from the auth token endpoint
-func (fleetManager *AuthTokenManager) GetToken(ctx context.Context, tokenURL string, skipTLS bool, timeout time.Duration, clientID string, clientSecret string) (*TokenResponse, error) {
+// GetToken gets an auth token from the auth token endpoint, which tlsPolicy
+// says how to trust. A refresh uses the same policy.
+func (fleetManager *AuthTokenManager) GetToken(ctx context.Context, tokenURL string, tlsPolicy TLSPolicy, timeout time.Duration, clientID string, clientSecret string) (*TokenResponse, error) {
 	// Input validation
 	if tokenURL == "" {
 		return nil, fmt.Errorf("token URL cannot be empty")
@@ -68,6 +69,12 @@ func (fleetManager *AuthTokenManager) GetToken(ctx context.Context, tokenURL str
 	}
 	if clientSecret == "" {
 		return nil, fmt.Errorf("client secret cannot be empty")
+	}
+
+	// Before the URL is logged or handed to the HTTP client, whose errors
+	// quote it: a refused one stays out of both.
+	if err := tlsPolicy.CheckTokenURL(tokenURL); err != nil {
+		return nil, err
 	}
 
 	fleetManager.logger.Debug("requesting access token", "token_url", tokenURL, "client_id", clientID)
@@ -93,9 +100,10 @@ func (fleetManager *AuthTokenManager) GetToken(ctx context.Context, tokenURL str
 
 	// HTTP client with configurable timeout and TLS settings
 	httpClient := &http.Client{
-		Timeout: timeout,
+		Timeout:       timeout,
+		CheckRedirect: tlsPolicy.CheckRedirect,
 		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: skipTLS},
+			TLSClientConfig: tlsPolicy.ClientConfig(),
 		},
 	}
 
@@ -107,6 +115,12 @@ func (fleetManager *AuthTokenManager) GetToken(ctx context.Context, tokenURL str
 	// but should not retry on auth failures without fixing the credentials.
 	resp, err := httpClient.Do(req.WithContext(ctx))
 	if err != nil {
+		// The client wraps a refused redirect with its destination, which can
+		// carry credentials, as the token URL can: say only that it was refused.
+		if errors.Is(err, errRedirectRefused) {
+			fleetManager.logger.Warn("refused a redirect of the token request", "error", errRedirectRefused)
+			return nil, errRedirectRefused
+		}
 		fleetManager.logger.Warn("failed to send token request", "error", err, "token_url", tokenURL)
 		return nil, fmt.Errorf("failed to send request to %s: %w", tokenURL, err)
 	}
@@ -185,7 +199,7 @@ func (fleetManager *AuthTokenManager) GetToken(ctx context.Context, tokenURL str
 	// outside the lock to avoid holding it during I/O.
 	fleetManager.mu.Lock()
 	fleetManager.tokenURL = tokenURL
-	fleetManager.skipTLS = skipTLS
+	fleetManager.tlsPolicy = tlsPolicy
 	fleetManager.timeout = timeout
 	fleetManager.clientID = clientID
 	fleetManager.clientSecret = clientSecret
@@ -200,7 +214,7 @@ func (fleetManager *AuthTokenManager) GetToken(ctx context.Context, tokenURL str
 func (fleetManager *AuthTokenManager) RefreshToken(ctx context.Context) (*TokenResponse, error) {
 	fleetManager.mu.RLock()
 	tokenURL := fleetManager.tokenURL
-	skipTLS := fleetManager.skipTLS
+	tlsPolicy := fleetManager.tlsPolicy
 	timeout := fleetManager.timeout
 	clientID := fleetManager.clientID
 	clientSecret := fleetManager.clientSecret
@@ -211,7 +225,7 @@ func (fleetManager *AuthTokenManager) RefreshToken(ctx context.Context) (*TokenR
 	}
 
 	fleetManager.logger.Debug("refreshing JWT token")
-	return fleetManager.GetToken(ctx, tokenURL, skipTLS, timeout, clientID, clientSecret)
+	return fleetManager.GetToken(ctx, tokenURL, tlsPolicy, timeout, clientID, clientSecret)
 }
 
 // GetFreshToken returns the cached access token if it is still valid, otherwise

@@ -54,8 +54,12 @@ type FleetConfigManager struct {
 	// concurrently by the reset goroutine and the reconnect worker.
 	connMu            sync.RWMutex
 	connectionDetails fleet.ConnectionDetails
-	monitorCtx        context.Context
-	monitorCancel     context.CancelFunc
+	// tlsPolicy is how the Fleet source's skip_tls and ca_bundle say to trust
+	// the token endpoint and the MQTT broker. Start sets it, before anything
+	// reads it.
+	tlsPolicy     fleet.TLSPolicy
+	monitorCtx    context.Context
+	monitorCancel context.CancelFunc
 	// connCtx/connCancel control the MQTT connection lifetime independently of
 	// monitorCtx. monitorCtx cancellation stops background workers; connCtx is
 	// only cancelled after Disconnect() in Stop(), ensuring the heartbeat goroutine
@@ -346,6 +350,21 @@ func (fleetManager *FleetConfigManager) Start(ctx context.Context, cfg config.Co
 		return err
 	}
 
+	cfg.OrbAgent.ConfigManager.Sources.Fleet.CABundle, err = config.ResolveEnv(cfg.OrbAgent.ConfigManager.Sources.Fleet.CABundle)
+	if err != nil {
+		return err
+	}
+	// A bundle that cannot be read, and a token URL the policy refuses, are
+	// faults in the config, which no retry mends, so they fail the start here.
+	fleetManager.tlsPolicy, err = fleet.NewTLSPolicy(cfg.OrbAgent.ConfigManager.Sources.Fleet.SkipTLS,
+		cfg.OrbAgent.ConfigManager.Sources.Fleet.CABundle, fleetManager.logger)
+	if err != nil {
+		return err
+	}
+	if err := fleetManager.tlsPolicy.CheckTokenURL(cfg.OrbAgent.ConfigManager.Sources.Fleet.TokenURL); err != nil {
+		return err
+	}
+
 	fleetManager.logger.Info("starting fleet config manager",
 		"token_url", cfg.OrbAgent.ConfigManager.Sources.Fleet.TokenURL,
 		"client_id", cfg.OrbAgent.ConfigManager.Sources.Fleet.ClientID)
@@ -493,7 +512,7 @@ func (fleetManager *FleetConfigManager) Start(ctx context.Context, cfg config.Co
 func (fleetManager *FleetConfigManager) startConnection(ctx context.Context, cfg config.Config, backends map[string]backend.Backend, timeout time.Duration) error {
 	token, err := fleetManager.authTokenManager.GetToken(ctx,
 		cfg.OrbAgent.ConfigManager.Sources.Fleet.TokenURL,
-		cfg.OrbAgent.ConfigManager.Sources.Fleet.SkipTLS, timeout,
+		fleetManager.tlsPolicy, timeout,
 		cfg.OrbAgent.ConfigManager.Sources.Fleet.ClientID,
 		cfg.OrbAgent.ConfigManager.Sources.Fleet.ClientSecret)
 	if err != nil {
@@ -525,6 +544,7 @@ func (fleetManager *FleetConfigManager) startConnection(ctx context.Context, cfg
 		Topics:   *topics,
 		ClientID: cfg.OrbAgent.ConfigManager.Sources.Fleet.ClientID,
 		Zone:     jwtClaims.Zone,
+		TLS:      fleetManager.tlsPolicy,
 	}
 	configYaml, err := fleetManager.configToSafeString(cfg)
 	if err != nil {
@@ -857,6 +877,13 @@ func (fleetManager *FleetConfigManager) refreshAndReconnect(ctx context.Context,
 		"inbox_topic", topics.Inbox,
 		"outbox_topic", topics.Outbox)
 
+	// A broker the policy refuses is refused before anything below changes:
+	// the session the agent has stays up, so its details and its telemetry
+	// publisher stay too. Reconnect refuses it as well, for its own session.
+	if err := fleetManager.tlsPolicy.CheckBrokerURL(jwtClaims.MqttURL); err != nil {
+		return err
+	}
+
 	// Update connection details
 	newConnectionDetails := fleet.ConnectionDetails{
 		MQTTURL:  jwtClaims.MqttURL,
@@ -865,6 +892,7 @@ func (fleetManager *FleetConfigManager) refreshAndReconnect(ctx context.Context,
 		Topics:   *topics,
 		ClientID: fleetManager.config.OrbAgent.ConfigManager.Sources.Fleet.ClientID,
 		Zone:     jwtClaims.Zone,
+		TLS:      fleetManager.tlsPolicy,
 	}
 
 	// Store updated connection details under write lock so the reset goroutine and
