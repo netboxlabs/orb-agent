@@ -2510,3 +2510,48 @@ func TestFleetConfigManager_SkipTLSWithCABundle_AsksNoTLSOfTheURLs(t *testing.T)
 	assert.True(t, details.TLS.ClientConfig().InsecureSkipVerify)
 	assert.NoError(t, details.TLS.CheckBrokerURL(details.MQTTURL), "an ignored bundle must not make the MQTT connection refuse a plain broker URL")
 }
+
+// A refresh that names a broker the bundle refuses changes nothing the
+// manager holds: the session it has stays up, so its details and its
+// telemetry publisher stay those of that session.
+func TestFleetConfigManager_RefreshAndReconnect_CABundle_RefusedBrokerKeepsConnectionDetails(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError + 1}))
+	mockPMgr := &mockPolicyManagerForFleet{}
+	mockPMgr.On("GetRepo").Return(nil)
+	fleetManager := newFleetConfigManagerWithConnection(logger, mockPMgr, &mockBackendState{}, &fleet.MockMQTTConnection{})
+
+	jwtFor := func(mqttURL string) string {
+		return fleet.RawJWTWithClaims(map[string]any{
+			"orb:org_id": "test-org", "orb:zone": "default", "orb:agent_id": "test-agent",
+			"client_id": "test-client", "iat": 1516239022,
+			"ext": map[string]any{"orb:mqtt_url": mqttURL},
+		})
+	}
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mqttURL := "mqtts://test.example.com:8883"
+		if requests.Add(1) > 1 {
+			mqttURL = "mqtt://test.example.com:1883"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(fleet.TokenResponse{AccessToken: jwtFor(mqttURL), ExpiresIn: 3600})
+	}))
+	t.Cleanup(server.Close)
+	caBundle := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(caBundle,
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
+
+	startCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	require.NoError(t, fleetManager.Start(startCtx, fleetConfigWithCABundle(server.URL, caBundle), map[string]backend.Backend{}))
+	t.Cleanup(func() { _ = fleetManager.Stop(context.Background()) })
+
+	err := fleetManager.refreshAndReconnect(context.Background(), time.Second)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "ca_bundle")
+	fleetManager.connMu.RLock()
+	defer fleetManager.connMu.RUnlock()
+	assert.Equal(t, "mqtts://test.example.com:8883", fleetManager.connectionDetails.MQTTURL,
+		"the connection details stay those of the working session")
+}

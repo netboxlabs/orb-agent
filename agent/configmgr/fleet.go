@@ -877,6 +877,13 @@ func (fleetManager *FleetConfigManager) refreshAndReconnect(ctx context.Context,
 		"inbox_topic", topics.Inbox,
 		"outbox_topic", topics.Outbox)
 
+	// A broker the policy refuses is refused before anything below changes:
+	// the session the agent has stays up, so its details and its telemetry
+	// publisher stay too. Reconnect refuses it as well, for its own session.
+	if err := fleetManager.tlsPolicy.CheckBrokerURL(jwtClaims.MqttURL); err != nil {
+		return err
+	}
+
 	// Update connection details
 	newConnectionDetails := fleet.ConnectionDetails{
 		MQTTURL:  jwtClaims.MqttURL,
