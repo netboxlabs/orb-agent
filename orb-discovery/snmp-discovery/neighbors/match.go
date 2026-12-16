@@ -321,6 +321,7 @@ type view struct {
 	local   []int                 // per row of Neighbors: the index of its port, or unresolved
 	own     map[rowRef]*neighbor  // the neighbors of the rows on no port, dropped rows left out
 	leadsTo map[port][]port       // its ports by the ports their neighbors lead to; nil until asked
+	doubtTo map[port][]port       // its ports whose neighbor leads to no one port, by the ports its rows lead to alone; set with leadsTo
 	offTo   map[port]bool         // the ports its rows on no port lead to, each row alone; nil until asked
 	claims  map[port][]*candidate // the links of its ports that passed checks 1 and 2, by each end; nil until asked
 }
@@ -550,12 +551,13 @@ func (m *matcher) ownFarEnd(key string, p port) *farEnd {
 
 // oneRowProves returns where several rows of key that joined on one port lead.
 // One of them must prove the link by itself: its chassis ID proves the device
-// and its port IDs find the far port. The chassis ID of none of them may then
-// find more than one device, and all of them together must lead to no other
-// port, in any read the chassis ID of one of them finds, and name no other
-// device. Rows of one neighbor give the same chassis ID in forms that can find
+// and its port IDs find the far port. The chassis ID of none of them may find
+// more than one device, and all of them together must lead to no other port,
+// in any read the chassis ID of one of them finds, and name no other device.
+// Rows of one neighbor give the same chassis ID in forms that can find
 // different reads of a device, so each is tried in turn, and their order does
-// not matter.
+// not matter. Without a link, the reason is the first that holds of those the
+// README lists for several rows on one port.
 func (m *matcher) oneRowProves(key string, mine []rowRef) *farEnd {
 	v := m.view(key)
 	// A row whose chassis ID is no MAC can join one whose is, when one of them
@@ -567,61 +569,15 @@ func (m *matcher) oneRowProves(key string, mine []rowRef) *farEnd {
 	}) {
 		return &farEnd{reason: ReasonDeviceNotProven}
 	}
-	reason := ReasonDeviceNotProven
-	var best *farEnd
-	// A chassis ID that proves the device finds the same reads of it in any
-	// form, the reads that gave its MAC as a MAC, so the rows together are
-	// followed once, under the first row that proves it.
-	var together *farEnd
-	for _, r := range mine {
-		alone := m.findFarEnd(m.ownNeighbor(key, r))
-		if !alone.proven {
-			continue
-		}
-		res := alone
-		if alone.reason == "" {
-			if together == nil {
-				together = m.findFarEnd(m.ownNeighbor(key, append([]rowRef{r}, mine...)...))
-			}
-			res = together
-		}
-		// A row that proves the device tells why there is no link: a port its
-		// port IDs cannot settle, before none they find.
-		switch {
-		case res.reason == ReasonPortAmbiguous:
-			reason = ReasonPortAmbiguous
-		case res.reason == ReasonPortNotFound && reason == ReasonDeviceNotProven:
-			reason = ReasonPortNotFound
-		case res.reason == "" && res.proven && (best == nil || best.confirm && !alone.confirm):
-			best = &farEnd{port: alone.port, confirm: alone.confirm, proven: true}
-		}
-	}
-	if best == nil {
-		return &farEnd{reason: reason}
-	}
-	if why := m.holdsBack(key, mine, best.port); why != "" {
-		return &farEnd{reason: why}
-	}
-	return best
-}
-
-// holdsBack says why rows of key that joined on one port hold back the link to
-// p that one of them proves, "" when they do not. The chassis ID of one of them
-// can find reads of the far device that do not hold the same devices, such as
-// two reads of a stack taken before and after a member left it, or the device
-// listed again; it then leaves the device in doubt, as it does alone. In every
-// read the chassis ID of one of them finds, the rows all together must lead to
-// no port other than p, nor to several. Another form of the MAC that proves the
-// device can find a read the proving form does not: one that gave the same
-// value with no subtype, which no MAC proves, such as six bytes from a walk
-// that missed the subtype. Such a read can hold the link back, but it need not
-// find the port: a walk that missed the subtype often missed the port IDs too.
-func (m *matcher) holdsBack(key string, mine []rowRef, p port) string {
+	// A chassis ID can find reads of the far device that do not hold the same
+	// devices, such as two reads of a stack taken before and after a member
+	// left it, or the device listed again: it leaves the device in doubt, as
+	// it does alone, whatever the other rows prove.
 	var reads []string
 	for _, r := range mine {
 		keys, _, why := m.farDevice(m.ownNeighbor(key, r))
 		if why == ReasonDeviceAmbiguous {
-			return ReasonDeviceAmbiguous
+			return &farEnd{reason: ReasonDeviceAmbiguous}
 		}
 		for _, k := range keys {
 			if !slices.Contains(reads, k) {
@@ -629,15 +585,60 @@ func (m *matcher) holdsBack(key string, mine []rowRef, p port) string {
 			}
 		}
 	}
-	all := m.ownNeighbor(key, mine...)
-	for _, k := range reads {
-		rec := m.s.record(k)
-		idx, _, why := m.farPortIn(rec, all.heard)
-		if why == ReasonPortAmbiguous || idx != unresolved && portOf(rec, idx) != p {
-			return ReasonPortAmbiguous
+	// Without a row that proves the link alone, the rows that prove the device
+	// tell why: a port one of them cannot settle, before none they find.
+	reason := ReasonDeviceNotProven
+	var best *farEnd
+	// A chassis ID that proves the device finds the same reads of it in any
+	// form, the reads that gave its MAC as a MAC, so the rows together are
+	// followed once, under the first row that proves the link alone.
+	var together *farEnd
+	for _, r := range mine {
+		switch alone := m.findFarEnd(m.ownNeighbor(key, r)); {
+		case !alone.proven:
+		case alone.reason == ReasonPortAmbiguous:
+			reason = ReasonPortAmbiguous
+		case alone.reason == ReasonPortNotFound && reason == ReasonDeviceNotProven:
+			reason = ReasonPortNotFound
+		case alone.reason == "":
+			if together == nil {
+				together = m.findFarEnd(m.ownNeighbor(key, append([]rowRef{r}, mine...)...))
+			}
+			if together.reason == "" && together.proven && (best == nil || best.confirm && !alone.confirm) {
+				best = &farEnd{port: alone.port, confirm: alone.confirm, proven: true}
+			}
 		}
 	}
-	return ""
+	// When a row proves the link alone, the rows together must lead to its
+	// port, in every read their chassis IDs find, and then name the device.
+	switch {
+	case together == nil:
+		return &farEnd{reason: reason}
+	case together.reason != "":
+		return &farEnd{reason: together.reason}
+	case m.leadsElsewhere(key, mine, reads, together.port):
+		return &farEnd{reason: ReasonPortAmbiguous}
+	case !together.proven:
+		return &farEnd{reason: ReasonDeviceNotProven}
+	}
+	return best
+}
+
+// leadsElsewhere reports whether rows of key that joined on one port lead, all
+// together, to a port other than p, or to several, in one of reads: the reads
+// of the far device that the chassis ID of one of them finds. Another form of
+// the MAC that proves the device can find a read the proving form does not:
+// one that gave the same value with no subtype, which no MAC proves, such as
+// six bytes from a walk that missed the subtype. Such a read can hold the link
+// back, but it need not find the port: a walk that missed the subtype often
+// missed the port IDs too.
+func (m *matcher) leadsElsewhere(key string, mine []rowRef, reads []string, p port) bool {
+	all := m.ownNeighbor(key, mine...)
+	return slices.ContainsFunc(reads, func(k string) bool {
+		rec := m.s.record(k)
+		idx, _, why := m.farPortIn(rec, all.heard)
+		return why == ReasonPortAmbiguous || idx != unresolved && portOf(rec, idx) != p
+	})
 }
 
 // ownNeighbor joins rows of the record key into one neighbor, the first
@@ -890,6 +891,19 @@ func (m *matcher) byPortID(rec *Record, pid ID) hit {
 // whether its chassis ID found them as a MAC: the device's own chassis ID or
 // the MAC of one of its interfaces.
 func (m *matcher) farDevice(n *neighbor) ([]string, bool, string) {
+	keys, byMAC, reason := m.farReads(n)
+	switch {
+	case reason != "":
+		return nil, false, reason
+	case !m.copies(keys):
+		return nil, false, ReasonDeviceAmbiguous
+	}
+	return keys, byMAC, ""
+}
+
+// farReads returns the records a neighbor's chassis ID or system names find,
+// whether or not they are reads of one device.
+func (m *matcher) farReads(n *neighbor) ([]string, bool, string) {
 	id := n.heard.ChassisID
 	var keys []string
 	byMAC := false
@@ -922,13 +936,28 @@ func (m *matcher) farDevice(n *neighbor) ([]string, bool, string) {
 			return nil, false, ReasonChassisIDMismatch
 		}
 	}
-	switch {
-	case len(keys) == 0:
+	if len(keys) == 0 {
 		return nil, false, ReasonDeviceNotFound
-	case !m.copies(keys):
-		return nil, false, ReasonDeviceAmbiguous
 	}
 	return keys, byMAC, ""
+}
+
+// named returns the ports a neighbor's port IDs find, each alone, in the
+// records its chassis ID or system names find: the ports it may have been
+// heard on, also when it leads to no one port. When it leads to one, that is
+// the only port it names.
+func (m *matcher) named(n *neighbor) []port {
+	keys, _, _ := m.farReads(n)
+	var ports []port
+	for _, key := range keys {
+		rec := m.s.record(key)
+		for _, pid := range n.heard.PortIDs {
+			if x := m.byPortID(rec, pid); x.idx != unresolved {
+				ports = append(ports, portOf(rec, x.idx))
+			}
+		}
+	}
+	return ports
 }
 
 // namesAgree reports whether every system name a neighbor gives is a name of
@@ -1185,20 +1214,24 @@ func (m *matcher) checkFarPort(c *candidate, confirm bool) {
 
 // putElsewhere reports whether a row other than the link's own puts one of its
 // ports elsewhere: a row on another port that leads to the near port, or that
-// leads to the far port from a port with several neighbors, or a row on no port
-// that leads to either, in a record without the other. A row on a port with one
-// neighbor that leads to the far port is a claim, left to check 3; a row on no
-// port in a record with the other port may be that port's own. Such rows sit in
-// the records that have either port and in their hearers.
+// leads to the far port from a port with several neighbors, or from a port
+// whose neighbor leads to no one port, or a row on no port that leads to
+// either, in a record without the other. A row on a port with one neighbor
+// that leads to the far port is a claim, left to check 3; a row on no port in
+// a record with the other port may be that port's own. Such rows sit in the
+// records that have either port and in their hearers.
 func (m *matcher) putElsewhere(near, far port) bool {
 	nearKeys := m.s.keysWithInterface(near.device, near.name)
 	farKeys := m.s.keysWithInterface(far.device, far.name)
 	says := func(key string) bool {
 		v := m.view(key)
-		to, off := m.leadsTo(v), m.offTo(v)
+		to := m.leadsTo(v)
+		doubt, off := v.doubtTo, m.offTo(v)
 		return slices.ContainsFunc(to[near], func(on port) bool { return on != far }) ||
+			slices.ContainsFunc(doubt[near], func(on port) bool { return on != far }) ||
 			off[near] && !slices.Contains(farKeys, key) ||
 			slices.ContainsFunc(to[far], func(on port) bool { return on != near && len(m.neighborsOf(on)) > 1 }) ||
+			slices.ContainsFunc(doubt[far], func(on port) bool { return on != near }) ||
 			off[far] && !slices.Contains(nearKeys, key)
 	}
 	for _, keys := range [2][]string{nearKeys, farKeys} {
@@ -1212,29 +1245,44 @@ func (m *matcher) putElsewhere(near, far port) bool {
 }
 
 // leadsTo files the ports of a record by the ports their neighbors lead to.
-// A row on no port is left out: where it was heard is not known.
+// A row on no port is left out: where it was heard is not known. A neighbor
+// that leads to no one port claims none, but each port a port ID of one of
+// its rows finds, in a record that row's chassis ID finds, is filed in
+// doubtTo: that port may be the one plugged there.
 func (m *matcher) leadsTo(v *view) map[port][]port {
 	if v.leadsTo != nil {
 		return v.leadsTo
 	}
-	v.leadsTo = map[port][]port{}
-	filed := map[[2]port]bool{}
+	v.leadsTo, v.doubtTo = map[port][]port{}, map[port][]port{}
+	filed, doubted := map[[2]port]bool{}, map[[2]port]bool{}
+	file := func(to map[port][]port, seen map[[2]port]bool, far, on port) {
+		if !seen[[2]port{far, on}] {
+			seen[[2]port{far, on}] = true
+			to[far] = append(to[far], on)
+		}
+	}
 	for i, idx := range v.local {
 		if idx == unresolved {
 			continue
 		}
 		on := portOf(v.rec, idx)
-		if fe := m.farEnd(m.neighborOfRow(v, i)); fe.reason == "" && !filed[[2]port{fe.port, on}] {
-			filed[[2]port{fe.port, on}] = true
-			v.leadsTo[fe.port] = append(v.leadsTo[fe.port], on)
+		if fe := m.farEnd(m.neighborOfRow(v, i)); fe.reason == "" {
+			file(v.leadsTo, filed, fe.port, on)
+			continue
+		}
+		n := newNeighbor(v.rows[i])
+		n.add(rowRef{key: v.key, i: i}, v.rows[i])
+		for _, far := range m.named(n) {
+			file(v.doubtTo, doubted, far, on)
 		}
 	}
 	return v.leadsTo
 }
 
-// offTo files the ports a record's rows on no port lead to. A neighbor of own
+// offTo files the ports a record's rows on no port name. A neighbor of own
 // joins rows heard on different ports: the rows say together which device it
-// is, and each row alone which port.
+// is, and each row alone which port. A row that leads to no one port names
+// each port its port ID finds in a record its chassis ID finds.
 func (m *matcher) offTo(v *view) map[port]bool {
 	if v.offTo != nil {
 		return v.offTo
@@ -1250,8 +1298,8 @@ func (m *matcher) offTo(v *view) map[port]bool {
 		n := newNeighbor(row)
 		n.add(ref, row)
 		n.heard.ChassisID, n.heard.SystemNames = joined.heard.ChassisID, joined.heard.SystemNames
-		if fe := m.findFarEnd(n); fe.reason == "" {
-			v.offTo[fe.port] = true
+		for _, far := range m.named(n) {
+			v.offTo[far] = true
 		}
 	}
 	return v.offTo
