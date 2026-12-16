@@ -766,12 +766,14 @@ func TestPutDoesNotScanTheStore(t *testing.T) {
 	assert.Less(t, s.examined, 20, "a Put in a store of 1000 records examined %d of them", s.examined)
 }
 
-// A neighbor list files each row where the scans it replaced did: under the
-// first neighbor whose first row has the row's chassis ID by SameID, or for a
-// row without one, the first started by an equal row that has no row of the
-// same record. The rows give one MAC in every form, IDs that are no MAC, IDs
-// that are None, and equal rows without a chassis ID, in many orders.
-func TestNeighborListFilesRowsAsAScanWould(t *testing.T) {
+// joinRows groups rows as a scan would: rows whose chassis IDs SameID calls
+// the same, directly or through other rows, are one neighbor led by the first
+// of them; with equal set, a row without one joins the first neighbor started
+// by an equal row that has no row of the same record, and without it, it is a
+// neighbor of its own. The rows give one MAC in every form, IDs that are no MAC,
+// IDs that are None, and equal rows without a chassis ID, in many orders, in
+// three records and in one alone.
+func TestJoinRowsGroupsRowsAsAScanWould(t *testing.T) {
 	var rows []Neighbor
 	for _, v := range []string{
 		"\x00\x00\x5e\x00\x53\x01", "00:00:5e:00:53:01", "00-00-5E-00-53-01", "0000.5e00.5301",
@@ -794,21 +796,6 @@ func TestNeighborListFilesRowsAsAScanWould(t *testing.T) {
 		}
 		return *a == *b
 	}
-	scan := func(ns []*neighbor, key string, row Neighbor) *neighbor {
-		for _, n := range ns {
-			switch {
-			case row.ChassisID != nil:
-				if n.heard.ChassisID != nil && SameID(*n.heard.ChassisID, *row.ChassisID, ChassisSubtypeMAC) {
-					return n
-				}
-			case n.heard.ChassisID == nil && n.first.SystemName == row.SystemName && n.first.PortDesc == row.PortDesc &&
-				samePortID(n.first.PortID, row.PortID) &&
-				!slices.ContainsFunc(n.rows, func(r rowRef) bool { return r.key == key }):
-				return n
-			}
-		}
-		return nil
-	}
 	scanAdd := func(n *neighbor, ref rowRef, row Neighbor) {
 		n.rows = append(n.rows, ref)
 		if row.SystemName != "" && !slices.Contains(n.heard.SystemNames, row.SystemName) {
@@ -821,6 +808,56 @@ func TestNeighborListFilesRowsAsAScanWould(t *testing.T) {
 			n.heard.PortDescs = append(n.heard.PortDescs, row.PortDesc)
 		}
 	}
+	scan := func(rows []rowAt, equal bool) []*neighbor {
+		group := make([]int, len(rows))
+		for i := range group {
+			group[i] = i
+		}
+		for joined := true; joined; {
+			joined = false
+			for i, a := range rows {
+				for j, b := range rows {
+					if a.row.ChassisID == nil || b.row.ChassisID == nil || group[i] == group[j] ||
+						!SameID(*a.row.ChassisID, *b.row.ChassisID, ChassisSubtypeMAC) {
+						continue
+					}
+					from, to := max(group[i], group[j]), min(group[i], group[j])
+					for k := range group {
+						if group[k] == from {
+							group[k] = to
+						}
+					}
+					joined = true
+				}
+			}
+		}
+		var ns []*neighbor
+		led := map[int]*neighbor{}
+		for i, r := range rows {
+			var n *neighbor
+			if r.row.ChassisID != nil {
+				n = led[group[i]]
+			} else if equal {
+				for _, m := range ns {
+					if m.heard.ChassisID == nil && m.first.SystemName == r.row.SystemName && m.first.PortDesc == r.row.PortDesc &&
+						samePortID(m.first.PortID, r.row.PortID) &&
+						!slices.ContainsFunc(m.rows, func(x rowRef) bool { return x.key == r.ref.key }) {
+						n = m
+						break
+					}
+				}
+			}
+			if n == nil {
+				n = newNeighbor(r.row)
+				ns = append(ns, n)
+				if r.row.ChassisID != nil {
+					led[group[i]] = n
+				}
+			}
+			scanAdd(n, r.ref, r.row)
+		}
+		return ns
+	}
 
 	rng := rand.New(rand.NewPCG(1, 2))
 	for round := range 50 {
@@ -831,29 +868,24 @@ func TestNeighborListFilesRowsAsAScanWould(t *testing.T) {
 		back := slices.Clone(order)
 		slices.Reverse(back)
 
-		// Each record files its rows in turn, as neighborsOf files them.
-		var scanned []*neighbor
-		var l neighborList
+		// Each record gives its rows in turn, as neighborsOf gives them.
+		var all []rowAt
 		for r, read := range [][]Neighbor{order, back, order[:len(order)/2]} {
-			key := fmt.Sprintf("t%d", r)
 			for i, row := range read {
-				ref := rowRef{key: key, i: i}
-				want := scan(scanned, key, row)
-				got := l.joinable(key, row)
-				require.Equal(t, slices.Index(scanned, want), slices.Index(l.ns, got), "round %d, %s row %d: %+v", round, key, i, row)
-				if want == nil {
-					want, got = newNeighbor(row), newNeighbor(row)
-					scanned = append(scanned, want)
-					l.start(got, key)
-				}
-				scanAdd(want, ref, row)
-				got.add(ref, row)
+				all = append(all, rowAt{ref: rowRef{key: fmt.Sprintf("t%d", r), i: i}, row: row})
 			}
 		}
-		require.Len(t, l.ns, len(scanned))
-		for i := range scanned {
-			require.Equal(t, scanned[i].heard, l.ns[i].heard, "round %d, neighbor %d", round, i)
-			require.Equal(t, scanned[i].rows, l.ns[i].rows, "round %d, neighbor %d", round, i)
+		// One record alone too: there no later record's rows join what its own
+		// rows left apart.
+		for _, rows := range [][]rowAt{all, all[:len(order)]} {
+			for _, equal := range []bool{true, false} {
+				want, got := scan(rows, equal), joinRows(rows, equal, newNeighbor)
+				require.Len(t, got, len(want), "round %d, %d rows, equal %v", round, len(rows), equal)
+				for i := range want {
+					require.Equal(t, want[i].heard, got[i].heard, "round %d, %d rows, equal %v, neighbor %d", round, len(rows), equal, i)
+					require.Equal(t, want[i].rows, got[i].rows, "round %d, %d rows, equal %v, neighbor %d", round, len(rows), equal, i)
+				}
+			}
 		}
 	}
 }
