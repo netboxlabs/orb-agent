@@ -6676,6 +6676,623 @@
       }
     },
     {
+      "name": "a_device_listed_again_whose_walk_failed_answers_to_its_chassis_mac_by_an_interface_mac",
+      "needs": ["lldp_ids"],
+      "require_both_ends": false,
+      "records": [
+        {"key": "t1", "names": ["sw-a"], "chassis_id": {"subtype": 4, "hex": "00005e005301"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"},
+           {"device": "dev-a", "name": "Ethernet2", "type": "1000base-t", "mac": "00005e005312"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet1", "chassis_id": {"subtype": 4, "text": "00:00:5e:00:53:02"}, "system_name": "sw-b", "port_id": {"subtype": 5, "text": "Ethernet8"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t2", "names": ["sw-b"], "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b", "name": "Ethernet8", "type": "1000base-t", "mac": "00005e005328"},
+           {"device": "dev-b", "name": "vlan1", "type": "virtual", "mac": "00005e005302"}
+         ],
+         "neighbors": [],
+         "unplaced": []},
+        {"key": "t3", "names": ["sw-b"], "lldp_read": false,
+         "interfaces": [
+           {"device": "dev-b2", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b2", "name": "Ethernet8", "type": "1000base-t", "mac": "00005e005328"},
+           {"device": "dev-b2", "name": "vlan1", "type": "virtual", "mac": "00005e005302"}
+         ],
+         "neighbors": [],
+         "unplaced": []}
+      ],
+      "expect": {
+        "links": [],
+        "no_cable": [
+          {"record": "t1", "local_port": "Ethernet1", "reason": "device_ambiguous"}
+        ]
+      }
+    },
+    {
+      "name": "a_device_listed_again_whose_walk_missed_the_chassis_subtype_answers_to_its_chassis_mac_by_an_interface_mac",
+      "needs": ["lldp_ids"],
+      "require_both_ends": false,
+      "records": [
+        {"key": "t1", "names": ["sw-a"], "chassis_id": {"subtype": 4, "hex": "00005e005301"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"},
+           {"device": "dev-a", "name": "Ethernet2", "type": "1000base-t", "mac": "00005e005312"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet1", "chassis_id": {"subtype": 4, "text": "00:00:5e:00:53:02"}, "system_name": "sw-b", "port_id": {"subtype": 5, "text": "Ethernet8"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t2", "names": ["sw-b"], "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b", "name": "Ethernet8", "type": "1000base-t", "mac": "00005e005328"},
+           {"device": "dev-b", "name": "vlan1", "type": "virtual", "mac": "00005e005302"}
+         ],
+         "neighbors": [],
+         "unplaced": []},
+        {"key": "t3", "names": ["sw-b"], "chassis_id": {"hex": "00005e005302"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b2", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b2", "name": "Ethernet8", "type": "1000base-t", "mac": "00005e005328"},
+           {"device": "dev-b2", "name": "vlan1", "type": "virtual", "mac": "00005e005302"}
+         ],
+         "neighbors": [],
+         "unplaced": []}
+      ],
+      "expect": {
+        "links": [],
+        "no_cable": [
+          {"record": "t1", "local_port": "Ethernet1", "reason": "device_ambiguous"}
+        ]
+      }
+    },
+    {
+      "name": "a_device_listed_again_that_gave_the_chassis_mac_leaves_the_entry_whose_walk_failed_ambiguous",
+      "needs": ["lldp_ids"],
+      "require_both_ends": false,
+      "records": [
+        {"key": "t1", "names": ["sw-a"], "chassis_id": {"subtype": 4, "hex": "00005e005301"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"},
+           {"device": "dev-a", "name": "Ethernet2", "type": "1000base-t", "mac": "00005e005312"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet1", "chassis_id": {"subtype": 4, "text": "00:00:5e:00:53:02"}, "system_name": "sw-b", "port_id": {"subtype": 5, "text": "Ethernet8"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t2", "names": ["sw-b"], "lldp_read": false,
+         "interfaces": [
+           {"device": "dev-b", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b", "name": "Ethernet8", "type": "1000base-t", "mac": "00005e005328"},
+           {"device": "dev-b", "name": "vlan1", "type": "virtual", "mac": "00005e005302"}
+         ],
+         "neighbors": [],
+         "unplaced": []},
+        {"key": "t3", "names": ["sw-b"], "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b2", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b2", "name": "Ethernet8", "type": "1000base-t", "mac": "00005e005328"},
+           {"device": "dev-b2", "name": "vlan1", "type": "virtual", "mac": "00005e005302"}
+         ],
+         "neighbors": [],
+         "unplaced": []}
+      ],
+      "expect": {
+        "links": [],
+        "no_cable": [
+          {"record": "t1", "local_port": "Ethernet1", "reason": "device_ambiguous"}
+        ]
+      }
+    },
+    {
+      "name": "a_device_listed_again_whose_walk_failed_is_ambiguous_though_the_far_port_hears_back",
+      "needs": ["lldp_ids"],
+      "require_both_ends": false,
+      "records": [
+        {"key": "t1", "names": ["sw-a"], "chassis_id": {"subtype": 4, "hex": "00005e005301"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"},
+           {"device": "dev-a", "name": "Ethernet2", "type": "1000base-t", "mac": "00005e005312"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet1", "chassis_id": {"subtype": 4, "text": "00:00:5e:00:53:02"}, "system_name": "sw-b", "port_id": {"subtype": 5, "text": "Ethernet8"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t2", "names": ["sw-b"], "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b", "name": "Ethernet8", "type": "1000base-t", "mac": "00005e005328"},
+           {"device": "dev-b", "name": "vlan1", "type": "virtual", "mac": "00005e005302"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet8", "chassis_id": {"subtype": 4, "hex": "00005e005301"}, "system_name": "sw-a", "port_id": {"subtype": 5, "text": "Ethernet1"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t3", "names": ["sw-b"], "lldp_read": false,
+         "interfaces": [
+           {"device": "dev-b2", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b2", "name": "Ethernet8", "type": "1000base-t", "mac": "00005e005328"},
+           {"device": "dev-b2", "name": "vlan1", "type": "virtual", "mac": "00005e005302"}
+         ],
+         "neighbors": [],
+         "unplaced": []}
+      ],
+      "expect": {
+        "links": [],
+        "no_cable": [
+          {"record": "t1", "local_port": "Ethernet1", "reason": "device_ambiguous"},
+          {"record": "t2", "local_port": "Ethernet8", "reason": "contradicted"}
+        ]
+      }
+    },
+    {
+      "name": "a_stack_read_after_a_member_left_whose_walk_failed_answers_to_its_chassis_mac_by_an_interface_mac",
+      "needs": ["lldp_ids"],
+      "require_both_ends": false,
+      "records": [
+        {"key": "t1", "names": ["sw-a"], "chassis_id": {"subtype": 4, "hex": "00005e005301"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"},
+           {"device": "dev-a", "name": "Ethernet2", "type": "1000base-t", "mac": "00005e005312"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet1", "chassis_id": {"subtype": 4, "text": "00:00:5e:00:53:02"}, "system_name": "sw-b", "port_id": {"subtype": 5, "text": "Ethernet8"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t2", "names": ["sw-b"], "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b1", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b2", "name": "Ethernet8", "type": "1000base-t", "mac": "00005e005328"},
+           {"device": "dev-b1", "name": "vlan1", "type": "virtual", "mac": "00005e005302"}
+         ],
+         "neighbors": [],
+         "unplaced": []},
+        {"key": "t3", "names": ["sw-b"], "lldp_read": false,
+         "interfaces": [
+           {"device": "dev-b1", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b1", "name": "vlan1", "type": "virtual", "mac": "00005e005302"}
+         ],
+         "neighbors": [],
+         "unplaced": []}
+      ],
+      "expect": {
+        "links": [],
+        "no_cable": [
+          {"record": "t1", "local_port": "Ethernet1", "reason": "device_ambiguous"}
+        ]
+      }
+    },
+    {
+      "name": "a_stack_read_after_a_member_left_answers_to_the_chassis_mac_of_the_read_a_port_mac_finds",
+      "needs": ["lldp_ids"],
+      "require_both_ends": false,
+      "records": [
+        {"key": "t1", "names": ["sw-a"], "chassis_id": {"subtype": 4, "hex": "00005e005301"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"},
+           {"device": "dev-a", "name": "Ethernet2", "type": "1000base-t", "mac": "00005e005312"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet1", "chassis_id": {"subtype": 4, "hex": "00005e005328"}, "system_name": "sw-b", "port_id": {"subtype": 5, "text": "Ethernet8"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t2", "names": ["sw-b"], "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b1", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b2", "name": "Ethernet8", "type": "1000base-t", "mac": "00005e005328"},
+           {"device": "dev-b1", "name": "vlan1", "type": "virtual", "mac": "00005e005302"}
+         ],
+         "neighbors": [],
+         "unplaced": []},
+        {"key": "t3", "names": ["sw-b"], "lldp_read": false,
+         "interfaces": [
+           {"device": "dev-b1", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b1", "name": "vlan1", "type": "virtual", "mac": "00005e005302"}
+         ],
+         "neighbors": [],
+         "unplaced": []}
+      ],
+      "expect": {
+        "links": [],
+        "no_cable": [
+          {"record": "t1", "local_port": "Ethernet1", "reason": "device_ambiguous"}
+        ]
+      }
+    },
+    {
+      "name": "a_device_listed_again_whose_chassis_id_is_the_zero_mac_answers_to_its_chassis_mac_by_an_interface_mac",
+      "needs": ["lldp_ids"],
+      "require_both_ends": false,
+      "records": [
+        {"key": "t1", "names": ["sw-a"], "chassis_id": {"subtype": 4, "hex": "00005e005301"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"},
+           {"device": "dev-a", "name": "Ethernet2", "type": "1000base-t", "mac": "00005e005312"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet1", "chassis_id": {"subtype": 4, "text": "00:00:5e:00:53:02"}, "system_name": "sw-b", "port_id": {"subtype": 5, "text": "Ethernet8"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t2", "names": ["sw-b"], "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b", "name": "Ethernet8", "type": "1000base-t", "mac": "00005e005328"},
+           {"device": "dev-b", "name": "vlan1", "type": "virtual", "mac": "00005e005302"}
+         ],
+         "neighbors": [],
+         "unplaced": []},
+        {"key": "t3", "names": ["sw-b"], "chassis_id": {"subtype": 4, "hex": "000000000000"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b2", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b2", "name": "Ethernet8", "type": "1000base-t", "mac": "00005e005328"},
+           {"device": "dev-b2", "name": "vlan1", "type": "virtual", "mac": "00005e005302"}
+         ],
+         "neighbors": [],
+         "unplaced": []}
+      ],
+      "expect": {
+        "links": [],
+        "no_cable": [
+          {"record": "t1", "local_port": "Ethernet1", "reason": "device_ambiguous"}
+        ]
+      }
+    },
+    {
+      "name": "reads_a_system_name_finds_that_gave_different_chassis_macs_each_bring_the_entries_that_answer_to_theirs",
+      "needs": ["lldp_ids"],
+      "require_both_ends": false,
+      "records": [
+        {"key": "t1", "names": ["sw-a"], "chassis_id": {"subtype": 4, "hex": "00005e005301"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"},
+           {"device": "dev-a", "name": "Ethernet2", "type": "1000base-t", "mac": "00005e005312"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet1", "system_name": "sw-b", "port_id": {"subtype": 5, "text": "Ethernet8"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t2", "names": ["sw-b"], "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b1", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b2", "name": "Ethernet8", "type": "1000base-t", "mac": "00005e005328"},
+           {"device": "dev-b1", "name": "vlan1", "type": "virtual", "mac": "00005e005302"}
+         ],
+         "neighbors": [],
+         "unplaced": []},
+        {"key": "t3", "names": [], "lldp_read": false,
+         "interfaces": [
+           {"device": "dev-b1", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b1", "name": "vlan1", "type": "virtual", "mac": "00005e005305"}
+         ],
+         "neighbors": [],
+         "unplaced": []},
+        {"key": "t5", "names": ["sw-b"], "chassis_id": {"subtype": 4, "hex": "00005e005305"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b1", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b2", "name": "Ethernet8", "type": "1000base-t", "mac": "00005e005328"},
+           {"device": "dev-b1", "name": "vlan1", "type": "virtual", "mac": "00005e005305"}
+         ],
+         "neighbors": [],
+         "unplaced": []}
+      ],
+      "expect": {
+        "links": [],
+        "no_cable": [
+          {"record": "t1", "local_port": "Ethernet1", "reason": "device_ambiguous"}
+        ]
+      }
+    },
+    {
+      "name": "a_device_that_gave_a_chassis_mac_of_its_own_does_not_answer_to_another_chassis_mac_by_an_interface_mac",
+      "needs": ["lldp_ids"],
+      "require_both_ends": false,
+      "records": [
+        {"key": "t1", "names": ["sw-a"], "chassis_id": {"subtype": 4, "hex": "00005e005301"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"},
+           {"device": "dev-a", "name": "Ethernet2", "type": "1000base-t", "mac": "00005e005312"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet1", "chassis_id": {"subtype": 4, "text": "00:00:5e:00:53:02"}, "system_name": "sw-b", "port_id": {"subtype": 5, "text": "Ethernet8"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t2", "names": ["sw-b"], "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b", "name": "Ethernet8", "type": "1000base-t", "mac": "00005e005328"}
+         ],
+         "neighbors": [],
+         "unplaced": []},
+        {"key": "t3", "names": ["sw-z"], "chassis_id": {"subtype": 4, "hex": "00005e005309"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-z", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005391"},
+           {"device": "dev-z", "name": "vlan1", "type": "virtual", "mac": "00005e005302"}
+         ],
+         "neighbors": [],
+         "unplaced": []}
+      ],
+      "expect": {
+        "links": [
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet8"], "confirmed": "one_end", "sent_by": ["t1"]}
+        ],
+        "no_cable": []
+      }
+    },
+    {
+      "name": "a_row_whose_chassis_id_finds_no_read_names_a_port_of_a_device_its_system_name_finds_that_gave_another_chassis_id",
+      "needs": ["lldp_ids"],
+      "require_both_ends": false,
+      "records": [
+        {"key": "t1", "names": ["sw-a"], "chassis_id": {"subtype": 4, "hex": "00005e005301"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"},
+           {"device": "dev-a", "name": "Ethernet2", "type": "1000base-t", "mac": "00005e005312"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet2", "chassis_id": {"subtype": 4, "text": "00:00:5e:00:53:02"}, "system_name": "sw-b", "port_id": {"subtype": 5, "text": "Ethernet8"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t2", "names": ["sw-b"], "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b", "name": "Ethernet8", "type": "1000base-t", "mac": "00005e005328"}
+         ],
+         "neighbors": [],
+         "unplaced": []},
+        {"key": "t4", "names": ["sw-c"], "chassis_id": {"subtype": 4, "hex": "00005e005303"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-c", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005341"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet1", "chassis_id": {"subtype": 4, "hex": "00005e005399"}, "system_name": "sw-b", "port_id": {"subtype": 5, "text": "Ethernet8"}, "port_description": ""}
+         ],
+         "unplaced": []}
+      ],
+      "expect": {
+        "links": [],
+        "no_cable": [
+          {"record": "t1", "local_port": "Ethernet2", "reason": "contradicted"},
+          {"record": "t4", "local_port": "Ethernet1", "reason": "chassis_id_mismatch"}
+        ]
+      }
+    },
+    {
+      "name": "a_row_on_no_port_whose_chassis_id_finds_no_read_names_a_port_of_a_device_its_system_name_finds_that_gave_another_chassis_id",
+      "needs": ["lldp_ids"],
+      "require_both_ends": false,
+      "records": [
+        {"key": "t1", "names": ["sw-a"], "chassis_id": {"subtype": 4, "hex": "00005e005301"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"},
+           {"device": "dev-a", "name": "Ethernet2", "type": "1000base-t", "mac": "00005e005312"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet2", "chassis_id": {"subtype": 4, "text": "00:00:5e:00:53:02"}, "system_name": "sw-b", "port_id": {"subtype": 5, "text": "Ethernet8"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t2", "names": ["sw-b"], "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b", "name": "Ethernet8", "type": "1000base-t", "mac": "00005e005328"}
+         ],
+         "neighbors": [],
+         "unplaced": []},
+        {"key": "t4", "names": ["sw-c"], "chassis_id": {"subtype": 4, "hex": "00005e005303"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-c", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005341"}
+         ],
+         "neighbors": [],
+         "unplaced": [
+           {"local_port": "", "chassis_id": {"subtype": 4, "hex": "00005e005399"}, "system_name": "sw-b", "port_id": {"subtype": 5, "text": "Ethernet8"}, "port_description": ""}
+         ]}
+      ],
+      "expect": {
+        "links": [],
+        "no_cable": [
+          {"record": "t1", "local_port": "Ethernet2", "reason": "contradicted"},
+          {"record": "t4", "local_port": "", "reason": "local_port_not_sent"}
+        ]
+      }
+    },
+    {
+      "name": "a_row_whose_walk_missed_the_chassis_subtype_names_a_port_through_its_system_name",
+      "needs": ["lldp_ids"],
+      "require_both_ends": false,
+      "records": [
+        {"key": "t1", "names": ["sw-a"], "chassis_id": {"subtype": 4, "hex": "00005e005301"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"},
+           {"device": "dev-a", "name": "Ethernet2", "type": "1000base-t", "mac": "00005e005312"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet2", "chassis_id": {"subtype": 4, "text": "00:00:5e:00:53:02"}, "system_name": "sw-b", "port_id": {"subtype": 5, "text": "Ethernet8"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t2", "names": ["sw-b"], "chassis_id": {"subtype": 4, "text": "00:00:5e:00:53:02"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b", "name": "Ethernet8", "type": "1000base-t", "mac": "00005e005328"}
+         ],
+         "neighbors": [],
+         "unplaced": []},
+        {"key": "t4", "names": ["sw-c"], "chassis_id": {"subtype": 4, "hex": "00005e005303"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-c", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005341"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet1", "chassis_id": {"hex": "00005e005302"}, "system_name": "sw-b", "port_id": {"subtype": 5, "text": "Ethernet8"}, "port_description": ""}
+         ],
+         "unplaced": []}
+      ],
+      "expect": {
+        "links": [],
+        "no_cable": [
+          {"record": "t1", "local_port": "Ethernet2", "reason": "contradicted"},
+          {"record": "t4", "local_port": "Ethernet1", "reason": "chassis_id_mismatch"}
+        ]
+      }
+    },
+    {
+      "name": "a_port_mac_two_ports_share_names_both",
+      "needs": ["lldp_ids"],
+      "require_both_ends": false,
+      "records": [
+        {"key": "t1", "names": ["sw-a"], "chassis_id": {"subtype": 4, "hex": "00005e005301"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"},
+           {"device": "dev-a", "name": "Ethernet2", "type": "1000base-t", "mac": "00005e005312"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet2", "chassis_id": {"subtype": 4, "text": "00:00:5e:00:53:02"}, "system_name": "sw-b", "port_id": {"subtype": 5, "text": "Ethernet8"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t2", "names": ["sw-b"], "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005377"},
+           {"device": "dev-b", "name": "Ethernet8", "type": "1000base-t", "mac": "00005e005377"}
+         ],
+         "neighbors": [],
+         "unplaced": []},
+        {"key": "t4", "names": ["sw-c"], "chassis_id": {"subtype": 4, "hex": "00005e005303"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-c", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005341"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet1", "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "system_name": "sw-b", "port_id": {"subtype": 3, "hex": "00005e005377"}, "port_description": ""}
+         ],
+         "unplaced": []}
+      ],
+      "expect": {
+        "links": [],
+        "no_cable": [
+          {"record": "t1", "local_port": "Ethernet2", "reason": "contradicted"},
+          {"record": "t4", "local_port": "Ethernet1", "reason": "port_ambiguous"}
+        ]
+      }
+    },
+    {
+      "name": "a_port_id_two_ports_gave_as_their_own_names_both",
+      "needs": ["lldp_ids"],
+      "require_both_ends": false,
+      "records": [
+        {"key": "t1", "names": ["sw-a"], "chassis_id": {"subtype": 4, "hex": "00005e005301"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"},
+           {"device": "dev-a", "name": "Ethernet2", "type": "1000base-t", "mac": "00005e005312"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet2", "chassis_id": {"subtype": 4, "text": "00:00:5e:00:53:02"}, "system_name": "sw-b", "port_id": {"subtype": 5, "text": "Ethernet8"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t2", "names": ["sw-b"], "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327", "port_id": {"subtype": 7, "text": "8"}},
+           {"device": "dev-b", "name": "Ethernet8", "type": "1000base-t", "mac": "00005e005328", "port_id": {"subtype": 7, "text": "8"}}
+         ],
+         "neighbors": [],
+         "unplaced": []},
+        {"key": "t4", "names": ["sw-c"], "chassis_id": {"subtype": 4, "hex": "00005e005303"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-c", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005341"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet1", "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "system_name": "sw-b", "port_id": {"subtype": 7, "text": "8"}, "port_description": ""}
+         ],
+         "unplaced": []}
+      ],
+      "expect": {
+        "links": [],
+        "no_cable": [
+          {"record": "t1", "local_port": "Ethernet2", "reason": "contradicted"},
+          {"record": "t4", "local_port": "Ethernet1", "reason": "port_ambiguous"}
+        ]
+      }
+    },
+    {
+      "name": "an_alternate_name_of_two_ports_names_both",
+      "needs": ["lldp_ids"],
+      "require_both_ends": false,
+      "records": [
+        {"key": "t1", "names": ["sw-a"], "chassis_id": {"subtype": 4, "hex": "00005e005301"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"},
+           {"device": "dev-a", "name": "Ethernet2", "type": "1000base-t", "mac": "00005e005312"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet2", "chassis_id": {"subtype": 4, "text": "00:00:5e:00:53:02"}, "system_name": "sw-b", "port_id": {"subtype": 5, "text": "Ethernet8"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t2", "names": ["sw-b"], "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327", "alt_names": ["Uplink-1/8"]},
+           {"device": "dev-b", "name": "Ethernet8", "type": "1000base-t", "mac": "00005e005328", "alt_names": ["Uplink-1/8"]}
+         ],
+         "neighbors": [],
+         "unplaced": []},
+        {"key": "t4", "names": ["sw-c"], "chassis_id": {"subtype": 4, "hex": "00005e005303"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-c", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005341"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet1", "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "system_name": "sw-b", "port_id": {"subtype": 5, "text": "Uplink-1/8"}, "port_description": ""}
+         ],
+         "unplaced": []}
+      ],
+      "expect": {
+        "links": [],
+        "no_cable": [
+          {"record": "t1", "local_port": "Ethernet2", "reason": "contradicted"},
+          {"record": "t4", "local_port": "Ethernet1", "reason": "port_ambiguous"}
+        ]
+      }
+    },
+    {
+      "name": "several_rows_that_find_the_far_port_only_with_its_report_give_not_confirmed",
+      "needs": ["lldp_ids"],
+      "require_both_ends": false,
+      "records": [
+        {"key": "t0", "names": ["sw-a"], "chassis_id": {"subtype": 4, "hex": "00005e005301"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"},
+           {"device": "dev-a", "name": "Ethernet2", "type": "1000base-t", "mac": "00005e005312"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet1", "chassis_id": {"subtype": 4, "text": "00:00:5e:00:53:02"}, "system_name": "sw-b", "port_id": {"subtype": 5, "text": "Ethernet8"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t1", "names": ["sw-a"], "chassis_id": {"subtype": 4, "hex": "00005e005301"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"},
+           {"device": "dev-a", "name": "Ethernet2", "type": "1000base-t", "mac": "00005e005312"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet1", "chassis_id": {"subtype": 4, "text": "00:00:5e:00:53:02"}, "system_name": "sw-b", "port_id": {"subtype": 3, "hex": "00005e005328"}, "port_description": ""},
+           {"local_port": "Ethernet1", "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "system_name": "sw-b", "port_id": {"subtype": 3, "hex": "00005e005328"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t2", "names": ["sw-b"], "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b", "name": "Ethernet7", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b", "name": "Ethernet8", "type": "1000base-t", "mac": "00005e005328"}
+         ],
+         "neighbors": [],
+         "unplaced": []}
+      ],
+      "expect": {
+        "links": [
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "Ethernet8"], "confirmed": "one_end", "sent_by": ["t0"]}
+        ],
+        "no_cable": [
+          {"record": "t1", "local_port": "Ethernet1", "reason": "not_confirmed"}
+        ]
+      }
+    },
+    {
       "name": "a_row_on_no_port_that_finds_the_port_in_one_read_of_two_contradicts_a_link_to_it",
       "needs": ["lldp_ids"],
       "require_both_ends": false,
