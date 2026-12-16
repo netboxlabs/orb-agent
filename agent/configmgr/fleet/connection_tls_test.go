@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -373,4 +374,25 @@ func TestRequireTLSBrokerURL_RefusesURLWithoutHost(t *testing.T) {
 		assert.Contains(t, err.Error(), "host", brokerURL)
 	}
 	assert.NoError(t, RequireTLSBrokerURL("mqtts://broker.example.com:8883"))
+}
+
+// The broker's name goes into the TLS config, not left for the dialer to
+// fill: autopaho's dial through all_proxy fills none, which sends no SNI and,
+// with verification on, has no name to verify.
+func TestBrokerTLSConfig_NamesTheBrokerHost(t *testing.T) {
+	_, pool := privateCA(t)
+	for rawURL, want := range map[string]string{
+		"mqtts://fleet.example.com:8883": "fleet.example.com",
+		"wss://fleet.example.com/mqtt":   "fleet.example.com",
+		"mqtts://[::1]:8883":             "::1",
+	} {
+		serverURL, err := url.Parse(rawURL)
+		require.NoError(t, err)
+
+		cfg := brokerTLSConfig(serverURL, ConnectionDetails{SkipTLS: true, RootCAs: pool})
+
+		assert.Equal(t, want, cfg.ServerName, rawURL)
+		assert.True(t, cfg.InsecureSkipVerify)
+		assert.Same(t, pool, cfg.RootCAs)
+	}
 }

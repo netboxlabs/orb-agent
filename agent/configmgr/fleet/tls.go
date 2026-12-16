@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -70,4 +71,16 @@ func requireTLSBrokerURL(brokerURL *url.URL) error {
 		return errors.New("fleet: ca_bundle is set, so the MQTT broker URL must name a host")
 	}
 	return nil
+}
+
+// brokerTLSConfig is the TLS config for the MQTT broker at serverURL. It
+// names the broker itself: autopaho's dial through all_proxy leaves the name
+// empty, which sends no SNI and, with verification on, fails for want of a
+// name to verify. A broker behind an SNI router is reached by that name.
+func brokerTLSConfig(serverURL *url.URL, details ConnectionDetails) *tls.Config {
+	return &tls.Config{
+		ServerName:         serverURL.Hostname(),
+		InsecureSkipVerify: details.SkipTLS, //nolint:gosec // opt-in via skip_tls
+		RootCAs:            details.RootCAs,
+	}
 }

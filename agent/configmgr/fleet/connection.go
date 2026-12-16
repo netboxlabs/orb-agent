@@ -2,7 +2,6 @@ package fleet
 
 import (
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -397,7 +396,7 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 		ServerUrls: []*url.URL{serverURL},
 		// The broker is Fleet's, as the token endpoint is, so it is verified
 		// the way that is: skip_tls and ca_bundle cover both.
-		TlsCfg:                        &tls.Config{InsecureSkipVerify: details.SkipTLS, RootCAs: details.RootCAs}, //nolint:gosec // opt-in via skip_tls
+		TlsCfg:                        brokerTLSConfig(serverURL, details),
 		KeepAlive:                     30,
 		CleanStartOnInitialConnection: true,
 		ConnectTimeout:                10 * time.Second,
