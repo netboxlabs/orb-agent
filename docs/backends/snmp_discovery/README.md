@@ -668,7 +668,7 @@ The agent's own log carries the same attributes in the agent's log format.
 **Several rows on one port.** Rows on one port are one neighbor when their chassis IDs are the same, directly or through the chassis ID of another of those rows, whatever order they come in. When a link passed every other check, but this read hears its neighbor in several rows on one port and they do not send it, the reason is the first of these that holds (a link that fails another check gives that check's reason, such as `port_claimed_twice`, or `not_confirmed` when the row that finds the far port needs the far end's report and the far port reports no neighbor):
 
 - `device_not_proven`: the chassis ID of one of the rows is not a MAC.
-- `device_ambiguous`: the chassis ID of one of them finds more than one device.
+- `device_ambiguous`: the chassis ID of one of them, or its system name when that chassis ID finds no read, finds more than one device.
 - When a row proves the device and finds the far port by itself: `port_ambiguous` if the rows together, with all their port IDs and descriptions, lead to another port, or to several, in a read of the far device that the chassis ID of one of them finds or a read of the same device as one of those, and else `device_not_proven` if they give a system name the device cannot have (see **Trust**).
 - `port_ambiguous`: a row that proves the device cannot settle the port by itself, for a cause the `port_ambiguous` row gives, or, for a far device read under two entries, finds it in only one of them.
 - `port_not_found`: a row proves the device, even if a row that proves nothing finds a port.

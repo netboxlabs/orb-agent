@@ -390,6 +390,47 @@ func TestElsewhereIsFoundAsAScanWould(t *testing.T) {
 	assert.Positive(t, not)
 }
 
+// A record key may hold any byte. The records asked for one family are not
+// those of another whose keys, written one after another, read the same: here
+// the near device's two reads a and b, and the far device's one read whose key
+// is a and b with a NUL between. The far device's hearers are asked, and the
+// row on no port that names the far port holds the one-end link back.
+func TestAskSetsOfFamiliesWhoseKeysReadAlikeStayApart(t *testing.T) {
+	near := Record{
+		Names: []string{"sw-x"}, ChassisID: chassisOf("sw-x"), LLDPRead: true,
+		Interfaces: []Interface{{Device: "dev-x", Name: "Ethernet1", Type: "1000base-t"}},
+		Neighbors: []Neighbor{{
+			LocalPort: "Ethernet1", ChassisID: chassisOf("sw-y"), SystemName: "sw-y",
+			PortID: &ID{Subtype: PortSubtypeInterfaceName, Value: "Ethernet1"},
+		}},
+	}
+	nearAgain := Record{
+		Names: []string{"sw-x"}, ChassisID: chassisOf("sw-x"), LLDPRead: true,
+		Interfaces: []Interface{{Device: "dev-x", Name: "Ethernet9", Type: "1000base-t"}},
+	}
+	far := Record{
+		Names: []string{"sw-y"}, ChassisID: chassisOf("sw-y"), LLDPRead: true,
+		Interfaces: []Interface{{Device: "dev-y", Name: "Ethernet1", Type: "1000base-t"}, {Device: "dev-y", Name: "Ethernet2", Type: "1000base-t"}},
+	}
+	third := Record{
+		Names: []string{"sw-z"}, ChassisID: chassisOf("sw-z"), LLDPRead: true,
+		Interfaces: []Interface{{Device: "dev-z", Name: "Ethernet1", Type: "1000base-t"}},
+		Unplaced: []Neighbor{{
+			ChassisID: chassisOf("sw-y"), SystemName: "sw-y",
+			PortID: &ID{Subtype: PortSubtypeInterfaceName, Value: "Ethernet1"},
+		}},
+	}
+	for _, farKey := range []string{"a\x00b", "ab"} {
+		s := NewStore(noParent, Options{})
+		s.Put(farKey, far)
+		s.Put("b", nearAgain)
+		s.Put("c", third)
+		res := s.Put("a", near)
+		assert.Empty(t, res.Links, "far key %q", farKey)
+		assert.Equal(t, []string{"Ethernet1 " + ReasonContradicted}, reasonsOf(res), "far key %q", farKey)
+	}
+}
+
 // asking yields, at each port, what its records say there, record by record,
 // whether or not it has merged them. A set asked once reads each record once;
 // a set asked about every port again and again reads about twice what its
@@ -426,6 +467,18 @@ func TestAskingReadsAboutWhatItsRecordsSay(t *testing.T) {
 	once := &asking[int]{keys: keys}
 	assert.Equal(t, want(1), slices.Collect(once.at(port{"dev-a", "Ethernet1"}, says)))
 	assert.Equal(t, records, reads, "a set asked once reads each record once")
+	reads = 0
+	for range (&asking[int]{keys: keys}).at(port{"dev-a", "Ethernet3"}, says) {
+		break
+	}
+	assert.Equal(t, 2, reads, "a set asked once by a caller that stops at what the second record says reads two")
+	few := &asking[int]{keys: keys[:2]}
+	for range 4 {
+		for range few.at(port{"dev-a", "Ethernet1"}, says) {
+			break
+		}
+	}
+	assert.Nil(t, few.merged, "two records that say much are not merged after four asks that each read one")
 
 	reads = 0
 	often := &asking[int]{keys: keys}
@@ -443,4 +496,25 @@ func TestAskingReadsAboutWhatItsRecordsSay(t *testing.T) {
 		size += len(s)
 	}
 	assert.LessOrEqual(t, reads, 2*size+3*records, "%d ports asked 20 times each, %d records saying %d in all", ports, records, size)
+
+	// Callers that each stop at what one of the last records says read as
+	// much as callers that read to the end.
+	reads = 0
+	late := &asking[int]{keys: keys}
+	last := (records - 10) * ports
+	for round := range 10 {
+		for p := range ports {
+			var got []int
+			for t := range late.at(port{"dev-a", fmt.Sprintf("Ethernet%d", p)}, says) {
+				got = append(got, t)
+				if t >= last {
+					break
+				}
+			}
+			upTo := want(p)
+			upTo = upTo[:slices.IndexFunc(upTo, func(t int) bool { return t >= last })+1]
+			require.Equal(t, upTo, got, "round %d, port %d", round, p)
+		}
+	}
+	assert.LessOrEqual(t, reads, 2*size+3*records, "%d ports asked 10 times each, each ask stopping late", ports)
 }

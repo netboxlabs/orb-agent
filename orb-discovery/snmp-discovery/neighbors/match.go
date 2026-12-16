@@ -1647,7 +1647,12 @@ func (m *matcher) putElsewhere(near, far port) bool {
 // askedOf returns the records putElsewhere asks for a family of reads: the
 // reads and their hearers.
 func (m *matcher) askedOf(family []string) *asking[saying] {
-	id := strings.Join(family, "\x00")
+	// Quoted, keys cannot run into each other, whatever bytes they hold.
+	var b strings.Builder
+	for _, key := range family {
+		b.WriteString(strconv.Quote(key))
+	}
+	id := b.String()
 	if a, ok := m.asked[id]; ok {
 		return a
 	}
@@ -1709,10 +1714,13 @@ func (m *matcher) said(key string) map[port][]saying {
 // is merged: a set of many records asked about many ports, such as the
 // hearers of a core switch, costs the size of what they say, while a few
 // records asked once cost no more than reading them, though one of them is
-// a core switch that says much.
+// a core switch that says much. An ask that stops early counts the records it
+// read up to there.
 type asking[T any] struct {
 	keys   []string
-	spent  int
+	spent  int  // the records the asks read
+	size   int  // how much the records say in all, once sized
+	sized  bool // whether size is worked out
 	merged map[port][]T
 }
 
@@ -1729,21 +1737,39 @@ func (a *asking[T]) at(p port, says func(key string) map[port][]T) iter.Seq[T] {
 			return
 		}
 		size := 0
-		for _, key := range a.keys {
+		for i, key := range a.keys {
 			all := says(key)
 			size += len(all)
 			for _, t := range all[p] {
 				if !yield(t) {
+					a.spend(i+1, says)
 					return
 				}
 			}
 		}
-		if a.spent += len(a.keys); a.spent >= size {
-			a.merged = map[port][]T{}
-			for _, key := range a.keys {
-				for q, ts := range says(key) {
-					a.merged[q] = append(a.merged[q], ts...)
-				}
+		a.size, a.sized = size, true
+		a.spend(len(a.keys), says)
+	}
+}
+
+// spend counts n more records read, and merges what the records say once the
+// reads have cost about what the merge costs: first the number of records,
+// to learn how much they say, then that much.
+func (a *asking[T]) spend(n int, says func(key string) map[port][]T) {
+	if a.spent += n; a.spent < len(a.keys) {
+		return
+	}
+	if !a.sized {
+		for _, key := range a.keys {
+			a.size += len(says(key))
+		}
+		a.sized = true
+	}
+	if a.spent >= a.size {
+		a.merged = map[port][]T{}
+		for _, key := range a.keys {
+			for q, ts := range says(key) {
+				a.merged[q] = append(a.merged[q], ts...)
 			}
 		}
 	}
