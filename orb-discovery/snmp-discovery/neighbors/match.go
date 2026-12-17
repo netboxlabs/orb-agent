@@ -719,14 +719,14 @@ func (m *matcher) view(key string) *view {
 	for i, row := range rec.Neighbors {
 		row = withoutNoneIDs(row)
 		v.rows[i], v.local[i] = row, unresolved
-		if v.local[i] = m.localPort(rec, row); v.local[i] != unresolved {
-			p := portOf(rec, v.local[i])
+		idx, p, twice := m.heardAt(rec, row)
+		if idx != unresolved && !twice {
+			v.local[i] = idx
 			v.on[p] = append(v.on[p], i)
 			continue
 		}
 		// The record cannot tell which of a port's copies heard the row, so the
 		// row sends nothing; but the port heard it.
-		p, twice := m.listedTwice(rec, row)
 		if twice {
 			v.on[p] = append(v.on[p], i)
 			v.twice[i] = p
@@ -755,16 +755,6 @@ func (m *matcher) view(key string) *view {
 	return v
 }
 
-// localPort returns the index of the port a row was heard on, or unresolved.
-func (m *matcher) localPort(rec *Record, row Neighbor) int {
-	if row.LocalDevice == "" {
-		return m.byName(rec, row.LocalPort).idx
-	}
-	// The backend already said which interface it means: no name rule applies.
-	h, _ := m.pick(rec, m.interfacesAt(rec, port{row.LocalDevice, row.LocalPort}))
-	return h.idx
-}
-
 // heardOn returns the port a row of Neighbors was heard on: its local port, or
 // a port its record lists twice.
 func heardOn(v *view, i int) (port, bool) {
@@ -775,55 +765,67 @@ func heardOn(v *view, i int) (port, bool) {
 	return p, ok
 }
 
-// listedTwice returns the port a row was heard on when the record lists that
-// port, or the unit of it the row was heard on, more than once: several
-// interfaces of one device under one name, which NetBox keeps as one
-// interface. A row heard on a unit was heard on its port.
-func (m *matcher) listedTwice(rec *Record, row Neighbor) (port, bool) {
-	var found []int
+// heardAt returns the port a row was heard on: the interface it names, or,
+// for one that cannot carry a cable, the parent that interface names on its
+// own device, and that parent's parent, up to a port, as a unit of a unit is
+// a unit of the port. idx is unresolved when the row leads to no port or to
+// several: a lane of its parent, a unit whose MAC says it is other hardware
+// than every interface under its parent's name, and a parent the record does
+// not list lead nowhere, and so does a chain of parents that loops. twice says
+// the record lists the port, or an interface on the way to it, more than
+// once: several interfaces of one device under one name, which NetBox keeps
+// as one interface.
+func (m *matcher) heardAt(rec *Record, row Neighbor) (idx int, p port, twice bool) {
+	var level []int
 	if row.LocalDevice == "" {
-		found, _ = m.nameLookup(rec, row.LocalPort)
+		level, _ = m.nameLookup(rec, row.LocalPort)
 	} else {
-		found = m.interfacesAt(rec, port{row.LocalDevice, row.LocalPort})
+		// The backend already said which interface it means: no name rule applies.
+		level = m.interfacesAt(rec, port{row.LocalDevice, row.LocalPort})
 	}
+	twice = len(level) > 1
 	var ports []int
-	for _, idx := range found {
-		if cs := m.parentCopies(rec, idx); len(cs) > 1 {
-			ports = append(ports, cs...)
-		} else {
-			ports = append(ports, idx)
+	seen := map[int]bool{}
+	for len(level) > 0 {
+		var next []int
+		for _, i := range level {
+			if seen[i] {
+				continue
+			}
+			seen[i] = true
+			f := rec.Interfaces[i]
+			if CanCable(f.Type) {
+				ports = append(ports, i)
+				continue
+			}
+			if f.Parent == "" || isLane(f.Name, f.Parent) {
+				return unresolved, port{}, false
+			}
+			parents := m.interfacesAt(rec, port{f.Device, f.Parent})
+			if len(parents) == 0 {
+				return unresolved, port{}, false
+			}
+			if a := macOf(f); a != "" && !slices.ContainsFunc(parents, func(q int) bool {
+				b := macOf(rec.Interfaces[q])
+				return b == "" || b == a
+			}) {
+				return unresolved, port{}, false
+			}
+			twice = twice || len(parents) > 1
+			next = append(next, parents...)
+		}
+		level = next
+	}
+	if len(ports) == 0 {
+		return unresolved, port{}, false
+	}
+	p = portOf(rec, ports[0])
+	for _, i := range ports[1:] {
+		if portOf(rec, i) != p {
+			return unresolved, port{}, false
 		}
 	}
-	if len(ports) < 2 {
-		return port{}, false
-	}
-	var p port
-	for i, idx := range ports {
-		h := m.toPort(rec, idx)
-		if h.idx == unresolved || (i > 0 && portOf(rec, h.idx) != p) {
-			return port{}, false
-		}
-		p = portOf(rec, h.idx)
-	}
-	return p, true
-}
-
-// parentCopies returns the interfaces under the parent name a unit gives on its
-// own device, which toPort takes when there is one, unless the unit is a lane
-// of them or its MAC says it is other hardware than every one of them.
-func (m *matcher) parentCopies(rec *Record, i int) []int {
-	f := rec.Interfaces[i]
-	if CanCable(f.Type) || f.Parent == "" || isLane(f.Name, f.Parent) {
-		return nil
-	}
-	parents := m.interfacesAt(rec, port{f.Device, f.Parent})
-	if a := macOf(f); a != "" && !slices.ContainsFunc(parents, func(p int) bool {
-		b := macOf(rec.Interfaces[p])
-		return b == "" || b == a
-	}) {
-		return nil
-	}
-	return parents
+	return ports[0], p, twice
 }
 
 // withoutNoneIDs drops the IDs of a row that are no ID.

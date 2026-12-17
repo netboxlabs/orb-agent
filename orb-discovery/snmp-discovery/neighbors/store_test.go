@@ -195,14 +195,17 @@ func TestCopiesJoinOnlyEqualRowsWithoutChassisID(t *testing.T) {
 	}
 }
 
-// Port IDs that count as none, empty or the zero MAC, are compared as none:
-// two records of one device that hear rows without a chassis ID that differ
-// only there hear one neighbor.
+// Port IDs that count as none, empty or the zero MAC (six zero bytes or text
+// under the MAC subtype, or text with no subtype), are compared as none: two
+// records of one device that hear rows without a chassis ID that differ only
+// there hear one neighbor.
 func TestCopiesJoinRowsWithoutChassisIDWhosePortIDsCountAsNone(t *testing.T) {
 	zeroMAC := &ID{Subtype: PortSubtypeMAC, Value: "\x00\x00\x00\x00\x00\x00"}
 	for name, ids := range map[string][2]*ID{
-		"empty under two subtypes": {{Subtype: PortSubtypeInterfaceName}, {Subtype: PortSubtypeLocal}},
-		"the zero MAC and none":    {zeroMAC, nil},
+		"empty under two subtypes":                       {{Subtype: PortSubtypeInterfaceName}, {Subtype: PortSubtypeLocal}},
+		"the zero MAC and none":                          {zeroMAC, nil},
+		"zero MAC text under the MAC subtype and none":   {{Subtype: PortSubtypeMAC, Value: "00:00:00:00:00:00"}, nil},
+		"zero MAC text with no subtype and the zero MAC": {{Value: "00:00:00:00:00:00"}, zeroMAC},
 	} {
 		t.Run(name, func(t *testing.T) {
 			first := withoutChassisIDs(recordA(nil, hearsB))
@@ -216,6 +219,31 @@ func TestCopiesJoinRowsWithoutChassisIDWhosePortIDsCountAsNone(t *testing.T) {
 			res := s.Put("t4", second)
 			assert.Empty(t, res.Links)
 			assert.Equal(t, []string{"Ethernet1 " + ReasonPortNotFound}, reasonsOf(res))
+		})
+	}
+}
+
+// A port ID that only looks like the zero MAC, six zero bytes with no subtype
+// or zero MAC text under a subtype that is no MAC, is a port ID: rows without
+// a chassis ID that differ there hear two neighbors.
+func TestCopiesKeepApartRowsWithoutChassisIDWhosePortIDsOnlyLookLikeTheZeroMAC(t *testing.T) {
+	for name, id := range map[string]*ID{
+		"six zero bytes with no subtype":        {Value: "\x00\x00\x00\x00\x00\x00"},
+		"zero MAC text under the name subtype":  {Subtype: PortSubtypeInterfaceName, Value: "00:00:00:00:00:00"},
+		"zero MAC text under the local subtype": {Subtype: PortSubtypeLocal, Value: "00:00:00:00:00:00"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			first := withoutChassisIDs(recordA(nil, hearsB))
+			first.Neighbors[0].PortID = id
+			second := withoutChassisIDs(recordA(nil, hearsB))
+			second.Neighbors[0].PortID = nil
+			s := NewStore(noParent, Options{})
+			s.Put("t2", recordB(nil))
+			s.Put("t1", first)
+
+			res := s.Put("t4", second)
+			assert.Empty(t, res.Links)
+			assert.Equal(t, []string{"Ethernet1 " + ReasonSeveralNeighbors}, reasonsOf(res))
 		})
 	}
 }
