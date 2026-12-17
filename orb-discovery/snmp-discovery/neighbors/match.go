@@ -566,11 +566,19 @@ func (m *matcher) ownFarEnd(key string, p port) *farEnd {
 	var mine []rowRef
 	ns := m.neighborsOf(p)
 	if len(ns) == 1 {
-		// Rows on a port the record lists twice prove nothing for it.
 		for _, r := range ns[0].rows {
-			if r.key == key && m.view(key).local[r.i] != unresolved {
-				mine = append(mine, r)
+			if r.key != key {
+				continue
 			}
+			// The record cannot tell which of the interfaces it lists twice
+			// heard a row there, so it sends nothing from the port, whatever
+			// its other rows there say.
+			if m.view(key).local[r.i] == unresolved {
+				fe = &farEnd{reason: ReasonLocalPortNotSent}
+				m.ownFar[at] = fe
+				return fe
+			}
+			mine = append(mine, r)
 		}
 	}
 	switch {
@@ -768,8 +776,9 @@ func heardOn(v *view, i int) (port, bool) {
 }
 
 // listedTwice returns the port a row was heard on when the record lists that
-// port more than once: several interfaces of one device under one name, which
-// NetBox keeps as one interface. A unit of such a port was heard on it too.
+// port, or the unit of it the row was heard on, more than once: several
+// interfaces of one device under one name, which NetBox keeps as one
+// interface. A row heard on a unit was heard on its port.
 func (m *matcher) listedTwice(rec *Record, row Neighbor) (port, bool) {
 	var found []int
 	if row.LocalDevice == "" {
@@ -777,14 +786,19 @@ func (m *matcher) listedTwice(rec *Record, row Neighbor) (port, bool) {
 	} else {
 		found = m.interfacesAt(rec, port{row.LocalDevice, row.LocalPort})
 	}
-	if len(found) == 1 {
-		found = m.parentCopies(rec, found[0])
+	var ports []int
+	for _, idx := range found {
+		if cs := m.parentCopies(rec, idx); len(cs) > 1 {
+			ports = append(ports, cs...)
+		} else {
+			ports = append(ports, idx)
+		}
 	}
-	if len(found) < 2 {
+	if len(ports) < 2 {
 		return port{}, false
 	}
 	var p port
-	for i, idx := range found {
+	for i, idx := range ports {
 		h := m.toPort(rec, idx)
 		if h.idx == unresolved || (i > 0 && portOf(rec, h.idx) != p) {
 			return port{}, false
