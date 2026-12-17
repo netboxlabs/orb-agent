@@ -50,7 +50,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["black", "check-manifest", "ruff"]
-test = ["coverage", "pytest", "pytest-cov==6.3.0"]
+test = ["coverage", "pytest", "pytest-cov==7.1.0"]
 
 [project.urls]
 "Homepage" = "https://netboxlabs.com/"
