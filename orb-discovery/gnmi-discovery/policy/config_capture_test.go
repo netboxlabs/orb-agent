@@ -148,9 +148,9 @@ func TestRunnerResolvesAssetTagByPathRef(t *testing.T) {
 	assert.Equal(t, "RACK42-SLOT3", *dev.AssetTag)
 }
 
-// The device copy nested in the Device's primary IP carries the asset_tag too.
-// AssignPrimaryIP makes that copy, and PruneNestedRefs never rebuilds it, so
-// the asset_tag, a device matcher, has to be set before the copy is made.
+// The device nested in the Device's primary IP carries the asset_tag too: it
+// is a device matcher, and PruneNestedRefs builds that device as a stub of the
+// final Device.
 func TestRunnerAssetTagOnPrimaryIPDevice(t *testing.T) {
 	store, err := mapping.LoadProfiles("")
 	require.NoError(t, err)
@@ -187,7 +187,7 @@ func TestRunnerAssetTagOnPrimaryIPDevice(t *testing.T) {
 	require.NotNil(t, dev)
 	require.NotNil(t, dev.AssetTag)
 	nested := primaryIPDevice(t, dev)
-	require.NotNil(t, nested.AssetTag, "the device copy in the primary IP must carry the asset_tag")
+	require.NotNil(t, nested.AssetTag, "the device in the primary IP must carry the asset_tag")
 	assert.Equal(t, "RACK42-SLOT3", *nested.AssetTag)
 }
 

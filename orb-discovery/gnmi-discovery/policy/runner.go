@@ -547,9 +547,7 @@ func (r *Runner) runOnce(t config.Target, model *mapping.DeviceModel, deb *Debou
 		entities := mapping.TranslateWithOptions(profile, snap, defaults, discoveredVendor, &r.policy.Config.Options, mapLogger, &lagWarned)
 		dev, _ := entities[0].(*diode.Device) // Translate always emits the Device first
 		// A hostname of only whitespace is no name, and is never sent: with a
-		// netbox_id it would rename the matched device. The name, the asset_tag
-		// and the netbox_id match are all settled before AssignPrimaryIP, which
-		// copies the Device into the primary IP.
+		// netbox_id it would rename the matched device.
 		blankName := dev != nil && dev.Name != nil && strings.TrimSpace(*dev.Name) == ""
 		if blankName {
 			dev.Name = nil
