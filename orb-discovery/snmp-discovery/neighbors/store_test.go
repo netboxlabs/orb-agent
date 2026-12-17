@@ -195,6 +195,31 @@ func TestCopiesJoinOnlyEqualRowsWithoutChassisID(t *testing.T) {
 	}
 }
 
+// Port IDs that count as none, empty or the zero MAC, are compared as none:
+// two records of one device that hear rows without a chassis ID that differ
+// only there hear one neighbor.
+func TestCopiesJoinRowsWithoutChassisIDWhosePortIDsCountAsNone(t *testing.T) {
+	zeroMAC := &ID{Subtype: PortSubtypeMAC, Value: "\x00\x00\x00\x00\x00\x00"}
+	for name, ids := range map[string][2]*ID{
+		"empty under two subtypes": {{Subtype: PortSubtypeInterfaceName}, {Subtype: PortSubtypeLocal}},
+		"the zero MAC and none":    {zeroMAC, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			first := withoutChassisIDs(recordA(nil, hearsB))
+			first.Neighbors[0].PortID = ids[0]
+			second := withoutChassisIDs(recordA(nil, hearsB))
+			second.Neighbors[0].PortID = ids[1]
+			s := NewStore(noParent, Options{})
+			s.Put("t2", recordB(nil))
+			s.Put("t1", first)
+
+			res := s.Put("t4", second)
+			assert.Empty(t, res.Links)
+			assert.Equal(t, []string{"Ethernet1 " + ReasonPortNotFound}, reasonsOf(res))
+		})
+	}
+}
+
 // macDevice is a device whose reads give a MAC chassis ID, as six bytes, and
 // two ports that give their names as port IDs.
 type macDevice struct {
