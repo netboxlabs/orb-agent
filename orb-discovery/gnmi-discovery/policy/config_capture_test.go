@@ -148,6 +148,49 @@ func TestRunnerResolvesAssetTagByPathRef(t *testing.T) {
 	assert.Equal(t, "RACK42-SLOT3", *dev.AssetTag)
 }
 
+// The device copy nested in the Device's primary IP carries the asset_tag too.
+// AssignPrimaryIP makes that copy, and PruneNestedRefs never rebuilds it, so
+// the asset_tag, a device matcher, has to be set before the copy is made.
+func TestRunnerAssetTagOnPrimaryIPDevice(t *testing.T) {
+	store, err := mapping.LoadProfiles("")
+	require.NoError(t, err)
+
+	const ipPath = "/interfaces/interface[name=Management1]/subinterfaces/subinterface[index=0]" +
+		"/ipv4/addresses/address[ip=10.0.0.1]/state/prefix-length"
+	fake := &gnmi.FakeSession{
+		Caps:            &gnmi.CapabilitiesResult{Vendor: "Arista"},
+		OnChangeSupport: true,
+		OnChangeStream: []gnmi.Notification{
+			{Updates: []gnmi.Update{
+				{Path: "/system/state/hostname", Value: "r1"},
+				{Path: ipPath, Value: 24},
+			}},
+			{SyncDone: true},
+		},
+	}
+	client := &recordingClient{}
+	pol := config.Policy{
+		Config: config.PolicyConfig{
+			Mode: config.ModeOnChange, DebounceMs: 30,
+			Defaults: config.Defaults{Site: "lab", Role: "router", AssetTag: "RACK42-SLOT3"},
+		},
+		Scope: config.Scope{Targets: []config.Target{{Host: "10.0.0.1:6030"}}},
+	}
+	r, err := NewRunner(context.Background(), slog.Default(), "p1", pol, client,
+		&gnmi.FakeDialer{Session: fake}, store)
+	require.NoError(t, err)
+	r.Start()
+	defer func() { require.NoError(t, r.Stop()) }()
+
+	require.Eventually(t, func() bool { return client.count() >= 1 }, 2*time.Second, 20*time.Millisecond)
+	dev := deviceOf(client.lastIngested())
+	require.NotNil(t, dev)
+	require.NotNil(t, dev.AssetTag)
+	nested := primaryIPDevice(t, dev)
+	require.NotNil(t, nested.AssetTag, "the device copy in the primary IP must carry the asset_tag")
+	assert.Equal(t, "RACK42-SLOT3", *nested.AssetTag)
+}
+
 // capture_config off (default): GetConfig is never called and no config is attached.
 func TestRunnerConfigCaptureDisabled(t *testing.T) {
 	store, err := mapping.LoadProfiles("")

@@ -547,12 +547,15 @@ func (r *Runner) runOnce(t config.Target, model *mapping.DeviceModel, deb *Debou
 		entities := mapping.TranslateWithOptions(profile, snap, defaults, discoveredVendor, &r.policy.Config.Options, mapLogger, &lagWarned)
 		dev, _ := entities[0].(*diode.Device) // Translate always emits the Device first
 		// A hostname of only whitespace is no name, and is never sent: with a
-		// netbox_id it would rename the matched device. The name and the
-		// netbox_id match are both settled before AssignPrimaryIP, which copies
-		// the Device into the primary IP.
+		// netbox_id it would rename the matched device. The name, the asset_tag
+		// and the netbox_id match are all settled before AssignPrimaryIP, which
+		// copies the Device into the primary IP.
 		blankName := dev != nil && dev.Name != nil && strings.TrimSpace(*dev.Name) == ""
 		if blankName {
 			dev.Name = nil
+		}
+		if dev != nil && assetTag != "" {
+			dev.AssetTag = &assetTag
 		}
 		// Q2: thread target netbox_id onto the Device for explicit NetBox matching.
 		if t.NetboxID != nil && dev != nil {
@@ -569,9 +572,6 @@ func (r *Runner) runOnce(t config.Target, model *mapping.DeviceModel, deb *Debou
 		if dev != nil {
 			if dc := mapping.NewDeviceConfig(configRaw); dc != nil {
 				dev.Config = dc
-			}
-			if assetTag != "" {
-				dev.AssetTag = &assetTag
 			}
 		}
 		// H-1: never ingest a nameless, unidentified device. A flush can fire from
