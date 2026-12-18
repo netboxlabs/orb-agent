@@ -297,3 +297,28 @@ def test_concurrency_update_runs(run_store):
     assert runs[0].id == run_id
     assert runs[0].status == RunStatus.COMPLETED
     assert runs[0].entity_count == entity_count
+
+
+def test_drop_policy_removes_its_runs_only(run_store):
+    """Dropping a policy forgets its runs and leaves other policies alone."""
+    run_store.create_run("policy-a")
+    run_store.create_run("policy-b")
+
+    run_store.drop_policy("policy-a")
+
+    assert run_store.get_runs_for_policy("policy-a") == []
+    assert set(run_store.get_all_policies_with_runs()) == {"policy-b"}
+
+
+def test_drop_unknown_policy_is_a_no_op(run_store):
+    """Dropping a policy with no runs does nothing."""
+    run_store.drop_policy("missing")
+    assert run_store.get_all_policies_with_runs() == {}
+
+
+def test_failed_run_reason_without_error_text(run_store):
+    """A failed run whose error has no text stores the error's type instead."""
+    run = run_store.create_run("policy")
+    run_store.update_run("policy", run.id, RunStatus.FAILED, TimeoutError(), 0)
+
+    assert run_store.get_runs_for_policy("policy")[0].reason == "TimeoutError"

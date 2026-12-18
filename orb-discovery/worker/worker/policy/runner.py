@@ -396,6 +396,11 @@ class PolicyRunner:
             backend: Backend class.
             policy: Policy configuration.
 
+        Raises:
+        ------
+            Exception: Whatever ended the run. The run is recorded as failed
+                first.
+
         """
         policy_executions = get_metric("policy_executions")
         if policy_executions:
@@ -439,19 +444,22 @@ class PolicyRunner:
                         "app_version": self.metadata.app_version,
                     },
                 )
-
-        backend_execution_latency = get_metric("backend_execution_latency")
-        if backend_execution_latency:
-            exec_duration = (time.perf_counter() - exec_start_time) * 1000
-            backend_execution_latency.record(
-                exec_duration,
-                {
-                    "policy": self.name,
-                    "backend": self.metadata.name,
-                    "app_name": self.metadata.app_name,
-                    "app_version": self.metadata.app_version,
-                },
-            )
+            # The run is already recorded as failed. Raise so the scheduler
+            # reports the job as failed too, instead of "executed successfully".
+            raise
+        finally:
+            backend_execution_latency = get_metric("backend_execution_latency")
+            if backend_execution_latency:
+                exec_duration = (time.perf_counter() - exec_start_time) * 1000
+                backend_execution_latency.record(
+                    exec_duration,
+                    {
+                        "policy": self.name,
+                        "backend": self.metadata.name,
+                        "app_name": self.metadata.app_name,
+                        "app_version": self.metadata.app_version,
+                    },
+                )
 
     def stop(self):
         """Stop the policy runner."""

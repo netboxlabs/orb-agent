@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from worker.metrics import get_metric
 from worker.models import PolicyRequest
 from worker.policy.manager import PolicyManager
+from worker.policy.run import StatusResponse
 from worker.version import version_semver
 
 manager = PolicyManager()
@@ -116,7 +117,9 @@ async def parse_yaml_body(request: Request) -> PolicyRequest:
 @app.get("/api/v1/status")
 def read_status():
     """
-    Get the status of the server.
+    Get the status of the server, with each policy's recent runs.
+
+    The agent polls this and forwards the runs to Fleet in its heartbeat.
 
     Returns
     -------
@@ -124,10 +127,12 @@ def read_status():
 
     """
     time_diff = datetime.now() - start_time
-    return {
-        "version": version_semver(),
-        "up_time_seconds": round(time_diff.total_seconds()),
-    }
+    response = StatusResponse(
+        version=version_semver(),
+        up_time_seconds=round(time_diff.total_seconds()),
+        policies=manager.get_policy_statuses(),
+    )
+    return response.model_dump(mode="json")
 
 
 @app.get("/api/v1/capabilities")

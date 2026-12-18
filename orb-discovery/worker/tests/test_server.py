@@ -9,6 +9,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 from worker.models import PolicyRequest
+from worker.policy.run import PolicyStatus, Run, RunStatus
 from worker.server import app, manager
 
 client = TestClient(app)
@@ -156,8 +157,67 @@ def test_read_status(mock_version_semver):
         assert response.status_code == 200
         assert response.json()["version"] == "1.0.0"
         assert "up_time_seconds" in response.json()
+        assert response.json()["policies"] == []
         assert mock_api_requests.add.call_count == 1
         assert mock_api_response_latency.record.call_count == 1
+
+
+def test_read_status_lists_policies_with_their_runs(mock_version_semver):
+    """/api/v1/status returns each policy's runs in the shape the agent decodes."""
+    completed = Run(
+        id="run-2",
+        policy_id="meraki",
+        status=RunStatus.COMPLETED,
+        entity_count=9,
+        metadata={"name": "meraki", "app_name": "nbl-meraki", "app_version": "1.0.0"},
+        created_at=1_763_300_000_000_000_000,
+        updated_at=1_763_300_005_000_000_000,
+    )
+    failed = Run(
+        id="run-1",
+        policy_id="meraki",
+        status=RunStatus.FAILED,
+        reason="API returned 500",
+        created_at=1_763_290_000_000_000_000,
+        updated_at=1_763_290_001_000_000_000,
+    )
+    statuses = [PolicyStatus(name="meraki", status="completed", runs=[completed, failed])]
+
+    with patch("worker.server.manager.get_policy_statuses", return_value=statuses):
+        response = client.get("/api/v1/status")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["version"] == "1.0.0"
+    assert isinstance(body["up_time_seconds"], int)
+    assert body["policies"] == [
+        {
+            "name": "meraki",
+            "status": "completed",
+            "runs": [
+                {
+                    "id": "run-2",
+                    "policy_id": "meraki",
+                    "status": "completed",
+                    "reason": "",
+                    "entity_count": 9,
+                    "metadata": {"name": "meraki", "app_name": "nbl-meraki", "app_version": "1.0.0"},
+                    "created_at": 1_763_300_000_000_000_000,
+                    "updated_at": 1_763_300_005_000_000_000,
+                },
+                {
+                    "id": "run-1",
+                    "policy_id": "meraki",
+                    "status": "failed",
+                    "reason": "API returned 500",
+                    "entity_count": 0,
+                    "metadata": {},
+                    "created_at": 1_763_290_000_000_000_000,
+                    "updated_at": 1_763_290_001_000_000_000,
+                },
+            ],
+        }
+    ]
 
 
 def test_read_capabilities():
