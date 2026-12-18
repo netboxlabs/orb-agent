@@ -157,6 +157,7 @@ def test_read_status(mock_version_semver):
         assert response.status_code == 200
         assert response.json()["version"] == "1.0.0"
         assert "up_time_seconds" in response.json()
+        assert response.json()["policies"] == []
         assert mock_api_requests.add.call_count == 1
         assert mock_api_response_latency.record.call_count == 1
 
@@ -217,15 +218,6 @@ def test_read_status_lists_policies_with_their_runs(mock_version_semver):
             ],
         }
     ]
-
-
-def test_read_status_with_no_policies(mock_version_semver):
-    """/api/v1/status returns an empty policies list when nothing is configured."""
-    with patch("worker.server.manager.get_policy_statuses", return_value=[]):
-        response = client.get("/api/v1/status")
-
-    assert response.status_code == 200
-    assert response.json()["policies"] == []
 
 
 def test_read_capabilities():

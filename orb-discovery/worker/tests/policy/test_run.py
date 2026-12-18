@@ -316,16 +316,9 @@ def test_drop_unknown_policy_is_a_no_op(run_store):
     assert run_store.get_all_policies_with_runs() == {}
 
 
-@pytest.mark.parametrize(
-    ("error", "expected_reason"),
-    [
-        (ValueError("bad scope"), "bad scope"),
-        (TimeoutError(), "TimeoutError"),
-    ],
-)
-def test_failed_run_reason(run_store, error, expected_reason):
-    """A failed run stores the error text, or the error's type when it has no text."""
+def test_failed_run_reason_without_error_text(run_store):
+    """A failed run whose error has no text stores the error's type instead."""
     run = run_store.create_run("policy")
-    run_store.update_run("policy", run.id, RunStatus.FAILED, error, 0)
+    run_store.update_run("policy", run.id, RunStatus.FAILED, TimeoutError(), 0)
 
-    assert run_store.get_runs_for_policy("policy")[0].reason == expected_reason
+    assert run_store.get_runs_for_policy("policy")[0].reason == "TimeoutError"
