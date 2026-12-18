@@ -716,26 +716,31 @@ func (m *matcher) view(key string) *view {
 	m.views[key] = v
 	var locals [][2]string
 	byLocal := map[[2]string][]rowAt{}
+	places := map[[2]string]heardPlace{}
 	for i, row := range rec.Neighbors {
 		row = withoutNoneIDs(row)
 		v.rows[i], v.local[i] = row, unresolved
-		idx, p, twice := m.heardAt(rec, row)
-		if idx != unresolved && !twice {
-			v.local[i] = idx
-			v.on[p] = append(v.on[p], i)
+		at := [2]string{row.LocalDevice, row.LocalPort}
+		h, ok := places[at]
+		if !ok {
+			h = m.heardAt(rec, row)
+			places[at] = h
+		}
+		if h.idx != unresolved && !h.twice {
+			v.local[i] = h.idx
+			v.on[h.p] = append(v.on[h.p], i)
 			continue
 		}
 		// The record cannot tell which of a port's copies heard the row, so the
 		// row sends nothing; but the port heard it.
-		if twice {
-			v.on[p] = append(v.on[p], i)
-			v.twice[i] = p
+		if h.twice {
+			v.on[h.p] = append(v.on[h.p], i)
+			v.twice[i] = h.p
 		}
 		if dropped(row) {
 			continue
 		}
-		v.lost = v.lost || !twice
-		at := [2]string{row.LocalDevice, row.LocalPort}
+		v.lost = v.lost || !h.twice
 		if byLocal[at] == nil {
 			locals = append(locals, at)
 		}
@@ -765,67 +770,98 @@ func heardOn(v *view, i int) (port, bool) {
 	return p, ok
 }
 
+// heardPlace is where a read heard a row: the port's index, unresolved for no
+// port; twice says the read cannot tell which copy of it heard the row.
+type heardPlace struct {
+	idx   int
+	p     port
+	twice bool
+}
+
 // heardAt returns the port a row was heard on: the interface it names, or,
 // for one that cannot carry a cable, the parent that interface names on its
 // own device, and that parent's parent, up to a port, as a unit of a unit is
-// a unit of the port. idx is unresolved when the row leads to no port or to
-// several: a lane of its parent, a unit whose MAC says it is other hardware
-// than every interface under its parent's name, and a parent the record does
-// not list lead nowhere, and so does a chain of parents that loops. twice says
-// the record lists the port, or an interface on the way to it, more than
-// once: several interfaces of one device under one name, which NetBox keeps
-// as one interface.
-func (m *matcher) heardAt(rec *Record, row Neighbor) (idx int, p port, twice bool) {
-	var level []int
+// a unit of the port. A copy that leads nowhere adds nothing: the row is on
+// no port when no copy leads to one, or when copies lead to different ports.
+// twice says the record lists the port, or an interface on the way to it,
+// more than once: several interfaces of one device under one name, which
+// NetBox keeps as one interface.
+func (m *matcher) heardAt(rec *Record, row Neighbor) heardPlace {
+	var found []int
 	if row.LocalDevice == "" {
-		level, _ = m.nameLookup(rec, row.LocalPort)
+		found, _ = m.nameLookup(rec, row.LocalPort)
 	} else {
 		// The backend already said which interface it means: no name rule applies.
-		level = m.interfacesAt(rec, port{row.LocalDevice, row.LocalPort})
+		found = m.interfacesAt(rec, port{row.LocalDevice, row.LocalPort})
 	}
-	twice = len(level) > 1
-	var ports []int
-	seen := map[int]bool{}
-	for len(level) > 0 {
-		var next []int
-		for _, i := range level {
-			if seen[i] {
-				continue
+	w := unitWalk{m: m, rec: rec, idx: unresolved, seen: map[unitStep]bool{}}
+	w.through(found, "")
+	if w.idx == unresolved || w.split {
+		return heardPlace{idx: unresolved}
+	}
+	return heardPlace{idx: w.idx, p: portOf(rec, w.idx), twice: len(found) > 1 || w.twice}
+}
+
+// unitWalk follows units up to the port they are units of, for heardAt.
+type unitWalk struct {
+	m     *matcher
+	rec   *Record
+	idx   int  // the first port reached, or unresolved
+	split bool // another port reached too
+	twice bool // a parent's name gives several interfaces
+	seen  map[unitStep]bool
+}
+
+// unitStep is a parent's name reached from a unit that gives mac, its own MAC
+// or else the nearest one given below it on the way.
+type unitStep struct {
+	parent port
+	mac    string
+}
+
+// through walks from each interface of group, the interfaces the row was
+// heard on or those under the name a unit giving mac names as its parent, to
+// the ports they stand for. A lane of its parent, or a unit that names no
+// parent, leads nowhere.
+func (w *unitWalk) through(group []int, mac string) {
+	for _, i := range group {
+		f := w.rec.Interfaces[i]
+		switch {
+		case CanCable(f.Type):
+			if w.idx == unresolved {
+				w.idx = i
+			} else if portOf(w.rec, i) != portOf(w.rec, w.idx) {
+				w.split = true
 			}
-			seen[i] = true
-			f := rec.Interfaces[i]
-			if CanCable(f.Type) {
-				ports = append(ports, i)
-				continue
+		case f.Parent != "" && !isLane(f.Name, f.Parent):
+			below := macOf(f)
+			if below == "" {
+				below = mac
 			}
-			if f.Parent == "" || isLane(f.Name, f.Parent) {
-				return unresolved, port{}, false
-			}
-			parents := m.interfacesAt(rec, port{f.Device, f.Parent})
-			if len(parents) == 0 {
-				return unresolved, port{}, false
-			}
-			if a := macOf(f); a != "" && !slices.ContainsFunc(parents, func(q int) bool {
-				b := macOf(rec.Interfaces[q])
-				return b == "" || b == a
-			}) {
-				return unresolved, port{}, false
-			}
-			twice = twice || len(parents) > 1
-			next = append(next, parents...)
+			w.up(unitStep{parent: port{f.Device, f.Parent}, mac: below})
 		}
-		level = next
 	}
-	if len(ports) == 0 {
-		return unresolved, port{}, false
+}
+
+// up walks from a unit to the interfaces under its parent's name, once for
+// each name and MAC: a name met again, on a loop or by another way, adds
+// nothing new. A MAC says other hardware when every one of them gives another,
+// and then leads nowhere; a unit that gives none carries the one below it, so
+// a unit between them hides nothing.
+func (w *unitWalk) up(s unitStep) {
+	if w.seen[s] {
+		return
 	}
-	p = portOf(rec, ports[0])
-	for _, i := range ports[1:] {
-		if portOf(rec, i) != p {
-			return unresolved, port{}, false
-		}
+	w.seen[s] = true
+	parents := w.m.interfacesAt(w.rec, s.parent)
+	if s.mac != "" && !slices.ContainsFunc(parents, func(q int) bool {
+		b := macOf(w.rec.Interfaces[q])
+		return b == "" || b == s.mac
+	}) {
+		return
 	}
-	return ports[0], p, twice
+	w.twice = w.twice || len(parents) > 1
+	w.through(parents, s.mac)
 }
 
 // withoutNoneIDs drops the IDs of a row that are no ID.
