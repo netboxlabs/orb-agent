@@ -15,6 +15,8 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+
+	"github.com/netboxlabs/orb-agent/orb-discovery/network-discovery/config"
 )
 
 func TestScanFailureReason(t *testing.T) {
@@ -74,8 +76,19 @@ func attrValues(t *testing.T, reader *sdkmetric.ManualReader, name, key string) 
 // and waits for its run to reach status.
 func runPolicyOnce(t *testing.T, client *fakeClient, status RunStatus) *Run {
 	t.Helper()
+	return runOnce(t, scanPolicy(), client, nil, status)
+}
+
+// runOnce runs policy once against the fake nmap already on PATH, logging to
+// logs when it is set, and waits for its run to reach status.
+func runOnce(t *testing.T, policy config.Policy, client *fakeClient, logs *logBuffer, status RunStatus) *Run {
+	t.Helper()
+	logger := slog.New(slog.DiscardHandler)
+	if logs != nil {
+		logger = logs.logger()
+	}
 	store := NewRunStore()
-	r, err := NewRunner(context.Background(), slog.New(slog.DiscardHandler), "p1", scanPolicy(), client, store)
+	r, err := NewRunner(context.Background(), logger, "p1", policy, client, store)
 	require.NoError(t, err)
 	r.Start()
 	t.Cleanup(func() { _ = r.Stop() })

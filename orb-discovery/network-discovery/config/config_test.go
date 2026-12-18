@@ -283,3 +283,43 @@ func TestPolicyConfigDecodesOptions(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal([]byte("timeout: 5\n"), &p))
 	assert.True(t, p.Options.ScanMetadataEmissionEnabled())
 }
+
+func TestScopeValidateRefusesAnIPv6Range(t *testing.T) {
+	err := Scope{Targets: []string{"192.0.2.0/24", "2001:db8::1-20"}}.Validate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `"2001:db8::1-20"`)
+	assert.Contains(t, err.Error(), "not ranges")
+}
+
+func TestScopeValidateAcceptsIPv6AddressesAndSubnets(t *testing.T) {
+	assert.NoError(t, Scope{Targets: []string{
+		"2001:db8::1", "2001:db8::/120", "fe80::1%eth0", "::ffff:192.0.2.1",
+		"192.0.2.1", "192.0.2.1-20", "192.0.2.0/24", "example.com",
+	}}.Validate())
+}
+
+func TestDefaultsValidateIPv6NetworkMask(t *testing.T) {
+	for _, bits := range []int{0, 129, -1} {
+		err := Defaults{IPv6NetworkMask: &bits}.Validate()
+		require.Error(t, err, "ipv6_network_mask %d", bits)
+		assert.Contains(t, err.Error(), "ipv6_network_mask")
+	}
+	for _, bits := range []int{1, 64, 128} {
+		assert.NoError(t, Defaults{IPv6NetworkMask: &bits}.Validate(), "ipv6_network_mask %d", bits)
+	}
+	assert.NoError(t, Defaults{}.Validate())
+}
+
+func TestIPv6LinkLocalEmissionDefaultsOff(t *testing.T) {
+	var unset *Options
+	assert.False(t, unset.IPv6LinkLocalEmissionEnabled())
+	assert.False(t, (&Options{}).IPv6LinkLocalEmissionEnabled())
+	on := true
+	assert.True(t, (&Options{EmitIPv6LinkLocalAddresses: &on}).IPv6LinkLocalEmissionEnabled())
+
+	var p PolicyConfig
+	require.NoError(t, yaml.Unmarshal([]byte("options:\n  emit_ipv6_link_local_addresses: true\ndefaults:\n  ipv6_network_mask: 64\n"), &p))
+	assert.True(t, p.Options.IPv6LinkLocalEmissionEnabled())
+	require.NotNil(t, p.Defaults.IPv6NetworkMask)
+	assert.Equal(t, 64, *p.Defaults.IPv6NetworkMask)
+}

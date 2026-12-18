@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -217,6 +219,9 @@ type Defaults struct {
 	Comments    string           `yaml:"comments,omitempty"`
 	Tags        []string         `yaml:"tags,omitempty"`
 	NetworkMask *int             `yaml:"network_mask,omitempty"`
+	// IPv6NetworkMask is the mask an IPv6 address gets when no subnet target
+	// gives it one; network_mask is for IPv4 alone. nil → 128.
+	IPv6NetworkMask *int `yaml:"ipv6_network_mask,omitempty"`
 }
 
 // Validate rejects defaults Diode would apply wrongly or refuse: two different
@@ -233,6 +238,9 @@ func (d Defaults) Validate() error {
 	}
 	if t := d.Vrf.Tenant; trim(t.Name) == "" && (t.Name != "" || t.Group != "" || t.Description != "" || t.Comments != "" || len(t.Tags) > 0) {
 		return errors.New("defaults.vrf.tenant has no name; Diode trims it to nothing and refuses the address")
+	}
+	if m := d.IPv6NetworkMask; m != nil && (*m < 1 || *m > 128) {
+		return fmt.Errorf("defaults.ipv6_network_mask %d is not between 1 and 128", *m)
 	}
 	switch tenantConflict(d.Tenant, d.Vrf.Tenant) {
 	case "group":
@@ -262,12 +270,40 @@ type Options struct {
 	// comments when the policy sets none. nil → on (default). Off, the IP
 	// carries no comments, so NetBox keeps its own.
 	EmitScanMetadata *bool `yaml:"emit_scan_metadata,omitempty"`
+	// EmitIPv6LinkLocalAddresses sends IPv6 link-local addresses (fe80::/10).
+	// nil → off (default): such an address is only unique on its own link,
+	// and Diode matches an IP address by its address and VRF alone.
+	EmitIPv6LinkLocalAddresses *bool `yaml:"emit_ipv6_link_local_addresses,omitempty"`
+}
+
+// IPv6LinkLocalEmissionEnabled reports the effective
+// emit_ipv6_link_local_addresses toggle (default off).
+func (o *Options) IPv6LinkLocalEmissionEnabled() bool {
+	return o != nil && o.EmitIPv6LinkLocalAddresses != nil && *o.EmitIPv6LinkLocalAddresses
 }
 
 // ScanMetadataEmissionEnabled reports the effective emit_scan_metadata toggle
 // (default on).
 func (o *Options) ScanMetadataEmissionEnabled() bool {
 	return o == nil || o.EmitScanMetadata == nil || *o.EmitScanMetadata
+}
+
+// Validate refuses a target nmap cannot scan: an IPv6 range. nmap scans an
+// IPv6 address or CIDR subnet, and stops on anything else under -6.
+func (s Scope) Validate() error {
+	for _, target := range s.Targets {
+		if !strings.Contains(target, ":") {
+			continue
+		}
+		if _, err := netip.ParseAddr(target); err == nil {
+			continue
+		}
+		if _, err := netip.ParsePrefix(target); err == nil {
+			continue
+		}
+		return fmt.Errorf("scope.targets: %q is not an IPv6 address or subnet; nmap scans IPv6 addresses and CIDR subnets, not ranges", target)
+	}
+	return nil
 }
 
 // PolicyConfig represents the configuration of a policy
