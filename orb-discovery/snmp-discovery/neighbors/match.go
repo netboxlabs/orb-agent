@@ -412,6 +412,7 @@ type matcher struct {
 	withPort   map[port][]string
 	finds      map[ID]*chassisFind
 	filed      map[*Record]map[ifLookup][]int
+	walks      map[*Record]*unitWalk
 	rowsFiled  map[*Record]map[lookup][]*Neighbor
 	asked      map[string]*asking[saying]
 	arounds    map[string]*asking[*candidate]
@@ -443,6 +444,7 @@ func newMatcher(s *Store) *matcher {
 		withPort:   map[port][]string{},
 		finds:      map[ID]*chassisFind{},
 		filed:      map[*Record]map[ifLookup][]int{},
+		walks:      map[*Record]*unitWalk{},
 		rowsFiled:  map[*Record]map[lookup][]*Neighbor{},
 		asked:      map[string]*asking[saying]{},
 		arounds:    map[string]*asking[*candidate]{},
@@ -790,8 +792,8 @@ type unitWalk struct {
 	loops  map[int]bool // interfaces whose parents come back to their own name
 	groups map[port]*unitGroup
 	steps  map[unitStep]reach // steps that carry no MAC from below, for every row
-	// carried holds, for one row, the steps that carry a MAC given below:
-	// kept for every row they would grow with names times MACs.
+	// carried holds the steps that carry a MAC given below, up to a bound
+	// (fresh): kept for every row they would grow with names times MACs.
 	carried map[unitStep]reach
 }
 
@@ -834,7 +836,31 @@ func (r *reach) add(rec *Record, o reach) {
 }
 
 func (m *matcher) unitWalk(rec *Record) *unitWalk {
-	return &unitWalk{m: m, rec: rec, groups: map[port]*unitGroup{}, steps: map[unitStep]reach{}}
+	if w, ok := m.walks[rec]; ok {
+		return w
+	}
+	w := &unitWalk{m: m, rec: rec, groups: map[port]*unitGroup{}, steps: map[unitStep]reach{}, carried: map[unitStep]reach{}}
+	m.walks[rec] = w
+	return w
+}
+
+// fresh starts a walk from one interface. The steps that carry a MAC from
+// below are kept across walks while they are few, and dropped when they grow
+// past a bound: names times MACs would not fit.
+func (w *unitWalk) fresh() {
+	if len(w.carried) > 4*len(w.rec.Interfaces)+64 {
+		clear(w.carried)
+	}
+}
+
+// lead returns the port interface i leads up to, as for a row heard on it:
+// unresolved when its way leads nowhere or to ports of several names.
+func (w *unitWalk) lead(i int) int {
+	w.fresh()
+	if r := w.from(i, ""); !r.split {
+		return r.idx
+	}
+	return unresolved
 }
 
 // heardAt returns the port a row was heard on: the port the interface it
@@ -851,7 +877,7 @@ func (w *unitWalk) heardAt(row Neighbor) heardPlace {
 		// The backend already said which interface it means: no name rule applies.
 		found = w.m.interfacesAt(w.rec, port{row.LocalDevice, row.LocalPort})
 	}
-	w.carried = map[unitStep]reach{}
+	w.fresh()
 	r := reach{idx: unresolved, twice: len(found) > 1}
 	for _, i := range found {
 		r.add(w.rec, w.from(i, ""))
@@ -1443,11 +1469,8 @@ func (m *matcher) named(n *neighbor) []port {
 	for _, key := range m.everyRead(n) {
 		rec := m.s.record(key)
 		for _, pid := range n.heard.PortIDs {
-			found, _ := m.portLookup(rec, pid)
-			for _, i := range found {
-				if h := m.toPort(rec, i); h.idx != unresolved {
-					ports = append(ports, portOf(rec, h.idx))
-				}
+			for _, i := range m.holdPorts(rec, pid) {
+				ports = append(ports, portOf(rec, i))
 			}
 		}
 	}
@@ -1708,12 +1731,46 @@ func (m *matcher) farPortIn(rec *Record, h Heard) (idx int, confirm bool, reason
 	if found == unresolved {
 		return unresolved, false, ReasonPortNotFound
 	}
+	// A port ID that finds no port can still name one the neighbor may be on.
+	for _, pid := range h.PortIDs {
+		if m.byPortID(rec, pid).idx == unresolved &&
+			slices.ContainsFunc(m.holdPorts(rec, pid), func(i int) bool { return portOf(rec, i) != portOf(rec, found) }) {
+			return unresolved, false, ReasonPortAmbiguous
+		}
+	}
 	// A description is fresh: it must not name another port than the one found
 	// through the far device's last read.
 	if stored && slices.ContainsFunc(h.PortDescs, func(text string) bool { return m.namesOther(rec, text, found) }) {
 		return unresolved, false, ReasonPortAmbiguous
 	}
 	return found, !direct, ""
+}
+
+// holdPorts returns the ports a port ID names to hold a link back: the ports
+// the interfaces it finds lead up to, as for a row heard on them, and for a
+// name, those of every interface the name finds, units too, even through its
+// parent's name. It names ports it may not find: it never sends a link.
+func (m *matcher) holdPorts(rec *Record, pid ID) []int {
+	found, how := m.portLookup(rec, pid)
+	if !how.ownID && !how.byMAC {
+		switch pid.Subtype {
+		case 0, PortSubtypeInterfaceName, PortSubtypeLocal:
+			found, _ = m.nameLookup(rec, pid.Value)
+		}
+	}
+	return m.leadUp(rec, found)
+}
+
+// leadUp returns the ports interfaces lead up to, as for rows heard on them.
+func (m *matcher) leadUp(rec *Record, found []int) []int {
+	w := m.unitWalk(rec)
+	var ports []int
+	for _, i := range found {
+		if p := w.lead(i); p != unresolved {
+			ports = append(ports, p)
+		}
+	}
+	return ports
 }
 
 // isName reports whether a port ID the far device gave as its own for port
@@ -1724,15 +1781,20 @@ func (m *matcher) isName(rec *Record, pid ID, idx int) bool {
 	return !typed(pid) && h.idx == idx && !h.viaParent
 }
 
-// namesOther reports whether a description names a port of the record other
-// than found: another port, several none of which is found, the port found is
-// a lane of, or a lane the record lacks of one of its ports.
+// namesOther reports whether a description names something of the record
+// other than found: interfaces its name finds (as holdPorts finds them), none
+// of which leads up to found, where an interface that names a parent counts
+// even when it leads up to no port and one that names none (a LAG) only when
+// it is a port; the port found is a lane of; or a lane the record lacks of one
+// of its ports.
 func (m *matcher) namesOther(rec *Record, text string, found int) bool {
-	switch x := m.byName(rec, text); {
-	case x.ambiguous:
-		return !m.namesAmong(rec, text, found)
-	case x.idx != unresolved:
-		return x.idx != found
+	if named, _ := m.nameLookup(rec, text); len(named) > 0 {
+		if ports := m.leadUp(rec, named); len(ports) > 0 {
+			return !slices.ContainsFunc(ports, func(i int) bool { return portOf(rec, i) == portOf(rec, found) })
+		}
+		if slices.ContainsFunc(named, func(i int) bool { return rec.Interfaces[i].Parent != "" }) {
+			return true
+		}
 	}
 	text = strings.TrimSpace(text)
 	if m.isLaneOf(rec.Interfaces[found].Name, text) {
@@ -1747,19 +1809,6 @@ func (m *matcher) namesOther(rec *Record, text string, found int) bool {
 func (m *matcher) isLaneOf(name, text string) bool {
 	parent := m.s.parentName(name)
 	return parent != "" && isLane(name, parent) && PortNamesMatch(parent, text)
-}
-
-// namesAmong reports whether found is one of the ports a text names when it
-// names several: the first group nameGroup gives, among the ports, then among
-// the other interfaces.
-func (m *matcher) namesAmong(rec *Record, text string, found int) bool {
-	text = strings.TrimSpace(text)
-	for _, ports := range [...]bool{true, false} {
-		if group := m.nameGroup(rec, text, ports); len(group) > 0 {
-			return slices.ContainsFunc(group, func(i int) bool { return m.toPort(rec, i).idx == found })
-		}
-	}
-	return false
 }
 
 // typed reports whether a port ID is text someone typed: an interface alias
