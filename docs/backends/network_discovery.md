@@ -183,12 +183,13 @@ The scope defines a list of targets to be scanned.
 ### IPv6 targets
 nmap scans one address family at a time, so a policy runs nmap once for each address family it has targets in: first over its IPv4 addresses, ranges and subnets and its domain names, then over its IPv6 addresses and subnets with `-6`. Both runs share the policy's `timeout`, and the hosts they find are sent to Diode in one ingest. A domain name is scanned over IPv4 only.
 
-- nmap scans IPv6 addresses and subnets, not ranges: a policy with a target such as `2001:db8::1-20` is refused.
+- nmap scans IPv6 addresses and subnets, not ranges: a policy with a target such as `2001:db8::1-20` is refused. So is any other target with a colon that is not an IPv6 address or subnet, such as `192.0.2.1:22` (ports go in `ports`), and an IPv4 address written as IPv6, such as `::ffff:192.0.2.1` (write `192.0.2.1`).
 - nmap probes a subnet address by address, and an IPv6 /64 holds 2^64 addresses, so a scan of one never ends. A policy with an IPv6 subnet wider than /112 (65,536 addresses, as many as an IPv4 /16) is refused; list the host addresses or narrower subnets instead.
 - An IPv6 address gets `defaults.ipv6_network_mask` (default 128) when no subnet target holds it or `use_target_masks` is off.
 - An IPv6 link-local address (`fe80::/10`) is sent only when `options.emit_ipv6_link_local_addresses` is on, and then without its zone (`fe80::1%eth0` becomes `fe80::1/128`).
 - `icmp_timestamp` and `icmp_netmask` are IPv4 pings, and nmap stops when `-6` comes with either, so the IPv6 run goes without them and the run logs a warning.
-- When a policy has targets of both families and one of the two nmap runs fails, the hosts the other found are still sent. The policy's run is marked failed with that error, prefixed `ipv4 scan:` or `ipv6 scan:`, and counted once in `discovery_failure`. A timeout in the IPv4 run leaves the IPv6 one unrun.
+- When a policy has targets of both families and one of the two nmap runs fails, the hosts the other found are still sent. The policy's run is marked failed with the error of each run that failed, prefixed `ipv4 scan:` or `ipv6 scan:`, and counted once in `discovery_failure`, with the first failure's reason. A timeout in the IPv4 run leaves the IPv6 one unrun.
+- The agent needs an IPv6 route to the targets. Docker's default bridge network gives a container none unless IPv6 is enabled on it; with `--net=host` the container uses the host's.
 
 ### Sample
 A sample policy including all parameters supported by the network discovery backend.

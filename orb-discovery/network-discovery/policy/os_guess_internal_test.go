@@ -48,6 +48,18 @@ func TestOSGuessKeepsTheFirstOfEqualMatches(t *testing.T) {
 	assert.Empty(t, guess.Vendor, "a match without classes has no class fields")
 }
 
+func TestOSGuessKeepsTheFirstOfEqualClasses(t *testing.T) {
+	guess := osGuess(nmap.OS{Matches: []nmap.OSMatch{{
+		Name: "Generic OS", Accuracy: 90,
+		Classes: []nmap.OSClass{
+			{Vendor: "First", Accuracy: 90},
+			{Vendor: "Second", Accuracy: 90},
+		},
+	}}})
+	require.NotNil(t, guess)
+	assert.Equal(t, "First", guess.Vendor)
+}
+
 func TestOSGuessWithNoMatchIsNil(t *testing.T) {
 	assert.Nil(t, osGuess(nmap.OS{}))
 }

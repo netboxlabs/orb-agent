@@ -313,19 +313,31 @@ func validateIPv6Target(target string) error {
 		if err != nil {
 			return fmt.Errorf("%q is not an IPv6 subnet; write one as an address and mask, such as 2001:db8::/120", target)
 		}
+		if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
+			return ipv4MappedError(target, netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96).String())
+		}
 		if prefix.Bits() < minIPv6PrefixBits {
 			return fmt.Errorf("%q is too wide: nmap probes a subnet address by address, so scan IPv6 subnets of /%d or longer, or list the host addresses",
 				target, minIPv6PrefixBits)
 		}
 		return nil
 	}
-	if _, err := netip.ParseAddr(target); err == nil {
+	if addr, err := netip.ParseAddr(target); err == nil {
+		if addr.Is4In6() {
+			return ipv4MappedError(target, addr.Unmap().String())
+		}
 		return nil
 	}
 	if strings.Contains(target, "-") {
 		return fmt.Errorf("%q is an IPv6 range; nmap scans IPv6 addresses and CIDR subnets, not ranges", target)
 	}
-	return fmt.Errorf("%q is not an IPv6 address or subnet", target)
+	return fmt.Errorf("%q is not an IPv6 address or subnet, the only targets with a colon; set ports in scope.ports", target)
+}
+
+// ipv4MappedError refuses an IPv4-mapped target: nmap -6 scans it as IPv6,
+// and NetBox would get an IPv6 copy of an IPv4 address.
+func ipv4MappedError(target, ipv4 string) error {
+	return fmt.Errorf("%q is an IPv4 address written as IPv6; write it as %s", target, ipv4)
 }
 
 // PolicyConfig represents the configuration of a policy

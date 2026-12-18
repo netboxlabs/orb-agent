@@ -202,15 +202,16 @@ func (r *Runner) run() {
 			return
 		}
 		if err != nil {
-			// The first failure is the run's, named by its family when the
-			// run scans both; a timeout leaves no time for the other family.
+			// The run fails with every scan's error, each named by its family
+			// when the run scans both; the first gives the metric's reason. A
+			// timeout leaves no time for the other family.
+			if len(ipv4Targets) > 0 && len(ipv6Targets) > 0 {
+				err = fmt.Errorf("%s scan: %w", family.name, err)
+			}
 			if scanErr == nil {
-				scanErr = err
-				if len(ipv4Targets) > 0 && len(ipv6Targets) > 0 {
-					scanErr = fmt.Errorf("%s scan: %w", family.name, err)
-				}
 				failureReason = reason
 			}
+			scanErr = errors.Join(scanErr, err)
 			if ctx.Err() != nil {
 				break
 			}
@@ -514,7 +515,7 @@ func (r *Runner) scan(ctx context.Context, policyName string, options []nmap.Opt
 	r.logger.Info("running scanner", "targets", targets, "policy", policyName)
 	result, warnings, err := scanner.Run()
 	if warnings != nil && len(*warnings) > 0 {
-		r.logger.Warn("run finished with warnings", "warnings", fmt.Sprintf("%v", *warnings))
+		r.logger.Warn("run finished with warnings", "warnings", fmt.Sprintf("%v", *warnings), "targets", targets, "policy", policyName)
 	}
 	if r.ctx.Err() != nil {
 		return nil, "", err

@@ -2,6 +2,7 @@ package policy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -65,10 +66,12 @@ func policyFor(targets ...string) config.Policy {
 
 func TestMixedPolicyRunsOneScanPerFamily(t *testing.T) {
 	calls := familyNmap(t, hostsXML("192.0.2.10"), hostsXML("2001:db8::2"))
+	reader := useTestMeter(t)
 	client := &fakeClient{}
 
 	runOnce(t, policyFor("192.0.2.10", "2001:db8::/126"), client, nil, RunStatusCompleted)
 
+	assert.Equal(t, []int64{2}, gaugePoints(t, reader, "discovered_hosts"), "both families' hosts are counted")
 	got := calls()
 	require.Len(t, got, 2)
 	assert.NotContains(t, got[0], " -6 ")
@@ -157,12 +160,60 @@ func TestBothFamiliesFailingIngestsNothing(t *testing.T) {
 	reader := useTestMeter(t)
 	client := &fakeClient{}
 
-	runOnce(t, policyFor("192.0.2.10", "2001:db8::/126"), client, nil, RunStatusFailed)
+	run := runOnce(t, policyFor("192.0.2.10", "2001:db8::/126"), client, nil, RunStatusFailed)
 
+	assert.Contains(t, run.Reason, "ipv4 scan: ")
+	assert.Contains(t, run.Reason, "ipv6 scan: ", "the run names both failures")
 	assert.Zero(t, client.ingests.Load())
 	assert.Equal(t, []string{"scan_failed"}, attrValues(t, reader, "discovery_failure", "error"))
 	assert.Zero(t, sumOf(t, reader, "discovery_success"))
 	assert.Empty(t, gaugePoints(t, reader, "discovered_hosts"))
+}
+
+func TestPartialScanWithAFailedIngestCountsOnce(t *testing.T) {
+	familyNmap(t, failingScan, hostsXML("2001:db8::1"))
+	reader := useTestMeter(t)
+	client := &fakeClient{err: errors.New("diode unavailable")}
+
+	run := runOnce(t, policyFor("192.0.2.10", "2001:db8::/126"), client, nil, RunStatusFailed)
+
+	assert.Contains(t, run.Reason, "ipv4 scan: ")
+	assert.Contains(t, run.Reason, "diode unavailable")
+	assert.Equal(t, []string{"scan_failed"}, attrValues(t, reader, "discovery_failure", "error"))
+	assert.Zero(t, sumOf(t, reader, "discovery_success"))
+}
+
+func TestIPv4OnlyPolicyLogsNoICMPWarning(t *testing.T) {
+	on := true
+	policy := policyFor("192.0.2.10")
+	policy.Scope.ICMPTimestamp = &on
+	policy.Scope.ICMPNetMask = &on
+	familyNmap(t, hostsXML("192.0.2.10"), hostsXML())
+	logs := &logBuffer{}
+
+	runOnce(t, policy, &fakeClient{}, logs, RunStatusCompleted)
+
+	for _, record := range logs.records(t, "WARN") {
+		assert.NotContains(t, record["msg"], "IPv4")
+	}
+}
+
+// nmap's warnings come from one of two scans: the log names which.
+func TestScanWarningsNameTheirPolicyAndTargets(t *testing.T) {
+	familyNmap(t, "echo 'Warning: an odd reply' >&2\n"+hostsXML("192.0.2.10"), hostsXML("2001:db8::2"))
+	logs := &logBuffer{}
+
+	runOnce(t, policyFor("192.0.2.10", "2001:db8::/126"), &fakeClient{}, logs, RunStatusCompleted)
+
+	var warned []map[string]any
+	for _, record := range logs.records(t, "WARN") {
+		if record["msg"] == "run finished with warnings" {
+			warned = append(warned, record)
+		}
+	}
+	require.Len(t, warned, 1)
+	assert.Equal(t, "p1", warned[0]["policy"])
+	assert.Equal(t, "[192.0.2.10]", fmt.Sprint(warned[0]["targets"]))
 }
 
 // Hosts that leave no address to send make no ingest: Diode takes an ingest
