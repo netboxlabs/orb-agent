@@ -24,12 +24,14 @@ const InvalidUTF8RepairedName = "snmp.invalid_utf8_repaired"
 // validUTF8Exporter repairs every string of an export that is not valid UTF-8
 // before the OTLP exporter marshals it.
 //
-// OTLP strings must be valid UTF-8, and the gRPC exporter refuses to marshal a
-// request holding one that is not. One export carries every policy this
-// process runs, so a single bad value would drop all of their telemetry, and
-// nothing outside the process would count it. The collector renders device
-// text with octets.Text before recording it; this is the net for any path
-// that does not, such as one added later.
+// OTLP strings must be valid UTF-8. The gRPC exporter repairs one that is
+// not, but not readably: it sends an attribute value as bytes, which the
+// collector writes as base64 where it needs text, and replaces each run of
+// invalid bytes in any other string with U+FFFD, which can make two strings
+// alike.
+// Nothing outside the process counts either repair. The collector renders
+// device text with octets.Text before recording it; this is the net for any
+// path that does not, such as one added later.
 //
 // A repaired string is the hex of all its bytes, octets.Hex, which is
 // one-to-one, so a repair never makes two attribute sets alike.

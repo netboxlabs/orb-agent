@@ -177,7 +177,8 @@ func readQuotedValue(runes []rune, start int) (string, int, bool) {
 }
 
 // escapeInvalidUTF8 writes each byte that is not valid UTF-8 as a \xNN escape, as
-// strconv.Quote does, because the OTLP log export rejects invalid UTF-8.
+// strconv.Quote does, because OTLP strings must be valid UTF-8 and the OTLP log
+// exporter would send such a value as bytes rather than as readable text.
 func escapeInvalidUTF8(value string) string {
 	if utf8.ValidString(value) {
 		return value

@@ -121,8 +121,8 @@ func TestEndpointOptions_IPLiteral(t *testing.T) {
 		"a bare IP:port must reach the configured address, not the SDK default")
 }
 
-// TestEndpointOptions_GRPCSchemeURL verifies that a scheme-bearing endpoint
-// still takes the WithEndpointURL path and dials the host from the URL.
+// TestEndpointOptions_GRPCSchemeURL verifies that a grpc:// endpoint, the form
+// the docs use, dials the host from the URL.
 func TestEndpointOptions_GRPCSchemeURL(t *testing.T) {
 	assert.True(t, dialTarget(t, func(addr string) string { return "grpc://" + addr }),
 		"a grpc:// URL must reach the address it names")

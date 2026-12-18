@@ -338,13 +338,14 @@ func (r *Receiver) loop() {
 		// the source's credential table; a v1 or v2c one pays nothing for
 		// the credentials its source carries. A datagram whose version
 		// cannot be read gets the table and lets the parser judge it.
-		r.params.TrapSecurityParametersTable = nil
+		var table *gosnmp.SnmpV3SecurityParametersTable
 		if v, ok := wireVersion(buf[:n]); !ok || v == int(gosnmp.Version3) {
-			r.params.TrapSecurityParametersTable = r.tableFor(src)
+			table = r.tableFor(src)
 		}
+		r.params.SetTrapSecurityParametersTable(table)
 		pkt, err := r.parse(buf[:n])
 		if err != nil {
-			r.drop(DropMalformed, src, parseErrorCategory(err))
+			r.drop(parseDropReason(err), src, parseErrorCategory(err))
 			continue
 		}
 
@@ -573,6 +574,18 @@ func parseErrorCategory(err error) string {
 		s = s[:i]
 	}
 	return strings.TrimSpace(s)
+}
+
+// parseDropReason says why a datagram the parser refused is dropped. gosnmp
+// refuses a v3 message that names a known user without asking to be
+// authenticated when that user's credential requires authentication, which
+// is what v3_unauthenticated counts, not a malformed datagram. gosnmp tells
+// that refusal apart only in its error text.
+func parseDropReason(err error) DropReason {
+	if strings.Contains(err.Error(), "is not authenticated but user") {
+		return DropV3Unauthenticated
+	}
+	return DropMalformed
 }
 
 // drop records a datagram and its drop reason together, so the datagram

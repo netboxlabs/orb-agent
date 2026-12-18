@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ullaakut/nmap/v3"
 	"github.com/go-co-op/gocron/v2"
 	"github.com/netboxlabs/diode-sdk-go/diode"
 	"github.com/netboxlabs/diode-sdk-go/diode/v1/diodepb"
@@ -251,7 +252,7 @@ func TestScanStoppedWithItsPolicyIsNotAFailure(t *testing.T) {
 	}
 	require.Len(t, stopped, 1)
 	assert.Equal(t, "p1", stopped[0]["policy"])
-	assert.Equal(t, "signal: killed", stopped[0]["error"], "the scan did not end with its nmap killed")
+	assert.Equal(t, nmap.ErrScanInterrupt.Error(), stopped[0]["error"], "the scan did not end interrupted by its stop")
 
 	runs := m.runStore.GetRunsForPolicy("p1")
 	require.Len(t, runs, 1)

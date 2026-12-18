@@ -107,19 +107,25 @@ func TestNewAuthentication_AMistypedValueIsNamedNotQuoted(t *testing.T) {
 	}
 }
 
-// TestNewAuthentication_ATypeErrorNoFieldExplainsQuotesNoValue gives a Vault
-// login a value of the wrong type under a YAML merge key, which sets a field
-// the agent cannot trace back to one key: the error still quotes no value.
-func TestNewAuthentication_ATypeErrorNoFieldExplainsQuotesNoValue(t *testing.T) {
+// TestNewAuthentication_AMergeKeyInTheArgsIsAPlainKey pins that a "<<" key
+// left in auth_args, as JSON or a quoted YAML key writes one, is a key like
+// any other: the value under it is not merged into the login. The YAML
+// encoder quotes such a key, so the decoder does not read it as a merge.
+func TestNewAuthentication_AMergeKeyInTheArgsIsAPlainKey(t *testing.T) {
 	auth, err := newAuthentication("approle", map[string]any{
 		"role_id": "r", "secret_id": "s",
 		"<<": map[string]any{"wrapping_token": "mrgS3cr3t"},
 	})
-	assert.Nil(t, auth)
-	if assert.Error(t, err) {
-		assert.NotContains(t, err.Error(), "mrgS3cr3t", "the error quotes no value")
-		assert.Contains(t, err.Error(), "a value has the wrong type")
-	}
+	assert.NoError(t, err)
+	assert.Equal(t, &AuthAppRole{RoleID: "r", SecretID: "s"}, auth)
+}
+
+// TestMistypedArgs_ATypeErrorNoFieldExplainsQuotesNoValue pins the message
+// for a type error that no single auth_args value explains: it quotes no
+// value.
+func TestMistypedArgs_ATypeErrorNoFieldExplainsQuotesNoValue(t *testing.T) {
+	assert.Equal(t, "a value has the wrong type",
+		mistypedArgs(&AuthAppRole{}, map[string]any{"role_id": "r", "secret_id": "s"}))
 }
 
 func TestTokenAuth_Authenticate(t *testing.T) {

@@ -97,19 +97,40 @@ func newPlainExporter(t *testing.T, addr string) sdkmetric.Exporter {
 	return exp
 }
 
-// The failure the lab hit: one value that is not UTF-8 fails the marshalling
-// of the whole request, so neither policy's telemetry is sent. This pins the
-// exporter's behaviour, not ours: if it starts passing, the gRPC exporter or
-// protobuf changed how they treat such strings, and the wrapper's purpose
-// should be checked again.
-func TestOTLPExport_InvalidUTF8FailsTheWholeRequest(t *testing.T) {
+// The exporter's own repair, without the wrapper: the export is sent, and the
+// value that is not UTF-8 reaches the collector as bytes, not as text. This
+// pins the exporter's behaviour, not ours: if it fails, the gRPC exporter
+// changed how it treats such strings, and the wrapper's purpose should be
+// checked again.
+func TestOTLPExport_InvalidUTF8ReachesTheCollectorAsBytes(t *testing.T) {
 	addr, srv := startOTLPServer(t)
 	exp := newPlainExporter(t, addr)
 
-	err := exp.Export(context.Background(), twoPolicyExport())
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "invalid UTF-8")
-	assert.Empty(t, srv.requests, "nothing reaches the collector")
+	require.NoError(t, exp.Export(context.Background(), twoPolicyExport()))
+	var req *collectormetricspb.ExportMetricsServiceRequest
+	select {
+	case req = <-srv.requests:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no export reached the collector")
+	}
+	got := map[string]*commonpb.AnyValue{}
+	for _, rm := range req.GetResourceMetrics() {
+		for _, sm := range rm.GetScopeMetrics() {
+			policy := stringAttr(sm.GetScope().GetAttributes(), PolicyNameAttribute)
+			for _, m := range sm.GetMetrics() {
+				for _, dp := range m.GetGauge().GetDataPoints() {
+					for _, kv := range dp.GetAttributes() {
+						if kv.GetKey() == "if_mac" {
+							got[policy] = kv.GetValue()
+						}
+					}
+				}
+			}
+		}
+	}
+	require.Contains(t, got, "core")
+	assert.Equal(t, []byte(badMAC), got["core"].GetBytesValue(), "the value is sent as its bytes")
+	assert.Equal(t, "00:1b:21:bb:e6:ea", got["edge"].GetStringValue())
 }
 
 // Through the exporter SetupMetricsExport builds, the same value is repaired

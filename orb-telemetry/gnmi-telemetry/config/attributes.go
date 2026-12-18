@@ -173,7 +173,8 @@ func MergeAttributes(scope, target Attributes) Attributes {
 // An empty string is refused rather than exported: a Prometheus-style backend
 // reads an empty label as an absent one, so it would mean one thing over OTLP
 // and another there. A value that is not valid UTF-8 is refused because OTLP
-// strings must be, and one such value would fail the whole export.
+// strings must be: the exporter would send it as bytes, not as the text
+// configured.
 //
 // Keys are compared in their Prometheus form too. Translation joins two
 // labels that land on one name with ";", so a key landing on a reserved name

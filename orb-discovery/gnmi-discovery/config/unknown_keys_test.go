@@ -340,6 +340,22 @@ policies:
 	assert.Contains(t, out, "10.0.0.2", "the literal policy's target")
 }
 
+// A quoted "<<" is a key, not a merge, to the decoder, so the walker does not
+// walk what it holds as merged policies either.
+func TestAQuotedMergeKeyIsNotWalkedAsAMerge(t *testing.T) {
+	out := captureNullKeyWarnings(t, `
+policies:
+  "<<":
+    p1:
+      scope:
+        username: admin
+        targets:
+          - host: 10.0.0.1
+            username: null
+`)
+	assert.NotContains(t, out, "10.0.0.1")
+}
+
 // An explicit policy name beats a merged one of the same name, which is YAML's
 // own rule and therefore what the decoder will use.
 func TestAnExplicitPolicyOverridesAMergedOneOfTheSameName(t *testing.T) {

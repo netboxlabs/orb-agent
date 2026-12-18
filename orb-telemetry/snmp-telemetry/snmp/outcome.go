@@ -9,10 +9,11 @@ import (
 )
 
 // requestTimeout is how gosnmp's error for a request that got no reply reads
-// once the retries are spent: "request timeout (after 2 retries)". gosnmp
-// builds that error as text and wraps nothing in it, so the text is all there
-// is to tell it by. TestTimedOut_IsARequestNoReplyCameTo reads it from a real
-// client, so a gosnmp release that rewords it fails there.
+// once the retries are spent: "request timeout (after 2 retries)". The error
+// it wraps, gosnmp.ErrMaxRetriesExceeded, also ends a request whose retries
+// failed for other reasons, so the text is what tells a timeout apart.
+// TestTimedOut_IsARequestNoReplyCameTo reads it from a real client, so a
+// gosnmp release that rewords it fails there.
 const requestTimeout = "request timeout"
 
 // TimedOut reports whether err, the error of a walk or of a collection, is of

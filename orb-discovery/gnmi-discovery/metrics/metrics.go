@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -48,7 +49,7 @@ func SetupMetricsExport(ctx context.Context, logg *slog.Logger, endpoint string,
 
 	var endpointOpt otlpmetric.Option
 	if strings.Contains(endpoint, "://") {
-		endpointOpt = otlpmetric.WithEndpointURL(endpoint)
+		endpointOpt = endpointURLOption(endpoint)
 	} else {
 		// WithEndpoint expects a bare host:port; a trailing slash (e.g.
 		// "localhost:4317/") would be passed through unnormalized, so strip it.
@@ -75,6 +76,21 @@ func SetupMetricsExport(ctx context.Context, logg *slog.Logger, endpoint string,
 	logger = logg
 	cacheLock.Unlock()
 	return nil
+}
+
+// endpointURLOption returns where the exporter connects for an endpoint with
+// a scheme. WithEndpointURL reads http and https alone: it hands any other
+// URL to gRPC whole, as its dial target, and gRPC has no resolver for grpc,
+// grpcs or most other schemes, so for those the host is passed instead.
+func endpointURLOption(endpoint string) otlpmetric.Option {
+	if u, err := url.Parse(endpoint); err == nil && u.Host != "" {
+		switch strings.ToLower(u.Scheme) {
+		case "http", "https":
+		default:
+			return otlpmetric.WithEndpoint(u.Host)
+		}
+	}
+	return otlpmetric.WithEndpointURL(endpoint)
 }
 
 // GetCounter returns a cached counter or creates a new one if not exists.

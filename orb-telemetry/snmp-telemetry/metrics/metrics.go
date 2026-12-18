@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -77,7 +78,7 @@ func providerOptions() []sdkmetric.Option {
 //
 // A bare host:port is not a valid URL, so WithEndpointURL would misparse or
 // silently reject it; use WithEndpoint for that case and reserve
-// WithEndpointURL for values that actually carry a scheme.
+// WithEndpointURL for http and https URLs.
 //
 // Transport security follows the scheme. A bare host:port carries none and
 // means plaintext, matching how the agent normalizes the same value for its
@@ -85,8 +86,7 @@ func providerOptions() []sdkmetric.Option {
 // override the scheme, send plaintext to a collector expecting TLS, and fail
 // every export.
 func endpointOptions(endpoint string) []otlpmetric.Option {
-	scheme, _, hasScheme := strings.Cut(endpoint, "://")
-	if !hasScheme {
+	if !strings.Contains(endpoint, "://") {
 		// WithEndpoint expects a bare host:port and passes a trailing slash
 		// through unnormalized, so strip it.
 		return []otlpmetric.Option{
@@ -95,15 +95,22 @@ func endpointOptions(endpoint string) []otlpmetric.Option {
 		}
 	}
 
-	// WithEndpointURL keys TLS off https alone and leaves every other scheme
-	// plaintext, which is right for http and grpc but not for grpcs. Give
-	// grpcs the credentials the SDK uses by default, verified against the
-	// host's root CAs.
-	opts := []otlpmetric.Option{otlpmetric.WithEndpointURL(endpoint)}
-	if strings.EqualFold(scheme, "grpcs") {
-		opts = append(opts, otlpmetric.WithTLSCredentials(credentials.NewTLS(nil)))
+	// WithEndpointURL reads http and https alone: it hands any other URL to
+	// gRPC whole, as its dial target, and gRPC has no resolver for grpc,
+	// grpcs or most other schemes, so nothing would connect. A URL with a host
+	// passes the host instead: grpcs with the credentials the SDK uses by
+	// default, verified against the host's root CAs, and any other scheme but
+	// http and https in plaintext.
+	if u, err := url.Parse(endpoint); err == nil && u.Host != "" {
+		switch strings.ToLower(u.Scheme) {
+		case "http", "https":
+		case "grpcs":
+			return []otlpmetric.Option{otlpmetric.WithEndpoint(u.Host), otlpmetric.WithTLSCredentials(credentials.NewTLS(nil))}
+		default:
+			return []otlpmetric.Option{otlpmetric.WithEndpoint(u.Host), otlpmetric.WithInsecure()}
+		}
 	}
-	return opts
+	return []otlpmetric.Option{otlpmetric.WithEndpointURL(endpoint)}
 }
 
 // SetupMetricsExport configures the OTLP metrics exporter with a periodic reader.
