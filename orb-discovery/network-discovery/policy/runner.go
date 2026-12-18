@@ -228,8 +228,9 @@ func (r *Runner) run() {
 		r.runStore.UpdateRun(policyName, run.ID, RunStatusFailed, errors.Join(scanErr, ingestErr), entityCount)
 	}
 
-	// Record discovered hosts as a dedicated gauge metric
-	if hMetric := metrics.GetDiscoveredHosts(); hMetric != nil {
+	// Record discovered hosts as a dedicated gauge metric. A failed scan
+	// leaves the count short, so the run records none.
+	if hMetric := metrics.GetDiscoveredHosts(); hMetric != nil && scanErr == nil {
 		hMetric.Record(r.ctx, int64(len(hosts)),
 			metric.WithAttributes(
 				attribute.String("policy", policyName),
@@ -310,6 +311,18 @@ func (r *Runner) run() {
 	if r.ctx.Err() != nil {
 		r.logger.Info("ingest skipped: policy stopped", "policy", policyName, "reason", errPolicyStopped, "entity_count", len(entities))
 		r.runStore.UpdateRun(policyName, run.ID, RunStatusFailed, errPolicyStopped, 0)
+		return
+	}
+
+	// Diode takes an ingest of one entity or more.
+	if len(entities) == 0 {
+		r.logger.Info("discovery complete: no addresses to send", "hosts_found", len(hosts), "policy", policyName)
+		if scanErr != nil {
+			failRun(0, nil)
+			return
+		}
+		r.countSuccess(policyName)
+		r.runStore.UpdateRun(policyName, run.ID, RunStatusCompleted, nil, 0)
 		return
 	}
 

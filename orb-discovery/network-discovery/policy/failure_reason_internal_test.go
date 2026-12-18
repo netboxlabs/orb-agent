@@ -50,8 +50,8 @@ func TestSetupFailureReason(t *testing.T) {
 	assert.Equal(t, "scanner_setup", setupFailureReason(errors.New("bad option")))
 }
 
-// attrValues returns the value of key on each data point of the counter name,
-// sorted.
+// attrValues returns the value of key on the counter name once per count,
+// sorted: a reason counted twice appears twice.
 func attrValues(t *testing.T, reader *sdkmetric.ManualReader, name, key string) []string {
 	t.Helper()
 	var rm metricdata.ResourceMetrics
@@ -64,12 +64,42 @@ func attrValues(t *testing.T, reader *sdkmetric.ManualReader, name, key string) 
 			}
 			for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
 				v, _ := dp.Attributes.Value(attribute.Key(key))
-				out = append(out, v.AsString())
+				for range dp.Value {
+					out = append(out, v.AsString())
+				}
 			}
 		}
 	}
 	sort.Strings(out)
 	return out
+}
+
+// gaugePoints returns the values recorded on the integer gauge named name.
+func gaugePoints(t *testing.T, reader *sdkmetric.ManualReader, name string) []int64 {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &rm))
+	var out []int64
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != name {
+				continue
+			}
+			for _, dp := range m.Data.(metricdata.Gauge[int64]).DataPoints {
+				out = append(out, dp.Value)
+			}
+		}
+	}
+	return out
+}
+
+func TestFailedScanRecordsNoDiscoveredHosts(t *testing.T) {
+	fakeNmap(t, "echo 'Failed to open device eth0' >&2\nexit 1")
+	reader := useTestMeter(t)
+
+	runPolicyOnce(t, &fakeClient{}, RunStatusFailed)
+
+	assert.Empty(t, gaugePoints(t, reader, "discovered_hosts"), "a scan that found nothing recorded no host count")
 }
 
 // runPolicyOnce runs scanPolicy once against the fake nmap already on PATH

@@ -55,7 +55,7 @@ policies:
         vrf: "example-vrf" # (Optional) VRF on discovered IP addresses. Plain string or mapping: {name, rd, tenant, description, comments, tags}
         ipv6_network_mask: 128 # (Optional) Mask for an IPv6 address no subnet target holds (default 128); network_mask is IPv4 only
     scope:
-      targets: [192.168.1.0/24] # REQUIRED param. IPv6 addresses and subnets are scanned in a second nmap run with -6; IPv6 ranges are refused
+      targets: [192.168.1.0/24] # REQUIRED param. IPv6 addresses and subnets (/112 or narrower) are scanned in their own nmap run with -6; IPv6 ranges are refused
       fast_mode: True # -F 
       timing: 2 # -T [0-5]
       ports: [22,161,162,443,500-600,8080] # -p

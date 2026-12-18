@@ -103,11 +103,18 @@ func TestIPv6HostGetsTheIPv6DefaultMask(t *testing.T) {
 	runOnce(t, policy, client, nil, RunStatusCompleted)
 	assert.Equal(t, []string{"192.0.2.10/32", "2001:db8::5/128"}, addressesOf(t, client.entities()))
 
+	ipv4Bits := 24
+	policy.Config.Defaults.NetworkMask = &ipv4Bits
+	client = &fakeClient{}
+	runOnce(t, policy, client, nil, RunStatusCompleted)
+	assert.Equal(t, []string{"192.0.2.10/24", "2001:db8::5/128"}, addressesOf(t, client.entities()),
+		"network_mask is for IPv4 alone")
+
 	bits := 64
 	policy.Config.Defaults.IPv6NetworkMask = &bits
 	client = &fakeClient{}
 	runOnce(t, policy, client, nil, RunStatusCompleted)
-	assert.Equal(t, []string{"192.0.2.10/32", "2001:db8::5/64"}, addressesOf(t, client.entities()))
+	assert.Equal(t, []string{"192.0.2.10/24", "2001:db8::5/64"}, addressesOf(t, client.entities()))
 }
 
 func TestLinkLocalDroppedByDefault(t *testing.T) {
@@ -140,6 +147,7 @@ func TestOneFamilyFailingStillIngestsTheOther(t *testing.T) {
 
 	assert.True(t, strings.HasPrefix(run.Reason, "ipv4 scan: "), run.Reason)
 	assert.Equal(t, []string{"2001:db8::1/126"}, addressesOf(t, client.entities()))
+	assert.Empty(t, gaugePoints(t, reader, "discovered_hosts"), "a failed scan leaves the host count short")
 	assert.Equal(t, []string{"scan_failed"}, attrValues(t, reader, "discovery_failure", "error"))
 	assert.Zero(t, sumOf(t, reader, "discovery_success"))
 }
@@ -151,6 +159,34 @@ func TestBothFamiliesFailingIngestsNothing(t *testing.T) {
 
 	runOnce(t, policyFor("192.0.2.10", "2001:db8::/126"), client, nil, RunStatusFailed)
 
+	assert.Zero(t, client.ingests.Load())
+	assert.Equal(t, []string{"scan_failed"}, attrValues(t, reader, "discovery_failure", "error"))
+	assert.Zero(t, sumOf(t, reader, "discovery_success"))
+	assert.Empty(t, gaugePoints(t, reader, "discovered_hosts"))
+}
+
+// Hosts that leave no address to send make no ingest: Diode takes an ingest
+// of one entity or more.
+func TestOnlyLinkLocalHostsMakeNoIngest(t *testing.T) {
+	familyNmap(t, hostsXML(), hostsXML("fe80::1"))
+	reader := useTestMeter(t)
+	client := &fakeClient{}
+
+	runOnce(t, policyFor("fe80::1%eth0"), client, nil, RunStatusCompleted)
+
+	assert.Zero(t, client.ingests.Load())
+	assert.Equal(t, int64(1), sumOf(t, reader, "discovery_success"))
+	assert.Zero(t, sumOf(t, reader, "discovery_failure"))
+}
+
+func TestOnlyLinkLocalHostsBesideAFailedScanMakeNoIngest(t *testing.T) {
+	familyNmap(t, failingScan, hostsXML("fe80::1"))
+	reader := useTestMeter(t)
+	client := &fakeClient{}
+
+	run := runOnce(t, policyFor("192.0.2.10", "fe80::1%eth0"), client, nil, RunStatusFailed)
+
+	assert.True(t, strings.HasPrefix(run.Reason, "ipv4 scan: "), run.Reason)
 	assert.Zero(t, client.ingests.Load())
 	assert.Equal(t, []string{"scan_failed"}, attrValues(t, reader, "discovery_failure", "error"))
 	assert.Zero(t, sumOf(t, reader, "discovery_success"))

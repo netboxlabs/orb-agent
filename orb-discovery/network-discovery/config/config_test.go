@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -293,9 +294,29 @@ func TestScopeValidateRefusesAnIPv6Range(t *testing.T) {
 
 func TestScopeValidateAcceptsIPv6AddressesAndSubnets(t *testing.T) {
 	assert.NoError(t, Scope{Targets: []string{
-		"2001:db8::1", "2001:db8::/120", "fe80::1%eth0", "::ffff:192.0.2.1",
+		"2001:db8::1", "2001:db8::/120", "2001:db8::/112", "fe80::1%eth0", "::ffff:192.0.2.1",
 		"192.0.2.1", "192.0.2.1-20", "192.0.2.0/24", "example.com",
 	}}.Validate())
+}
+
+// nmap probes every address of a subnet: a /64 never finishes.
+func TestScopeValidateRefusesAnIPv6SubnetWiderThan112(t *testing.T) {
+	for _, target := range []string{"2001:db8::/64", "2001:db8::/111", "::/0"} {
+		err := Scope{Targets: []string{target}}.Validate()
+		require.Error(t, err, target)
+		assert.Contains(t, err.Error(), fmt.Sprintf("%q", target))
+		assert.Contains(t, err.Error(), "/112")
+		assert.NotContains(t, err.Error(), "range")
+	}
+}
+
+func TestScopeValidateRefusesOtherColonTargetsWithoutCallingThemRanges(t *testing.T) {
+	for _, target := range []string{"192.0.2.1:22", "[2001:db8::1]", "fe80::%eth0/64"} {
+		err := Scope{Targets: []string{target}}.Validate()
+		require.Error(t, err, target)
+		assert.Contains(t, err.Error(), fmt.Sprintf("%q", target))
+		assert.NotContains(t, err.Error(), "range")
+	}
 }
 
 func TestDefaultsValidateIPv6NetworkMask(t *testing.T) {

@@ -163,7 +163,7 @@ The scope defines a list of targets to be scanned.
 
 | Parameter | Type | Required | Description |
 |:---------:|:----:|:--------:|:-----------:|
-| targets | list | yes  | The targets that NMAP will scan. These can be specified as IP addresses (192.168.1.1, 2001:db8::1), IPv4 ranges (192.168.1.10-20), IP subnets with mask (192.168.1.0/24, 2001:db8::/120) or resolvable domain names. IPv6 targets are scanned in a second nmap run; see [IPv6 targets](#ipv6-targets). |
+| targets | list | yes  | The targets that NMAP will scan. These can be specified as IP addresses (192.168.1.1, 2001:db8::1), IPv4 ranges (192.168.1.10-20), IP subnets with mask (192.168.1.0/24, 2001:db8::/120) or resolvable domain names. IPv6 targets are scanned in their own nmap run; see [IPv6 targets](#ipv6-targets). |
 | fast_mode | bool | no | Fast mode - Scan fewer ports than the default scan (-F). |
 | timing | int | no | Set timing template, higher is faster (-T<0-5>). |
 | ports | list | no | Only scan specified ports (-p). Sample: [22,161,162,443,500-600,8080]. |
@@ -181,9 +181,10 @@ The scope defines a list of targets to be scanned.
 | skip_host      | bool | no | Enables skip host discovery (-Pn). This option skips the host discovery stage altogether. |
 
 ### IPv6 targets
-nmap scans one address family at a time, so a policy with IPv6 targets runs nmap twice: first over its IPv4 addresses, ranges and subnets and its domain names, then over its IPv6 addresses and subnets with `-6`. Both runs share the policy's `timeout`, and the hosts they find are sent to Diode in one ingest. A domain name is scanned over IPv4 only.
+nmap scans one address family at a time, so a policy runs nmap once for each address family it has targets in: first over its IPv4 addresses, ranges and subnets and its domain names, then over its IPv6 addresses and subnets with `-6`. Both runs share the policy's `timeout`, and the hosts they find are sent to Diode in one ingest. A domain name is scanned over IPv4 only.
 
 - nmap scans IPv6 addresses and subnets, not ranges: a policy with a target such as `2001:db8::1-20` is refused.
+- nmap probes a subnet address by address, and an IPv6 /64 holds 2^64 addresses, so a scan of one never ends. A policy with an IPv6 subnet wider than /112 (65,536 addresses, as many as an IPv4 /16) is refused; list the host addresses or narrower subnets instead.
 - An IPv6 address gets `defaults.ipv6_network_mask` (default 128) when no subnet target holds it or `use_target_masks` is off.
 - An IPv6 link-local address (`fe80::/10`) is sent only when `options.emit_ipv6_link_local_addresses` is on, and then without its zone (`fe80::1%eth0` becomes `fe80::1/128`).
 - `icmp_timestamp` and `icmp_netmask` are IPv4 pings, and nmap stops when `-6` comes with either, so the IPv6 run goes without them and the run logs a warning.
@@ -236,9 +237,9 @@ When the agent's [`common.otlp`](../configs/agent_yaml.md#commonotlp) `grpc` end
 | Metric | Type | Description |
 |--------|------|-------------|
 | `policy_executions` | counter | Runs started. |
-| `discovery_success` | counter | Runs that completed: the scan found no hosts, or the ingest succeeded. |
+| `discovery_success` | counter | Runs that completed: the scans left no address to send, or the ingest succeeded. |
 | `discovery_failure` | counter | Runs that failed, with the reason in `error` (below). |
-| `discovered_hosts` | gauge | Hosts the run's scans found, IPv4 and IPv6 together. |
+| `discovered_hosts` | gauge | Hosts the run's scans found, IPv4 and IPv6 together. Not recorded when a scan failed, since the count would be short. |
 | `discovery_latency` | histogram | Time a run took, from the start of its scan to the end of its ingest, in milliseconds. |
 | `active_policies` | up-down counter | Policies running. |
 | `api_requests`, `api_response_latency` | counter, histogram | Requests to the backend's API, and the time each took. |

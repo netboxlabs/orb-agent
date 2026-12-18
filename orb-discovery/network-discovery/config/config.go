@@ -288,22 +288,44 @@ func (o *Options) ScanMetadataEmissionEnabled() bool {
 	return o == nil || o.EmitScanMetadata == nil || *o.EmitScanMetadata
 }
 
-// Validate refuses a target nmap cannot scan: an IPv6 range. nmap scans an
-// IPv6 address or CIDR subnet, and stops on anything else under -6.
+// minIPv6PrefixBits is the widest IPv6 subnet a policy may scan: nmap probes a
+// subnet address by address, and a /112 holds 65,536, as an IPv4 /16 does.
+const minIPv6PrefixBits = 112
+
+// Validate refuses an IPv6 target nmap cannot scan: a range, a subnet wider
+// than /112, or anything else that is not an IPv6 address or subnet.
 func (s Scope) Validate() error {
 	for _, target := range s.Targets {
-		if !strings.Contains(target, ":") {
-			continue
+		if strings.Contains(target, ":") {
+			if err := validateIPv6Target(target); err != nil {
+				return fmt.Errorf("scope.targets: %w", err)
+			}
 		}
-		if _, err := netip.ParseAddr(target); err == nil {
-			continue
-		}
-		if _, err := netip.ParsePrefix(target); err == nil {
-			continue
-		}
-		return fmt.Errorf("scope.targets: %q is not an IPv6 address or subnet; nmap scans IPv6 addresses and CIDR subnets, not ranges", target)
 	}
 	return nil
+}
+
+func validateIPv6Target(target string) error {
+	// A slash makes it a subnet: netip.ParseAddr would take fe80::%eth0/64
+	// for an address whose zone is "eth0/64".
+	if strings.Contains(target, "/") {
+		prefix, err := netip.ParsePrefix(target)
+		if err != nil {
+			return fmt.Errorf("%q is not an IPv6 subnet; write one as an address and mask, such as 2001:db8::/120", target)
+		}
+		if prefix.Bits() < minIPv6PrefixBits {
+			return fmt.Errorf("%q is too wide: nmap probes a subnet address by address, so scan IPv6 subnets of /%d or longer, or list the host addresses",
+				target, minIPv6PrefixBits)
+		}
+		return nil
+	}
+	if _, err := netip.ParseAddr(target); err == nil {
+		return nil
+	}
+	if strings.Contains(target, "-") {
+		return fmt.Errorf("%q is an IPv6 range; nmap scans IPv6 addresses and CIDR subnets, not ranges", target)
+	}
+	return fmt.Errorf("%q is not an IPv6 address or subnet", target)
 }
 
 // PolicyConfig represents the configuration of a policy
