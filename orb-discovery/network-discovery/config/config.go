@@ -38,6 +38,19 @@ type HostMetadata struct {
 	ExtraPorts []ExtraPort `json:"extra_ports"`
 	MACAddress string      `json:"mac_address,omitempty"`
 	MACVendor  string      `json:"mac_vendor,omitempty"`
+	OS         *OSGuess    `json:"os,omitempty"`
+}
+
+// OSGuess is nmap's most accurate OS match for a host, with the most accurate
+// of that match's classes.
+type OSGuess struct {
+	Name       string   `json:"name"`
+	Accuracy   int      `json:"accuracy"`
+	Vendor     string   `json:"vendor,omitempty"`
+	Family     string   `json:"family,omitempty"`
+	Generation string   `json:"generation,omitempty"`
+	Type       string   `json:"type,omitempty"`
+	CPEs       []string `json:"cpe,omitempty"`
 }
 
 // Status represents the status of the network-discovery service

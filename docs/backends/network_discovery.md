@@ -65,7 +65,7 @@ Config defines data for the whole scope and is optional overall.
 
 | Key | Type | Description |
 |:---:|:----:|:-----------:|
-| emit_scan_metadata | bool | Write the scan result into each discovered IP's comments: every port nmap lists with its state, a count of the ports it summarised, the reverse hostname when it had to change to fit `dns_name` or was left off, and the MAC address. nmap reports a MAC address only for hosts on the same network segment as the agent, and only when it can send raw packets. In Docker, the default bridge network puts the container on a segment of its own, so the container needs --net=host. Defaults to `true`. Set `false` to send no comments, so the comments in NetBox stay as they are, including ones an earlier run wrote. When `defaults.comments` is set, that text is sent instead of the scan result, whatever this option says. With it off, a reverse hostname that had to change or was left off is not recorded anywhere; each run still logs how many there were. |
+| emit_scan_metadata | bool | Write the scan result into each discovered IP's comments: every port nmap lists with its state, a count of the ports it summarised, the reverse hostname when it had to change to fit `dns_name` or was left off, the MAC address, and nmap's best OS guess when `scope.os_detection` is on. nmap reports a MAC address only for hosts on the same network segment as the agent, and only when it can send raw packets. In Docker, the default bridge network puts the container on a segment of its own, so the container needs --net=host. Defaults to `true`. Set `false` to send no comments, so the comments in NetBox stay as they are, including ones an earlier run wrote. When `defaults.comments` is set, that text is sent instead of the scan result, whatever this option says. With it off, a reverse hostname that had to change or was left off is not recorded anywhere; each run still logs how many there were. |
 
 ```yaml
 policies:
@@ -171,7 +171,7 @@ The scope defines a list of targets to be scanned.
 | max_retries | int | no | Caps number of port scan probe retransmissions (--max-retries). |
 | scan_types | list | no | Scan technique to be used by NMAP. Supports [udp,connect,syn,ack,window,null,fin,xmas,maimon,sctp_init,sctp_cookie_echo,ip_protocol]. If more than one TCP scan type (`connect,syn,ack,window,null,fin,xmas,maimon`) is defined, only the fist one will be applied. |
 | dns_servers | list | no | Specify alternate DNS servers for DNS resolution (--dns-servers). |
-| os_detection | bool | no | Enables NMAP OS detection (-O). |
+| os_detection | bool | no | Enables NMAP OS detection (-O), which needs raw-socket privileges. The best guess (its name and accuracy, and its vendor, family, OS generation, type and CPEs) is written into each discovered IP's comments as `os`, with the rest of the scan result, so not when `defaults.comments` is set or `options.emit_scan_metadata` is `false`. |
 | use_target_masks | bool | no | When enabled (default: True), applies the most specific subnet mask from the defined targets to discovered IPs. Only affects targets defined as subnets (e.g., 192.168.1.0/24), not ranges or individual IPs. |
 | icmp_echo      | bool | no | Enables ICMP Echo discovery (-PE). Sends ICMP Echo Request (ping) probes to detect live hosts. |
 | icmp_timestamp | bool | no | Enables ICMP Timestamp discovery (-PP). Uses ICMP Timestamp Requests to discover hosts that respond to this type of probe. |

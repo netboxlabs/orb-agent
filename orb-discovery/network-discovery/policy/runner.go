@@ -481,7 +481,7 @@ func (r *Runner) ipAddressEntity(host nmap.Host, ipAddr, addr, policyName string
 	outcome, recordedHostnames := r.applyHostname(ip, host.Hostnames, addr, policyName, record)
 
 	if record == recordInComments {
-		metadata := config.HostMetadata{Hostnames: recordedHostnames}
+		metadata := config.HostMetadata{Hostnames: recordedHostnames, OS: osGuess(host.OS)}
 
 		for _, hostAddr := range host.Addresses {
 			if hostAddr.AddrType == "mac" {
