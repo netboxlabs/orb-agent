@@ -22,7 +22,8 @@ const (
 	WhyFarPortSilent = "far_port_silent"
 	// WhyFarDeviceNotRead is a far device whose neighbors were not read.
 	WhyFarDeviceNotRead = "far_device_not_read"
-	// WhyFarDeviceUnplaced is a far device with neighbors on ports it did not send.
+	// WhyFarDeviceUnplaced is a far device with neighbors it could not place
+	// on a port it sent that can carry a cable.
 	WhyFarDeviceUnplaced = "far_device_unplaced"
 )
 
@@ -717,11 +718,16 @@ func (m *matcher) view(key string) *view {
 	var locals [][2]string
 	byLocal := map[[2]string][]rowAt{}
 	units := m.unitWalk(rec)
+	places := map[[2]string]heardPlace{}
 	for i, row := range rec.Neighbors {
 		row = withoutNoneIDs(row)
 		v.rows[i], v.local[i] = row, unresolved
 		at := [2]string{row.LocalDevice, row.LocalPort}
-		h := units.heardAt(row)
+		h, ok := places[at]
+		if !ok {
+			h = units.heardAt(row)
+			places[at] = h
+		}
 		if h.idx != unresolved && !h.twice {
 			v.local[i] = h.idx
 			v.on[h.p] = append(v.on[h.p], i)
@@ -783,7 +789,10 @@ type unitWalk struct {
 	rec    *Record
 	loops  map[int]bool // interfaces whose parents come back to their own name
 	groups map[port]*unitGroup
-	steps  map[unitStep]reach
+	steps  map[unitStep]reach // steps that carry no MAC from below, for every row
+	// carried holds, for one row, the steps that carry a MAC given below:
+	// kept for every row they would grow with names times MACs.
+	carried map[unitStep]reach
 }
 
 // unitGroup is the interfaces under one name, sorted by where they lead.
@@ -842,6 +851,7 @@ func (w *unitWalk) heardAt(row Neighbor) heardPlace {
 		// The backend already said which interface it means: no name rule applies.
 		found = w.m.interfacesAt(w.rec, port{row.LocalDevice, row.LocalPort})
 	}
+	w.carried = map[unitStep]reach{}
 	r := reach{idx: unresolved, twice: len(found) > 1}
 	for _, i := range found {
 		r.add(w.rec, w.from(i, ""))
@@ -864,15 +874,20 @@ func (w *unitWalk) from(i int, mac string) reach {
 		return reach{idx: unresolved}
 	}
 	if own := macOf(f); own != "" {
-		mac = own
+		return w.step(unitStep{parent: port{f.Device, f.Parent}, mac: own}, false)
 	}
-	return w.step(unitStep{parent: port{f.Device, f.Parent}, mac: mac})
+	return w.step(unitStep{parent: port{f.Device, f.Parent}, mac: mac}, mac != "")
 }
 
 // step returns where the interfaces under a parent's name lead from a unit
-// that gives mac: nowhere when every one of them gives another MAC.
-func (w *unitWalk) step(s unitStep) reach {
-	if r, ok := w.steps[s]; ok {
+// that gives mac: nowhere when every one of them gives another MAC. carried
+// says the MAC was given below the unit, not by it.
+func (w *unitWalk) step(s unitStep, carried bool) reach {
+	memo := w.steps
+	if carried {
+		memo = w.carried
+	}
+	if r, ok := memo[s]; ok {
 		return r
 	}
 	g := w.group(s.parent)
@@ -884,17 +899,17 @@ func (w *unitWalk) step(s unitStep) reach {
 				f.add(w.rec, reach{idx: i})
 			}
 			for _, o := range g.own {
-				f.add(w.rec, w.step(o))
+				f.add(w.rec, w.step(o, false))
 			}
 			g.fixed = &f
 		}
 		r = *g.fixed
 		r.twice = r.twice || g.n > 1
 		for _, p := range g.carry {
-			r.add(w.rec, w.step(unitStep{parent: p, mac: s.mac}))
+			r.add(w.rec, w.step(unitStep{parent: p, mac: s.mac}, s.mac != ""))
 		}
 	}
-	w.steps[s] = r
+	memo[s] = r
 	return r
 }
 
@@ -1276,6 +1291,11 @@ func (m *matcher) portLookup(rec *Record, pid ID) (found []int, how hit) {
 	switch pid.Subtype {
 	case 0, PortSubtypeInterfaceName, PortSubtypeLocal:
 		found, viaParent := m.nameLookup(rec, pid.Value)
+		if viaParent {
+			// A name the far device did not send finds the port its parent
+			// name names, not a unit of it: the far side follows one parent.
+			found = slices.DeleteFunc(found, func(i int) bool { return !CanCable(rec.Interfaces[i].Type) })
+		}
 		return found, hit{viaParent: viaParent}
 	}
 	return nil, hit{}
