@@ -3,7 +3,8 @@ module github.com/netboxlabs/orb-agent/orb-discovery/network-discovery
 go 1.27.5
 
 require (
-	github.com/Ullaakut/nmap/v3 v3.0.4
+	github.com/Ullaakut/nmap/v3 v3.1.0
+	github.com/Ullaakut/nmap/v4 v4.0.1
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-co-op/gocron/v2 v2.21.2
 	github.com/google/uuid v1.6.0
