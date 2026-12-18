@@ -1,0 +1,1621 @@
+package policy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/gosnmp/gosnmp"
+	"github.com/netboxlabs/diode-sdk-go/diode"
+	"github.com/netboxlabs/diode-sdk-go/diode/v1/diodepb"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/config"
+	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/mapping"
+	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/neighbors"
+	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/snmp"
+)
+
+const (
+	oidLLDPLocal  = ".1.0.8802.1.1.2.1.3."
+	oidLLDPRemote = ".1.0.8802.1.1.2.1.4.1.1."
+	oidLLDP       = ".1.0.8802"
+
+	neighborWalkFailed     = "neighbor walk failed; the device is sent without cables"
+	neighborReadFailed     = "neighbor data could not be read; the device is sent without cables"
+	neighborTableOverLimit = "neighbor table over the row limit; the device is sent without cables"
+)
+
+// lldpID is an LLDP chassis or port ID as an agent serves it. A zero subtype
+// takes the usual one: 4 for a chassis, whose value is then a MAC as text,
+// and 5 for a port, whose value is then its name. Any other subtype is served
+// with the value's bytes as they are.
+type lldpID struct {
+	subtype int
+	value   string
+}
+
+func (id lldpID) asChassis() (int, string) {
+	if id.subtype == 0 {
+		return neighbors.ChassisSubtypeMAC, rawMAC(id.value)
+	}
+	return id.subtype, id.value
+}
+
+func (id lldpID) asPort() (int, string) {
+	if id.subtype == 0 {
+		return neighbors.PortSubtypeInterfaceName, id.value
+	}
+	return id.subtype, id.value
+}
+
+// lldpHeard is one remote row: what a port hears of a neighbor.
+type lldpHeard struct {
+	chassis lldpID
+	port    lldpID
+	sysName string // served as it is; empty serves none
+}
+
+// heard is a remote row with the usual subtypes: a chassis MAC as text and a
+// port name.
+func heard(sysName, chassisMAC, port string) lldpHeard {
+	return lldpHeard{chassis: lldpID{value: chassisMAC}, port: lldpID{value: port}, sysName: sysName}
+}
+
+// lldpPort is one interface of an lldpAgent and the rows it hears. Its LLDP
+// port number is its ifIndex.
+type lldpPort struct {
+	ifIndex int
+	name    string
+	mac     string // as text; empty serves none
+	ipv4    string // an address on the port, in a /24; empty serves none
+	portID  lldpID // the port's own ID; the zero value is its name
+	hears   []lldpHeard
+}
+
+// rawMAC is a MAC written as text, as the six bytes an agent serves.
+func rawMAC(text string) string {
+	hw, err := net.ParseMAC(text)
+	if err != nil {
+		panic("fixture MAC " + strconv.Quote(text) + ": " + err.Error())
+	}
+	return string(hw)
+}
+
+// lldpAgent gives the rows of a small device: its system group, its
+// interfaces and its LLDP tables. An empty name serves no sysName. An empty
+// chassisMAC serves no LLDP row at all, as a device without LLDP does.
+func lldpAgent(name, chassisMAC string, ports ...lldpPort) map[string]snmp.PDU {
+	descr := "test device"
+	if name != "" {
+		descr = name + " " + descr
+	}
+	rows := map[string]snmp.PDU{
+		oidSysDescr:    {Type: gosnmp.OctetString, Value: descr},
+		oidSysObjectID: {Type: gosnmp.ObjectIdentifier, Value: ".1.3.6.1.4.1.99999.1"},
+	}
+	if name != "" {
+		rows[".1.3.6.1.2.1.1.5.0"] = snmp.PDU{Type: gosnmp.OctetString, Value: name}
+	}
+	if chassisMAC != "" {
+		sub, val := lldpID{value: chassisMAC}.asChassis()
+		rows[oidLLDPLocal+"1.0"] = snmp.PDU{Type: gosnmp.Integer, Value: sub}
+		rows[oidLLDPLocal+"2.0"] = snmp.PDU{Type: gosnmp.OctetString, Value: val}
+	}
+	for _, p := range ports {
+		n := strconv.Itoa(p.ifIndex)
+		rows[".1.3.6.1.2.1.2.2.1.2."+n] = snmp.PDU{Type: gosnmp.OctetString, Value: p.name}
+		rows[".1.3.6.1.2.1.2.2.1.3."+n] = snmp.PDU{Type: gosnmp.Integer, Value: 6}
+		rows[".1.3.6.1.2.1.31.1.1.1.1."+n] = snmp.PDU{Type: gosnmp.OctetString, Value: p.name}
+		if p.mac != "" {
+			rows[".1.3.6.1.2.1.2.2.1.6."+n] = snmp.PDU{Type: gosnmp.OctetString, Value: rawMAC(p.mac)}
+		}
+		if p.ipv4 != "" {
+			rows[".1.3.6.1.2.1.4.20.1.1."+p.ipv4] = snmp.PDU{Type: gosnmp.IPAddress, Value: p.ipv4}
+			rows[".1.3.6.1.2.1.4.20.1.2."+p.ipv4] = snmp.PDU{Type: gosnmp.Integer, Value: p.ifIndex}
+			rows[".1.3.6.1.2.1.4.20.1.3."+p.ipv4] = snmp.PDU{Type: gosnmp.IPAddress, Value: "255.255.255.0"}
+		}
+		if chassisMAC == "" {
+			continue
+		}
+		own := p.portID
+		if own == (lldpID{}) {
+			own = lldpID{value: p.name}
+		}
+		sub, val := own.asPort()
+		rows[oidLLDPLocal+"7.1.2."+n] = snmp.PDU{Type: gosnmp.Integer, Value: sub}
+		rows[oidLLDPLocal+"7.1.3."+n] = snmp.PDU{Type: gosnmp.OctetString, Value: val}
+		for i, h := range p.hears {
+			index := "0." + n + "." + strconv.Itoa(i+1)
+			chassisSub, chassisVal := h.chassis.asChassis()
+			portSub, portVal := h.port.asPort()
+			rows[oidLLDPRemote+"4."+index] = snmp.PDU{Type: gosnmp.Integer, Value: chassisSub}
+			rows[oidLLDPRemote+"5."+index] = snmp.PDU{Type: gosnmp.OctetString, Value: chassisVal}
+			rows[oidLLDPRemote+"6."+index] = snmp.PDU{Type: gosnmp.Integer, Value: portSub}
+			rows[oidLLDPRemote+"7."+index] = snmp.PDU{Type: gosnmp.OctetString, Value: portVal}
+			if h.sysName != "" {
+				rows[oidLLDPRemote+"9."+index] = snmp.PDU{Type: gosnmp.OctetString, Value: h.sysName}
+			}
+		}
+	}
+	return rows
+}
+
+// walkScript is what a scriptedWalker does with a walk its script names.
+type walkScript struct {
+	before func() // runs first, when set
+	panic  bool
+	block  bool // waits for the walk's context to end and returns its error
+	// err fails the walk: returned with the rows when it is one of the bounds
+	// a walk can end short at, as the SNMP client does, and alone otherwise.
+	err error
+}
+
+// scriptedWalker answers as its rowWalker does, except for walks under a
+// subtree its script names. It records every OID it is asked for, safely,
+// since a walk the crawl abandoned keeps running.
+type scriptedWalker struct {
+	rowWalker
+	script map[string]walkScript // by subtree
+	mu     sync.Mutex
+	asked  []string
+}
+
+func (w *scriptedWalker) dial(string, uint16, int, time.Duration, *config.Authentication, *slog.Logger) (snmp.Walker, error) {
+	return w, nil
+}
+
+func (w *scriptedWalker) Walk(ctx context.Context, oid string, identifierSize int) (map[string]snmp.PDU, error) {
+	w.mu.Lock()
+	w.asked = append(w.asked, oid)
+	w.mu.Unlock()
+	rows, err := w.rowWalker.Walk(ctx, oid, identifierSize)
+	s, scripted := w.scriptFor(oid)
+	if !scripted {
+		return rows, err
+	}
+	if s.before != nil {
+		s.before()
+	}
+	switch {
+	case s.panic:
+		panic("neighbor walk failure")
+	case s.block:
+		<-ctx.Done()
+		return nil, ctx.Err()
+	case s.err == nil, errors.Is(s.err, snmp.ErrWalkTruncated), errors.Is(s.err, snmp.ErrWalkRepeated):
+		return rows, s.err
+	}
+	return nil, s.err
+}
+
+// scriptFor finds the script of the narrowest subtree that holds oid.
+func (w *scriptedWalker) scriptFor(oid string) (walkScript, bool) {
+	oid = "." + strings.TrimPrefix(oid, ".")
+	var found walkScript
+	longest := -1
+	for root, s := range w.script {
+		root = "." + strings.TrimPrefix(root, ".")
+		if (oid == root || strings.HasPrefix(oid, root+".")) && len(root) > longest {
+			found, longest = s, len(root)
+		}
+	}
+	return found, longest >= 0
+}
+
+func (w *scriptedWalker) walked() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.asked)
+}
+
+const neighborPolicy = `
+policies:
+  p1:
+    config:
+      timeout: 10
+      snmp_timeout: 3
+      snmp_probe_timeout: 1
+      options:
+        discover_cables: true
+    scope:
+      authentication:
+        protocol_version: SNMPv2c
+        community: example-community
+      targets:
+        - host: 192.0.2.1
+`
+
+const (
+	chassisA = "00:00:5e:00:53:01"
+	chassisB = "00:00:5e:00:53:02"
+)
+
+var neighborTarget = config.Target{Host: "192.0.2.1", Port: 161}
+
+// swA is sw-a, whose Ethernet1 hears sw-b's Ethernet7.
+func swA(ports ...lldpPort) map[string]snmp.PDU {
+	if len(ports) == 0 {
+		ports = []lldpPort{{ifIndex: 1, name: "Ethernet1", mac: "00:00:5e:00:53:11", hears: []lldpHeard{heard("sw-b", chassisB, "Ethernet7")}}}
+	}
+	return lldpAgent("sw-a", chassisA, ports...)
+}
+
+// newNeighborRunner builds the runner of policyYAML over w, logging as JSON
+// to the buffer it returns.
+func newNeighborRunner(t *testing.T, policyYAML string, w *scriptedWalker) (*Runner, *lockedBuffer) {
+	t.Helper()
+	logs := &lockedBuffer{}
+	r, _ := newPolicyRunner(t, policyYAML, w.dial, &recordingClient{}, jsonLogger(logs))
+	logs.Reset()
+	return r, logs
+}
+
+// queryNeighbors queries the policy's target with a context derived from the
+// runner's, as a crawl's is.
+func queryNeighbors(t *testing.T, r *Runner) ([]diode.Entity, *neighborRead, error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(r.ctx)
+	defer cancel()
+	entities, _, read, err := r.queryTarget(ctx, 0, neighborTarget)
+	return entities, read, err
+}
+
+func recordsWithMessage(t *testing.T, logs *lockedBuffer, msg string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, record := range logRecords(t, logs.String()) {
+		if record["msg"] == msg {
+			out = append(out, record)
+		}
+	}
+	return out
+}
+
+// requireDevice requires the device named name among entities.
+func requireDevice(t *testing.T, entities []diode.Entity, name string) {
+	t.Helper()
+	for _, e := range entities {
+		if d, ok := e.(*diode.Device); ok && d.GetName() != nil && *d.GetName() == name {
+			return
+		}
+	}
+	require.Failf(t, "device not returned", "no device %q among %d entities", name, len(entities))
+}
+
+// With the option off the crawl asks for no LLDP object and hands over no
+// read.
+func TestQueryTargetSkipsNeighborsWhenOff(t *testing.T) {
+	w := &scriptedWalker{rowWalker: rowWalker{rows: swA()}}
+	r, _ := newNeighborRunner(t, singleTargetPolicy, w)
+
+	entities, read, err := queryNeighbors(t, r)
+	require.NoError(t, err)
+	requireDevice(t, entities, "sw-a")
+	assert.Nil(t, read)
+	require.NotEmpty(t, w.walked())
+	for _, oid := range w.walked() {
+		assert.False(t, strings.HasPrefix("."+strings.TrimPrefix(oid, "."), oidLLDP+"."), "walked %s", oid)
+	}
+}
+
+func TestQueryTargetReadsNeighbors(t *testing.T) {
+	w := &scriptedWalker{rowWalker: rowWalker{rows: swA()}}
+	r, _ := newNeighborRunner(t, neighborPolicy, w)
+
+	entities, read, err := queryNeighbors(t, r)
+	require.NoError(t, err)
+	requireDevice(t, entities, "sw-a")
+	require.NotNil(t, read)
+	assert.True(t, read.lldpRead)
+	assert.Len(t, read.data.Rem, 1)
+	assert.NotNil(t, read.data.LocChassis)
+	indexes := map[string]int{}
+	for iface, ifIndex := range read.ifIndexByIface {
+		indexes[iface.GetName()] = ifIndex
+	}
+	assert.Equal(t, map[string]int{"Ethernet1": 1}, indexes)
+}
+
+func TestQueryTargetIndexesAddressInterfaces(t *testing.T) {
+	w := &scriptedWalker{rowWalker: rowWalker{rows: swA(lldpPort{
+		ifIndex: 3, name: "Ethernet3", ipv4: "192.0.2.11",
+		hears: []lldpHeard{heard("sw-b", chassisB, "Ethernet7")},
+	})}}
+	r, _ := newNeighborRunner(t, neighborPolicy, w)
+
+	entities, read, err := queryNeighbors(t, r)
+	require.NoError(t, err)
+	require.NotNil(t, read)
+	var addr *diode.IPAddress
+	for _, e := range entities {
+		if ip, ok := e.(*diode.IPAddress); ok && ip.GetAddress() == "192.0.2.11/24" {
+			addr = ip
+		}
+	}
+	require.NotNil(t, addr, "the address is sent")
+	ifIndex, ok := read.ifIndexByIP[addr]
+	require.True(t, ok, "the address is indexed")
+	assert.Equal(t, 3, ifIndex)
+}
+
+// A neighbor walk that fails costs the device nothing: it is returned, with
+// the facts of its own walk and no neighbor data, and one warning says why.
+func TestQueryTargetNeighborErrorKeepsTheDevice(t *testing.T) {
+	w := &scriptedWalker{rowWalker: rowWalker{rows: swA()}, script: map[string]walkScript{
+		oidLLDPRemote + "5": {err: errors.New("boom")},
+	}}
+	r, logs := newNeighborRunner(t, neighborPolicy, w)
+
+	entities, read, err := queryNeighbors(t, r)
+	require.NoError(t, err)
+	requireDevice(t, entities, "sw-a")
+	require.NotNil(t, read)
+	assert.False(t, read.lldpRead)
+	assert.Empty(t, read.data.Rem)
+	assert.Nil(t, read.data.LocChassis)
+	assert.Equal(t, "sw-a", read.data.SysName, "the device's own walk is kept")
+	assert.Equal(t, "Ethernet1", read.data.Interfaces[1].Name)
+
+	records := recordsWithMessage(t, logs, neighborWalkFailed)
+	require.Len(t, records, 1)
+	assert.Equal(t, "WARN", records[0]["level"])
+	assert.Equal(t, "boom", records[0]["error"])
+	assert.Equal(t, "192.0.2.1", records[0]["host"])
+}
+
+// A neighbor table cut short is no read: the rows that came are not used.
+func TestQueryTargetNeighborTruncationIsNotRead(t *testing.T) {
+	w := &scriptedWalker{rowWalker: rowWalker{rows: swA()}, script: map[string]walkScript{
+		oidLLDPRemote + "9": {err: snmp.ErrWalkTruncated},
+	}}
+	r, _ := newNeighborRunner(t, neighborPolicy, w)
+
+	entities, read, err := queryNeighbors(t, r)
+	require.NoError(t, err)
+	requireDevice(t, entities, "sw-a")
+	require.NotNil(t, read)
+	assert.False(t, read.lldpRead)
+	assert.Empty(t, read.data.Rem)
+	assert.Nil(t, read.data.LocChassis)
+}
+
+// A panic in the neighbor walk costs the device nothing, and is logged once,
+// with its stack, as a failed neighbor walk.
+func TestQueryTargetNeighborPanicKeepsTheDevice(t *testing.T) {
+	w := &scriptedWalker{rowWalker: rowWalker{rows: swA()}, script: map[string]walkScript{
+		oidLLDP: {panic: true},
+	}}
+	r, logs := newNeighborRunner(t, neighborPolicy, w)
+
+	entities, read, err := queryNeighbors(t, r)
+	require.NoError(t, err)
+	requireDevice(t, entities, "sw-a")
+	require.NotNil(t, read)
+	assert.False(t, read.lldpRead)
+
+	records := recordsWithMessage(t, logs, neighborWalkFailed)
+	require.Len(t, records, 1)
+	assert.Equal(t, "WARN", records[0]["level"])
+	assert.Equal(t, "panic: neighbor walk failure", records[0]["error"])
+	assert.Contains(t, records[0]["stack"], "goroutine")
+	assert.Empty(t, recordsAt(t, logs, "ERROR"), "the panic is logged once")
+}
+
+// A neighbor walk that hangs is given up on while the crawl still has time
+// left, and the device is returned.
+func TestQueryTargetNeighborTimeoutKeepsTheDevice(t *testing.T) {
+	w := &scriptedWalker{rowWalker: rowWalker{rows: swA()}, script: map[string]walkScript{
+		oidLLDP: {block: true},
+	}}
+	r, logs := newNeighborRunner(t, neighborPolicy, w)
+
+	ctx, cancel := context.WithTimeout(r.ctx, 2*time.Second)
+	defer cancel()
+	entities, _, read, err := r.queryTarget(ctx, 0, neighborTarget)
+	require.NoError(t, err)
+	require.NoError(t, ctx.Err(), "the crawl still has time left")
+	requireDevice(t, entities, "sw-a")
+	require.NotNil(t, read)
+	assert.False(t, read.lldpRead)
+	assert.Len(t, recordsWithMessage(t, logs, neighborWalkFailed), 1)
+}
+
+// A policy stopped during the neighbor walk ends the crawl as stopped, not
+// as a failed neighbor walk.
+func TestQueryTargetStoppedDuringNeighborWalk(t *testing.T) {
+	var r *Runner
+	w := &scriptedWalker{rowWalker: rowWalker{rows: swA()}, script: map[string]walkScript{
+		oidLLDP: {
+			before: func() { r.cancel(errPolicyStopped) },
+			err:    errors.New("request timeout (after 0 retries)"),
+		},
+	}}
+	r, logs := newNeighborRunner(t, neighborPolicy, w)
+
+	entities, read, err := queryNeighbors(t, r)
+	require.ErrorIs(t, err, errPolicyStopped)
+	assert.Nil(t, entities)
+	assert.Nil(t, read)
+	assert.Empty(t, recordsWithMessage(t, logs, neighborWalkFailed))
+}
+
+// A device that answers the LLDP walk with nothing has not been read.
+func TestQueryTargetEmptyLLDPIsNotRead(t *testing.T) {
+	w := &scriptedWalker{rowWalker: rowWalker{rows: lldpAgent("sw-a", "", lldpPort{ifIndex: 1, name: "Ethernet1"})}}
+	r, _ := newNeighborRunner(t, neighborPolicy, w)
+
+	entities, read, err := queryNeighbors(t, r)
+	require.NoError(t, err)
+	requireDevice(t, entities, "sw-a")
+	require.NotNil(t, read)
+	assert.False(t, read.lldpRead)
+}
+
+func TestQueryTargetVendorNumbering(t *testing.T) {
+	for sysObjectID, want := range map[string]bool{
+		".1.3.6.1.4.1.2636.1.1.1.2.1": true,
+		".1.3.6.1.4.1.99999.1":        false,
+	} {
+		t.Run(sysObjectID, func(t *testing.T) {
+			rows := swA()
+			rows[oidSysObjectID] = snmp.PDU{Type: gosnmp.ObjectIdentifier, Value: sysObjectID}
+			w := &scriptedWalker{rowWalker: rowWalker{rows: rows}}
+			r, _ := newNeighborRunner(t, neighborPolicy, w)
+
+			_, read, err := queryNeighbors(t, r)
+			require.NoError(t, err)
+			require.NotNil(t, read)
+			assert.Equal(t, want, read.numberIsIfIndex)
+		})
+	}
+}
+
+// A panic while the read is built is one warning and no read.
+func TestReadNeighborsPanicIsOneWarning(t *testing.T) {
+	logs := &lockedBuffer{}
+	r := &Runner{}
+	// An address entity the read cannot follow.
+	read := r.readNeighbors(jsonLogger(logs), nil, nil, false, "", []diode.Entity{(*diode.IPAddress)(nil)}, nil)
+	assert.Nil(t, read)
+	records := recordsWithMessage(t, logs, neighborReadFailed)
+	require.Len(t, records, 1)
+	assert.Equal(t, "WARN", records[0]["level"])
+	assert.Contains(t, records[0]["stack"], "goroutine")
+	assert.Len(t, logRecords(t, logs.String()), 1)
+}
+
+// LLDP objects in the device's own walk are no neighbor read: only a
+// complete neighbor walk reads the device.
+func TestReadNeighborsNeedsTheNeighborWalk(t *testing.T) {
+	oids := mapping.ObjectIDValueMap{
+		oidLLDPLocal + "1.0":      {Value: "4"},
+		oidLLDPLocal + "2.0":      {Value: chassisA},
+		oidLLDPRemote + "4.0.1.1": {Value: "4"},
+		oidLLDPRemote + "5.0.1.1": {Value: chassisB},
+		oidLLDPRemote + "6.0.1.1": {Value: "5"},
+		oidLLDPRemote + "7.0.1.1": {Value: "Ethernet7"},
+	}
+	read := (&Runner{}).readNeighbors(slog.New(slog.DiscardHandler), oids, nil, false, "", nil, nil)
+	require.NotNil(t, read)
+	assert.False(t, read.lldpRead)
+}
+
+// readOfRows is a read of sw-a, whose Ethernet1 hears rows neighbors, each
+// under a system name of its own. It logs as JSON to logs.
+func readOfRows(logs *lockedBuffer, rows int) ([]diode.Entity, *neighborRead) {
+	dev := &diode.Device{Name: diode.String("sw-a")}
+	eth1 := &diode.Interface{Name: diode.String("Ethernet1"), Type: diode.String("1000base-t"), Device: dev}
+	oids := mapping.ObjectIDValueMap{
+		".1.3.6.1.2.1.1.5.0":        {Value: "sw-a"},
+		".1.3.6.1.2.1.2.2.1.2.1":    {Value: "Ethernet1"},
+		".1.3.6.1.2.1.31.1.1.1.1.1": {Value: "Ethernet1"},
+	}
+	lldp := mapping.ObjectIDValueMap{
+		oidLLDPLocal + "1.0":     {Value: "4"},
+		oidLLDPLocal + "2.0":     {Value: rawMAC(chassisA)},
+		oidLLDPLocal + "7.1.2.1": {Value: "5"},
+		oidLLDPLocal + "7.1.3.1": {Value: "Ethernet1"},
+	}
+	for i := range rows {
+		lldp[oidLLDPRemote+"9.0.1."+strconv.Itoa(i+1)] = mapping.Value{Value: fmt.Sprintf("sw-%05d", i)}
+	}
+	entities := []diode.Entity{dev, eth1}
+	read := (&Runner{}).readNeighbors(jsonLogger(logs), oids, lldp, true, "", entities, map[*diode.Interface]int{eth1: 1})
+	return entities, read
+}
+
+// A neighbor table over the row limit is not read: the device goes without
+// cables, as when its neighbors could not be read, and one warning says why.
+func TestNeighborTableOverTheLimitIsNotRead(t *testing.T) {
+	logs := &lockedBuffer{}
+	entities, read := readOfRows(logs, neighbors.MaxRemoteRows+1)
+	require.NotNil(t, read)
+
+	rec, ok := buildNeighborRecord(entities, read)
+	require.True(t, ok)
+	assert.False(t, rec.LLDPRead)
+	assert.Nil(t, rec.ChassisID)
+	assert.Empty(t, rec.Neighbors)
+	assert.Empty(t, rec.Unplaced)
+	require.Len(t, rec.Interfaces, 1, "its port can still be a far end")
+	assert.Nil(t, rec.Interfaces[0].PortID)
+
+	records := recordsWithMessage(t, logs, neighborTableOverLimit)
+	require.Len(t, records, 1)
+	assert.Equal(t, "WARN", records[0]["level"])
+	assert.InDelta(t, neighbors.MaxRemoteRows+1, records[0]["rows"], 0)
+	assert.InDelta(t, neighbors.MaxRemoteRows, records[0]["limit"], 0)
+	assert.Len(t, logRecords(t, logs.String()), 1)
+}
+
+func TestNeighborTableAtTheLimitIsRead(t *testing.T) {
+	logs := &lockedBuffer{}
+	entities, read := readOfRows(logs, neighbors.MaxRemoteRows)
+	require.NotNil(t, read)
+
+	rec, ok := buildNeighborRecord(entities, read)
+	require.True(t, ok)
+	assert.True(t, rec.LLDPRead)
+	assert.NotNil(t, rec.ChassisID)
+	assert.Len(t, rec.Neighbors, neighbors.MaxRemoteRows)
+	assert.Empty(t, logs.String())
+}
+
+// The lines the cable step logs.
+const (
+	cablesLine      = "cables"
+	oneEndLine      = "cable on one end's word"
+	noCableLine     = "neighbor without a cable"
+	cablesRefused   = "cables not accepted"
+	cableStepFailed = "cable step failed; the device was sent without cables"
+)
+
+const (
+	hostA = "192.0.2.1"
+	hostB = "192.0.2.2"
+	macA1 = "00:00:5e:00:53:11"
+	macB7 = "00:00:5e:00:53:27"
+)
+
+// hearsSwB is a row of sw-b's Ethernet7.
+var hearsSwB = heard("sw-b", chassisB, "Ethernet7")
+
+// ethernet1 is sw-a's Ethernet1, hearing the rows it is given.
+func ethernet1(hears ...lldpHeard) lldpPort {
+	return lldpPort{ifIndex: 1, name: "Ethernet1", mac: macA1, hears: hears}
+}
+
+// swB is sw-b, whose Ethernet7 hears sw-a's Ethernet1.
+func swB(ports ...lldpPort) map[string]snmp.PDU {
+	if len(ports) == 0 {
+		ports = []lldpPort{{ifIndex: 7, name: "Ethernet7", mac: macB7, hears: []lldpHeard{heard("sw-a", chassisA, "Ethernet1")}}}
+	}
+	return lldpAgent("sw-b", chassisB, ports...)
+}
+
+// silentSwB is sw-b with LLDP on and nothing heard on its Ethernet7.
+func silentSwB() map[string]snmp.PDU {
+	return swB(lldpPort{ifIndex: 7, name: "Ethernet7", mac: macB7})
+}
+
+// cablePolicy is policy p1 with discover_cables on, a tag in its defaults and
+// authentication. options are more lines under options, targets the entries
+// under targets, each starting with a line break.
+func cablePolicy(options, targets string) string {
+	return `
+policies:
+  p1:
+    config:
+      timeout: 10
+      snmp_timeout: 3
+      snmp_probe_timeout: 1
+      defaults:
+        tags: [lab-cables]
+      options:
+        discover_cables: true` + options + `
+    scope:
+      authentication:
+        protocol_version: SNMPv2c
+        community: example-community
+      targets:` + targets + "\n"
+}
+
+// bothTargets lists sw-a's address, then sw-b's.
+const bothTargets = `
+        - host: 192.0.2.1
+        - host: 192.0.2.2`
+
+// agentsByHost hands each crawl the walker of its host. A test may swap a
+// host's walker between reads, or refuse a community.
+type agentsByHost struct {
+	mu      sync.Mutex
+	walkers map[string]snmp.Walker
+	refused string
+}
+
+func (a *agentsByHost) dial(host string, _ uint16, _ int, _ time.Duration, auth *config.Authentication, _ *slog.Logger) (snmp.Walker, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if auth != nil && a.refused != "" && auth.Community == a.refused {
+		return nil, errors.New("authentication refused")
+	}
+	if w, ok := a.walkers[host]; ok {
+		return w, nil
+	}
+	return nil, fmt.Errorf("no agent at %s", host)
+}
+
+func (a *agentsByHost) set(host string, w snmp.Walker) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.walkers[host] = w
+}
+
+// cableLab is a policy runner over agents picked by host, with a recording
+// client.
+type cableLab struct {
+	t      *testing.T
+	r      *Runner
+	client *recordingClient
+	agents *agentsByHost
+	logs   *lockedBuffer // nil when the lab logs elsewhere
+}
+
+// newCableLab builds the lab of policyYAML over the rows of each host, logging
+// as JSON at debug level.
+func newCableLab(t *testing.T, policyYAML string, rows map[string]map[string]snmp.PDU) *cableLab {
+	t.Helper()
+	logs := &lockedBuffer{}
+	lab := newCableLabLogging(t, policyYAML, rows, jsonLogger(logs))
+	logs.Reset()
+	lab.logs = logs
+	return lab
+}
+
+// newCableLabLogging builds the lab of policyYAML, logging through logger.
+func newCableLabLogging(t *testing.T, policyYAML string, rows map[string]map[string]snmp.PDU, logger *slog.Logger) *cableLab {
+	t.Helper()
+	agents := &agentsByHost{walkers: map[string]snmp.Walker{}}
+	for host, r := range rows {
+		agents.walkers[host] = &rowWalker{rows: r}
+	}
+	client := &recordingClient{}
+	r, _ := newPolicyRunner(t, policyYAML, agents.dial, client, logger)
+	return &cableLab{t: t, r: r, client: client, agents: agents}
+}
+
+// read crawls the policy's target i as its job does, and returns the run it
+// made.
+func (l *cableLab) read(i int) *Run {
+	l.t.Helper()
+	target := l.r.scope.Targets[i]
+	l.r.runWithMetadata(i, target, "")
+	runs := l.r.runStore.GetRunsForTarget("p1", target.Host, target.Port)
+	require.NotEmpty(l.t, runs)
+	return runs[len(runs)-1]
+}
+
+// key is the store key of target i's crawls.
+func (l *cableLab) key(i int) string {
+	return neighborKey(i, l.r.scope.Targets[i])
+}
+
+// recorded returns the batches ingested so far.
+func (c *recordingClient) recorded() [][]diode.Entity {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.batches)
+}
+
+// answeringClient records every request and answers it as answer says; a nil
+// answer accepts it.
+type answeringClient struct {
+	recordingClient
+	answer func([]diode.Entity) (*diodepb.IngestResponse, error)
+}
+
+func (c *answeringClient) Ingest(ctx context.Context, entities []diode.Entity, opts ...diode.IngestOption) (*diodepb.IngestResponse, error) {
+	_, _ = c.recordingClient.Ingest(ctx, entities, opts...)
+	if c.answer == nil {
+		return &diodepb.IngestResponse{}, nil
+	}
+	return c.answer(entities)
+}
+
+func failEveryRequest([]diode.Entity) (*diodepb.IngestResponse, error) {
+	return nil, errors.New("connection refused")
+}
+
+func rejectEveryRequest([]diode.Entity) (*diodepb.IngestResponse, error) {
+	return &diodepb.IngestResponse{Errors: []string{"entity rejected"}}, nil
+}
+
+// rejectCables reports errors for a request that holds a cable, and accepts
+// any other.
+func rejectCables(entities []diode.Entity) (*diodepb.IngestResponse, error) {
+	if len(cablesIn(entities)) > 0 {
+		return &diodepb.IngestResponse{Errors: []string{"cable rejected"}}, nil
+	}
+	return &diodepb.IngestResponse{}, nil
+}
+
+// cablesIn returns the cables among the entities of batches.
+func cablesIn(batches ...[]diode.Entity) []*diode.Cable {
+	var out []*diode.Cable
+	for _, batch := range batches {
+		for _, e := range batch {
+			if c, ok := e.(*diode.Cable); ok {
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+
+// cableWarnings returns the warnings of the neighbor pass and the cable step.
+// The mapper warns on its own about the fixtures' enterprise number.
+func cableWarnings(t *testing.T, logs *lockedBuffer) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, record := range recordsAt(t, logs, "WARN") {
+		switch record["msg"] {
+		case neighborWalkFailed, neighborReadFailed, cablesRefused, cableStepFailed:
+			out = append(out, record)
+		}
+	}
+	return out
+}
+
+// onlyCable requires a batch that holds one cable and nothing else.
+func onlyCable(t *testing.T, batch []diode.Entity) *diode.Cable {
+	t.Helper()
+	require.Len(t, batch, 1)
+	c, ok := batch[0].(*diode.Cable)
+	require.True(t, ok, "%T", batch[0])
+	return c
+}
+
+// endOf returns the interface a cable end holds.
+func endOf(t *testing.T, terms []*diode.GenericObject) *diode.Interface {
+	t.Helper()
+	require.Len(t, terms, 1)
+	iface, ok := terms[0].Object.(*diode.Interface)
+	require.True(t, ok, "%T", terms[0].Object)
+	require.NotNil(t, iface)
+	require.NotNil(t, iface.Device)
+	return iface
+}
+
+// endNames names a cable's two ends as device/port.
+func endNames(t *testing.T, c *diode.Cable) [2]string {
+	t.Helper()
+	name := func(iface *diode.Interface) string {
+		var device string
+		if iface.Device.Name != nil {
+			device = *iface.Device.Name
+		}
+		return device + "/" + iface.GetName()
+	}
+	return [2]string{name(endOf(t, c.ATerminations)), name(endOf(t, c.BTerminations))}
+}
+
+func tagNames(c *diode.Cable) []string {
+	var names []string
+	for _, tag := range c.Tags {
+		names = append(names, tag.GetName())
+	}
+	return names
+}
+
+// The cable of a link goes out with the read that finds it, in a request of its
+// own after the device's, and again with each later read of either end.
+func TestCableSentWithTheSecondRead(t *testing.T) {
+	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
+
+	runA := lab.read(0)
+	assert.Empty(t, cablesIn(lab.client.recorded()...), "sw-b is not read yet")
+
+	runB := lab.read(1)
+	batches := lab.client.recorded()
+	require.Len(t, batches, 3, "sw-a's device, sw-b's device, then the cable")
+	requireDevice(t, batches[0], "sw-a")
+	requireDevice(t, batches[1], "sw-b")
+	assert.Empty(t, cablesIn(batches[:2]...))
+	cable := onlyCable(t, batches[2])
+	assert.Equal(t, [2]string{"sw-a/Ethernet1", "sw-b/Ethernet7"}, endNames(t, cable))
+	assert.Equal(t, []string{"lab-cables"}, tagNames(cable))
+	assert.Equal(t, runB.ID, cable.Metadata["run_id"])
+	for i, run := range []*Run{runA, runB} {
+		assert.Equal(t, RunStatusCompleted, run.Status)
+		assert.Equal(t, len(batches[i]), run.EntityCount, "the device alone")
+	}
+
+	runA2 := lab.read(0)
+	batches = lab.client.recorded()
+	require.Len(t, batches, 5)
+	requireDevice(t, batches[3], "sw-a")
+	again := onlyCable(t, batches[4])
+	assert.Equal(t, cable.ATerminations, again.ATerminations)
+	assert.Equal(t, cable.BTerminations, again.BTerminations)
+	assert.Equal(t, cable.Tags, again.Tags)
+	assert.Equal(t, runA2.ID, again.Metadata["run_id"])
+	assert.Equal(t, RunStatusCompleted, runA2.Status)
+	assert.Equal(t, len(batches[3]), runA2.EntityCount)
+}
+
+// A cable belongs to two targets, so it carries the policy's tags, not those
+// of the target whose read sent it.
+func TestCableTagsAreThePolicys(t *testing.T) {
+	lab := newCableLab(t, cablePolicy("", `
+        - host: 192.0.2.1
+        - host: 192.0.2.2
+          override_defaults:
+            tags: [target-tag]`), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
+
+	lab.read(0)
+	lab.read(1)
+	cables := cablesIn(lab.client.recorded()...)
+	require.Len(t, cables, 1)
+	assert.Equal(t, []string{"lab-cables"}, tagNames(cables[0]))
+}
+
+// Each end keeps the source_match its own target stamped, and never gets the
+// other target's.
+func TestCableEndsKeepTheirOwnSourceMatch(t *testing.T) {
+	sourceMatch := func(id int) diode.Metadata { return diode.Metadata{"netbox_id": id} }
+	ends := func(t *testing.T, targets string) (a, b *diode.Interface) {
+		t.Helper()
+		lab := newCableLab(t, cablePolicy("", targets), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
+		lab.read(0)
+		lab.read(1)
+		cables := cablesIn(lab.client.recorded()...)
+		require.Len(t, cables, 1)
+		a, b = endOf(t, cables[0].ATerminations), endOf(t, cables[0].BTerminations)
+		require.Equal(t, "Ethernet1", a.GetName(), "sw-a's end")
+		require.Equal(t, "Ethernet7", b.GetName(), "sw-b's end")
+		return a, b
+	}
+
+	t.Run("both targets", func(t *testing.T) {
+		a, b := ends(t, `
+        - host: 192.0.2.1
+          netbox_id: 11
+        - host: 192.0.2.2
+          netbox_id: 22`)
+		assert.Equal(t, sourceMatch(11), a.Device.Metadata["source_match"])
+		assert.Equal(t, sourceMatch(22), b.Device.Metadata["source_match"])
+	})
+	t.Run("first target only", func(t *testing.T) {
+		a, b := ends(t, `
+        - host: 192.0.2.1
+          netbox_id: 11
+        - host: 192.0.2.2`)
+		assert.Equal(t, sourceMatch(11), a.Device.Metadata["source_match"])
+		assert.Empty(t, b.Device.Metadata)
+	})
+}
+
+// A cable carries its tags, its run and its ends: any other field would be
+// written over what an operator set.
+func TestCableCarriesNoAttributes(t *testing.T) {
+	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
+	lab.read(0)
+	lab.read(1)
+	cables := cablesIn(lab.client.recorded()...)
+	require.Len(t, cables, 1)
+
+	pc, ok := cables[0].ConvertToProtoMessage().(*diodepb.Cable)
+	require.True(t, ok)
+	assert.Nil(t, pc.Status)
+	assert.Nil(t, pc.Type)
+	assert.Nil(t, pc.Label)
+	assert.Nil(t, pc.Description)
+	for _, end := range []*diode.Interface{endOf(t, cables[0].ATerminations), endOf(t, cables[0].BTerminations)} {
+		assert.NotContains(t, end.Metadata, "run_id")
+		assert.NotContains(t, end.Device.Metadata, "run_id")
+	}
+}
+
+func TestNoCableWhenOptionOff(t *testing.T) {
+	policy := strings.Replace(cablePolicy("", bothTargets), "discover_cables: true", "discover_cables: false", 1)
+	lab := newCableLab(t, policy, map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
+	assert.Nil(t, lab.r.neighborStore)
+
+	assert.Equal(t, RunStatusCompleted, lab.read(0).Status)
+	assert.Equal(t, RunStatusCompleted, lab.read(1).Status)
+	batches := lab.client.recorded()
+	assert.Len(t, batches, 2, "the two devices and nothing else")
+	assert.Empty(t, cablesIn(batches...))
+}
+
+// A link only one end reports gets a cable by default, and none when the
+// policy asks for both ends.
+func TestRequireBothEnds(t *testing.T) {
+	rows := func() map[string]map[string]snmp.PDU {
+		return map[string]map[string]snmp.PDU{
+			hostA: swA(),
+			hostB: lldpAgent("sw-b", "", lldpPort{ifIndex: 7, name: "Ethernet7", mac: macB7}),
+		}
+	}
+	t.Run("default", func(t *testing.T) {
+		lab := newCableLab(t, cablePolicy("", bothTargets), rows())
+		lab.read(0)
+		lab.read(1)
+		assert.Len(t, cablesIn(lab.client.recorded()...), 1)
+	})
+	t.Run("both ends required", func(t *testing.T) {
+		lab := newCableLab(t, cablePolicy("\n        cables_require_both_ends: true", bothTargets), rows())
+		lab.read(0)
+		lab.read(1)
+		assert.Empty(t, cablesIn(lab.client.recorded()...))
+	})
+}
+
+// A device whose neighbor walk failed is sent as today, and its ports can
+// still be the far end of a link another device reports.
+func TestUnreadNeighborDataStillGivesAFarEnd(t *testing.T) {
+	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostB: swB()})
+	lab.agents.set(hostA, &scriptedWalker{rowWalker: rowWalker{rows: swA()}, script: map[string]walkScript{
+		oidLLDP: {err: errors.New("neighbor walk refused")},
+	}})
+
+	runA := lab.read(0)
+	assert.Equal(t, RunStatusCompleted, runA.Status)
+	batches := lab.client.recorded()
+	require.Len(t, batches, 1)
+	requireDevice(t, batches[0], "sw-a")
+	require.Len(t, recordsWithMessage(t, lab.logs, neighborWalkFailed), 1)
+
+	lab.read(1)
+	cables := cablesIn(lab.client.recorded()...)
+	require.Len(t, cables, 1)
+	assert.Equal(t, [2]string{"sw-a/Ethernet1", "sw-b/Ethernet7"}, endNames(t, cables[0]))
+	lines := recordsWithMessage(t, lab.logs, oneEndLine)
+	require.Len(t, lines, 1)
+	assert.Equal(t, neighbors.WhyFarDeviceNotRead, lines[0]["why"])
+}
+
+// A routed port rides nested in its address, or alone in its place, and still
+// gets a cable; its end carries no parent and no primary IP.
+func TestRoutedPortGetsACable(t *testing.T) {
+	for name, options := range map[string]string{
+		"addresses sent":    "",
+		"addresses omitted": "\n        emit_ip_addresses: false",
+	} {
+		t.Run(name, func(t *testing.T) {
+			routed := ethernet1(hearsSwB)
+			routed.ipv4 = hostA
+			lab := newCableLab(t, cablePolicy(options, bothTargets), map[string]map[string]snmp.PDU{hostA: swA(routed), hostB: swB()})
+
+			lab.read(0)
+			if options == "" {
+				batch := lab.client.recorded()[0]
+				for _, e := range batch {
+					if iface, ok := e.(*diode.Interface); ok {
+						assert.NotEqual(t, "Ethernet1", iface.GetName(), "the routed port rides in its address")
+					}
+				}
+				dev := mapping.CurrentDeviceFrom(batch)
+				require.NotNil(t, dev)
+				require.NotNil(t, dev.PrimaryIp4, "the port's address is the device's primary IP")
+			}
+			lab.read(1)
+
+			cables := cablesIn(lab.client.recorded()...)
+			require.Len(t, cables, 1)
+			a := endOf(t, cables[0].ATerminations)
+			assert.Equal(t, [2]string{"sw-a/Ethernet1", "sw-b/Ethernet7"}, endNames(t, cables[0]))
+			assert.Nil(t, a.Parent)
+			assert.Nil(t, a.Device.PrimaryIp4)
+			assert.Nil(t, a.Device.PrimaryIp6)
+		})
+	}
+}
+
+// A port known by its MAC, as some agents give their port IDs, is placed and
+// found by the MAC the device pass walked for it.
+func TestPortsKnownByTheirMACGetACable(t *testing.T) {
+	byMAC := func(mac string) lldpID { return lldpID{subtype: neighbors.PortSubtypeMAC, value: rawMAC(mac)} }
+	portA := ethernet1(lldpHeard{chassis: lldpID{value: chassisB}, port: byMAC(macB7), sysName: "sw-b"})
+	portA.portID = byMAC(macA1)
+	portB := lldpPort{
+		ifIndex: 7, name: "Ethernet7", mac: macB7, portID: byMAC(macB7),
+		hears: []lldpHeard{{chassis: lldpID{value: chassisA}, port: byMAC(macA1), sysName: "sw-a"}},
+	}
+	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: swA(portA), hostB: swB(portB)})
+
+	lab.read(1)
+	lab.logs.Reset()
+	lab.read(0)
+	cables := cablesIn(lab.client.recorded()...)
+	require.Len(t, cables, 1)
+	assert.Equal(t, [2]string{"sw-a/Ethernet1", "sw-b/Ethernet7"}, endNames(t, cables[0]))
+	lines := recordsWithMessage(t, lab.logs, cablesLine)
+	require.Len(t, lines, 1)
+	assert.InDelta(t, 0, lines[0]["one_end"], 0, "both ends report the link")
+}
+
+// A read that does not complete takes its record out of the store, so a later
+// read of the other end sends no cable to it.
+func TestRecordRemovedWhenRunDoesNotComplete(t *testing.T) {
+	// bothRead reads sw-a, then sw-b, which sends the cable.
+	bothRead := func(t *testing.T) *cableLab {
+		t.Helper()
+		lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
+		lab.read(0)
+		lab.read(1)
+		require.Len(t, cablesIn(lab.client.recorded()...), 1)
+		return lab
+	}
+	// readAAgain reads sw-a with a client that accepts, which must send no cable.
+	readAAgain := func(t *testing.T, lab *cableLab) {
+		t.Helper()
+		accepting := &recordingClient{}
+		lab.r.client = accepting
+		assert.Equal(t, RunStatusCompleted, lab.read(0).Status)
+		batches := accepting.recorded()
+		require.NotEmpty(t, batches)
+		assert.Empty(t, cablesIn(batches...))
+	}
+
+	t.Run("the walks fail", func(t *testing.T) {
+		lab := bothRead(t)
+		lab.agents.set(hostB, failingWalker{})
+		assert.Equal(t, RunStatusFailed, lab.read(1).Status)
+		readAAgain(t, lab)
+	})
+	for name, answer := range map[string]func([]diode.Entity) (*diodepb.IngestResponse, error){
+		"the request fails":      failEveryRequest,
+		"the request has errors": rejectEveryRequest,
+	} {
+		t.Run(name, func(t *testing.T) {
+			lab := bothRead(t)
+			client := &answeringClient{answer: answer}
+			lab.r.client = client
+			assert.Equal(t, RunStatusFailed, lab.read(1).Status)
+			batches := client.recorded()
+			require.NotEmpty(t, batches, "sw-b's device was offered")
+			assert.Empty(t, cablesIn(batches...))
+			readAAgain(t, lab)
+		})
+	}
+}
+
+// Diode refusing the cables costs the device nothing, and keeps the record:
+// the next read of the other end sends the cable.
+func TestRefusedCablesKeepTheDevice(t *testing.T) {
+	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: swA(), hostB: silentSwB()})
+	client := &answeringClient{answer: rejectCables}
+	lab.r.client = client
+
+	lab.read(0)
+	lab.logs.Reset()
+	run := lab.read(1)
+	assert.Equal(t, RunStatusCompleted, run.Status)
+	assert.Len(t, cablesIn(client.recorded()...), 1, "the cable was offered")
+
+	refused := recordsWithMessage(t, lab.logs, cablesRefused)
+	require.Len(t, refused, 1)
+	assert.Equal(t, "WARN", refused[0]["level"])
+	assert.InDelta(t, 1, refused[0]["cables"], 0)
+	assert.Contains(t, refused[0]["error"], "cable rejected")
+	lines := recordsWithMessage(t, lab.logs, cablesLine)
+	require.Len(t, lines, 1)
+	assert.InDelta(t, 0, lines[0]["sent"], 0)
+	assert.InDelta(t, 0, lines[0]["one_end"], 0)
+	assert.Empty(t, recordsWithMessage(t, lab.logs, oneEndLine))
+
+	accepting := &recordingClient{}
+	lab.r.client = accepting
+	lab.read(0)
+	cables := cablesIn(accepting.recorded()...)
+	require.Len(t, cables, 1, "sw-b's record was kept")
+	assert.Equal(t, [2]string{"sw-a/Ethernet1", "sw-b/Ethernet7"}, endNames(t, cables[0]))
+}
+
+// A stop during the device's request completes its run, and nothing more is
+// stored or sent.
+func TestStopDuringIngestSendsNoCable(t *testing.T) {
+	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
+	lab.read(0)
+	lab.logs.Reset()
+
+	client := &answeringClient{answer: func(entities []diode.Entity) (*diodepb.IngestResponse, error) {
+		for _, e := range entities {
+			if d, ok := e.(*diode.Device); ok && d.GetName() != nil && *d.GetName() == "sw-b" {
+				lab.r.cancel(errPolicyStopped)
+			}
+		}
+		return &diodepb.IngestResponse{}, nil
+	}}
+	lab.r.client = client
+	run := lab.read(1)
+
+	assert.Equal(t, RunStatusCompleted, run.Status)
+	batches := client.recorded()
+	require.NotEmpty(t, batches)
+	requireDevice(t, batches[0], "sw-b")
+	assert.Empty(t, cablesIn(batches...))
+	assert.Empty(t, cableWarnings(t, lab.logs))
+	assert.Empty(t, recordsWithMessage(t, lab.logs, cablesLine))
+	assert.Empty(t, lab.r.neighborStore.Match(lab.key(1)), "sw-b hears sw-a, but nothing was stored")
+}
+
+// Cables Diode took while the policy stopped were sent, and are logged; a
+// refusal during the stop is not reported.
+func TestStopDuringTheCableRequest(t *testing.T) {
+	for name, accept := range map[string]bool{"accepted": true, "refused": false} {
+		t.Run(name, func(t *testing.T) {
+			lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
+			lab.read(0)
+			lab.logs.Reset()
+			client := &answeringClient{answer: func(entities []diode.Entity) (*diodepb.IngestResponse, error) {
+				if len(cablesIn(entities)) == 0 {
+					return &diodepb.IngestResponse{}, nil
+				}
+				lab.r.cancel(errPolicyStopped)
+				if accept {
+					return &diodepb.IngestResponse{}, nil
+				}
+				return nil, errors.New("connection refused")
+			}}
+			lab.r.client = client
+
+			assert.Equal(t, RunStatusCompleted, lab.read(1).Status)
+			assert.Len(t, cablesIn(client.recorded()...), 1)
+			assert.Empty(t, cableWarnings(t, lab.logs))
+			lines := recordsWithMessage(t, lab.logs, cablesLine)
+			if !accept {
+				assert.Empty(t, lines)
+				return
+			}
+			require.Len(t, lines, 1)
+			assert.InDelta(t, 1, lines[0]["sent"], 0)
+		})
+	}
+}
+
+// A stop while the store matches the record sends nothing and logs nothing.
+func TestStopDuringTheStoreStepSendsNoCable(t *testing.T) {
+	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{
+		hostA: swA(ethernet1(hearsSwB, heard("sw-b", chassisB, "Ethernet9.1"))),
+		hostB: swB(),
+	})
+	var asked atomic.Bool
+	lab.r.neighborStore = neighbors.NewStore(func(name string) string {
+		if name == "Ethernet9.1" {
+			asked.Store(true)
+			lab.r.cancel(errPolicyStopped)
+		}
+		return ""
+	}, neighbors.Options{})
+
+	lab.read(1)
+	require.False(t, asked.Load())
+	lab.logs.Reset()
+	before := len(lab.client.recorded())
+	run := lab.read(0)
+
+	assert.True(t, asked.Load(), "the store asked for the parent while it built the link")
+	assert.Equal(t, RunStatusCompleted, run.Status)
+	after := lab.client.recorded()[before:]
+	requireDevice(t, slices.Concat(after...), "sw-a")
+	assert.Empty(t, cablesIn(after...))
+	assert.Empty(t, cableWarnings(t, lab.logs))
+	assert.Empty(t, recordsWithMessage(t, lab.logs, cablesLine))
+}
+
+// A crawl that fails with one entry's credentials leaves alone what another
+// entry's crawl of the same host stored.
+func TestFailingEntryKeepsAnotherEntrysRecord(t *testing.T) {
+	lab := newCableLab(t, cablePolicy("", `
+        - host: 192.0.2.1
+        - host: 192.0.2.2
+        - host: 192.0.2.2
+          authentication:
+            protocol_version: SNMPv2c
+            community: refused-community`), map[string]map[string]snmp.PDU{hostA: swA(), hostB: silentSwB()})
+	lab.agents.refused = "refused-community"
+
+	assert.Equal(t, RunStatusCompleted, lab.read(1).Status)
+	assert.Equal(t, RunStatusFailed, lab.read(2).Status)
+	lab.read(0)
+	cables := cablesIn(lab.client.recorded()...)
+	require.Len(t, cables, 1)
+	assert.Equal(t, [2]string{"sw-a/Ethernet1", "sw-b/Ethernet7"}, endNames(t, cables[0]))
+}
+
+// Two entries that crawl one host store two copies of one device, which count
+// once.
+func TestHostListedTwiceGetsOneCable(t *testing.T) {
+	lab := newCableLab(t, cablePolicy("", bothTargets+`
+        - host: 192.0.2.2`), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
+
+	assert.Equal(t, RunStatusCompleted, lab.read(1).Status)
+	assert.Equal(t, RunStatusCompleted, lab.read(2).Status)
+	lab.logs.Reset()
+	before := len(lab.client.recorded())
+	lab.read(0)
+
+	assert.Len(t, cablesIn(lab.client.recorded()[before:]...), 1)
+	lines := recordsWithMessage(t, lab.logs, cablesLine)
+	require.Len(t, lines, 1)
+	assert.InDelta(t, 1, lines[0]["sent"], 0)
+	assert.InDelta(t, 0, lines[0]["one_end"], 0)
+}
+
+func TestCableLogLine(t *testing.T) {
+	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{
+		hostA: swA(ethernet1(hearsSwB), lldpPort{
+			ifIndex: 2, name: "Ethernet2", mac: "00:00:5e:00:53:12",
+			hears: []lldpHeard{heard("sw-z", "00:00:5e:00:53:09", "Ethernet3")},
+		}),
+		hostB: swB(),
+	})
+	lab.read(1)
+	lab.logs.Reset()
+	lab.read(0)
+
+	lines := recordsWithMessage(t, lab.logs, cablesLine)
+	require.Len(t, lines, 1)
+	line := lines[0]
+	assert.Equal(t, "INFO", line["level"])
+	assert.InDelta(t, 1, line["sent"], 0)
+	assert.InDelta(t, 0, line["one_end"], 0)
+	assert.InDelta(t, 1, line["no_cable_device_not_found"], 0)
+	// logRecords fails a key a record carries twice.
+	assert.Equal(t, "p1", line["policy"])
+	assert.Equal(t, hostA, line["host"])
+	assert.InDelta(t, 161, line["port"], 0)
+	assert.InDelta(t, 1, line["entry"], 0)
+
+	without := recordsWithMessage(t, lab.logs, noCableLine)
+	require.Len(t, without, 1)
+	assert.Equal(t, "DEBUG", without[0]["level"])
+	assert.Equal(t, "Ethernet2", without[0]["local_port"])
+	assert.Equal(t, neighbors.ReasonDeviceNotFound, without[0]["reason"])
+	assert.Equal(t, "00005e005309", without[0]["chassis_id"])
+	assert.Equal(t, []any{"Ethernet3"}, without[0]["port_ids"])
+	assert.Equal(t, []any{"sw-z"}, without[0]["system_names"])
+	assert.Empty(t, recordsWithMessage(t, lab.logs, oneEndLine), "the link is confirmed by both ends")
+}
+
+// keptLogs is a slog handler that keeps each record's attributes as given:
+// the JSON handler would repair bad bytes before a test saw them.
+type keptLogs struct {
+	mu      *sync.Mutex
+	records *[]keptRecord
+	attrs   []slog.Attr
+}
+
+type keptRecord struct {
+	msg   string
+	attrs []slog.Attr
+}
+
+func newKeptLogs() *keptLogs {
+	return &keptLogs{mu: &sync.Mutex{}, records: &[]keptRecord{}}
+}
+
+func (h *keptLogs) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *keptLogs) Handle(_ context.Context, r slog.Record) error {
+	attrs := slices.Clone(h.attrs)
+	r.Attrs(func(a slog.Attr) bool {
+		attrs = append(attrs, a)
+		return true
+	})
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	*h.records = append(*h.records, keptRecord{msg: r.Message, attrs: attrs})
+	return nil
+}
+
+func (h *keptLogs) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &keptLogs{mu: h.mu, records: h.records, attrs: append(slices.Clone(h.attrs), attrs...)}
+}
+
+// WithGroup keeps no group: no line these tests read uses one.
+func (h *keptLogs) WithGroup(string) slog.Handler { return h }
+
+func (h *keptLogs) withMessage(msg string) []keptRecord {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []keptRecord
+	for _, r := range *h.records {
+		if r.msg == msg {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// value returns the value of the record's attribute key.
+func (r keptRecord) value(t *testing.T, key string) slog.Value {
+	t.Helper()
+	for _, a := range r.attrs {
+		if a.Key == key {
+			return a.Value.Resolve()
+		}
+	}
+	require.Failf(t, "no attribute", "%q has no %q", r.msg, key)
+	return slog.Value{}
+}
+
+// Text a neighbor sent is logged as valid UTF-8 without control characters,
+// whatever bytes it holds.
+func TestNeighborTextIsLoggedSafely(t *testing.T) {
+	const badName = "sw-\x01z\xff"
+	kept := newKeptLogs()
+	lab := newCableLabLogging(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{
+		hostA: swA(ethernet1(hearsSwB), lldpPort{
+			ifIndex: 2, name: "Ethernet2", mac: "00:00:5e:00:53:12",
+			hears: []lldpHeard{{
+				chassis: lldpID{subtype: 7, value: "\x01\x02\xff"},
+				port:    lldpID{subtype: 7, value: "\x03\xff"},
+				sysName: badName,
+			}},
+		}),
+		hostB: silentSwB(),
+	}, slog.New(kept))
+	lab.read(1)
+	lab.read(0)
+
+	var lines []keptRecord
+	for _, msg := range []string{cablesLine, oneEndLine, noCableLine} {
+		found := kept.withMessage(msg)
+		require.NotEmpty(t, found, "a %q line", msg)
+		lines = append(lines, found...)
+	}
+	for _, line := range lines {
+		for _, a := range line.attrs {
+			var texts []string
+			switch v := a.Value.Resolve(); v.Kind() {
+			case slog.KindString:
+				texts = []string{v.String()}
+			case slog.KindAny:
+				if s, ok := v.Any().([]string); ok {
+					texts = s
+				}
+			}
+			for _, s := range texts {
+				assert.True(t, utf8.ValidString(s), "%s %s: %q", line.msg, a.Key, s)
+				assert.Equal(t, -1, strings.IndexFunc(s, unicode.IsControl), "%s %s: %q", line.msg, a.Key, s)
+			}
+		}
+	}
+
+	without := kept.withMessage(noCableLine)
+	require.Len(t, without, 1)
+	assert.Equal(t, "0102ff", without[0].value(t, "chassis_id").String())
+	assert.Contains(t, without[0].value(t, "port_ids").Any(), "03ff")
+	assert.Contains(t, without[0].value(t, "system_names").Any(), strconv.Quote(badName))
+}
+
+// A device the read cannot name gets no record: no sysName, no netbox_id.
+func TestDeviceWithoutIdentityGetsNoRecord(t *testing.T) {
+	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{
+		hostA: swA(),
+		hostB: lldpAgent("", chassisB, lldpPort{
+			ifIndex: 7, name: "Ethernet7", mac: macB7,
+			hears: []lldpHeard{heard("sw-a", chassisA, "Ethernet1")},
+		}),
+	})
+	lab.read(0)
+	assert.Equal(t, RunStatusCompleted, lab.read(1).Status)
+
+	assert.Empty(t, cablesIn(lab.client.recorded()...))
+	assert.Empty(t, lab.r.neighborStore.Match(lab.key(1)))
+}
+
+// A device that gave no sysName has no name of its own: one on its entity was
+// made from a template, so its interfaces stay out.
+func TestRecordLeavesOutNamesTheDeviceDidNotGive(t *testing.T) {
+	member := &diode.Device{Name: diode.String("-2")}
+	iface := &diode.Interface{Name: diode.String("Ethernet1"), Type: diode.String("1000base-t"), Device: member}
+	read := func(sysName string) *neighborRead {
+		return &neighborRead{
+			data: neighbors.SNMPData{
+				SysName:    sysName,
+				Interfaces: map[int]neighbors.WalkedInterface{1: {Descr: "Ethernet1", Name: "Ethernet1"}},
+			},
+			ifIndexByIface: map[*diode.Interface]int{iface: 1},
+			ifIndexByIP:    map[*diode.IPAddress]int{},
+		}
+	}
+	entities := []diode.Entity{member, iface}
+
+	_, ok := buildNeighborRecord(entities, read(""))
+	assert.False(t, ok)
+
+	rec, ok := buildNeighborRecord(entities, read("sw-a"))
+	require.True(t, ok)
+	require.Len(t, rec.Interfaces, 1)
+	assert.Equal(t, "Ethernet1", rec.Interfaces[0].Name)
+	assert.Equal(t, mapping.DeviceKey(member), rec.Interfaces[0].Device)
+}
+
+func TestRecordSkipsInterfacesWithoutNameOrType(t *testing.T) {
+	dev := &diode.Device{Name: diode.String("sw-a")}
+	bare := &diode.Interface{}
+	untyped := &diode.Interface{Name: diode.String("Ethernet2"), Device: dev}
+	typed := &diode.Interface{Name: diode.String("Ethernet1"), Type: diode.String("1000base-t"), Device: dev}
+	read := &neighborRead{
+		data:           neighbors.SNMPData{SysName: "sw-a"},
+		ifIndexByIface: map[*diode.Interface]int{typed: 1, untyped: 2, bare: 3},
+		ifIndexByIP:    map[*diode.IPAddress]int{},
+	}
+
+	var rec neighbors.Record
+	var ok bool
+	require.NotPanics(t, func() { rec, ok = buildNeighborRecord([]diode.Entity{dev, typed, untyped, bare}, read) })
+	require.True(t, ok)
+	var names []string
+	for _, f := range rec.Interfaces {
+		names = append(names, f.Name)
+	}
+	assert.Equal(t, []string{"Ethernet1"}, names)
+}
+
+// stackRead is a read of a stack of two members, each with no name of its
+// own: Ethernet1 on the first, Ethernet2 and its sub-interface on the second.
+// Ethernet1 hears sw-b; one row has a port number nothing places and one has
+// an index of one part. want is the record the read gives. Every call builds
+// everything afresh.
+func stackRead() (entities []diode.Entity, read *neighborRead, want neighbors.Record) {
+	member1 := &diode.Device{AssetTag: diode.String("A1")}
+	member2 := &diode.Device{AssetTag: diode.String("A2")}
+	eth1 := &diode.Interface{Name: diode.String("Ethernet1"), Type: diode.String("1000base-t"), Device: member1}
+	eth2 := &diode.Interface{Name: diode.String("Ethernet2"), Type: diode.String("1000base-t"), Device: member2}
+	sub := &diode.Interface{
+		Name: diode.String("Ethernet2.10"), Type: diode.String("virtual"), Device: member2,
+		Parent: &diode.Interface{Name: diode.String("Ethernet2"), Device: member2},
+	}
+	entities = []diode.Entity{member1, member2, eth1, eth2, sub}
+
+	chassis := func(mac string) *neighbors.ID {
+		return &neighbors.ID{Subtype: neighbors.ChassisSubtypeMAC, Value: rawMAC(mac)}
+	}
+	portName := func(name string) *neighbors.ID {
+		return &neighbors.ID{Subtype: neighbors.PortSubtypeInterfaceName, Value: name}
+	}
+	read = &neighborRead{
+		data: neighbors.SNMPData{
+			SysName: "sw-a",
+			Interfaces: map[int]neighbors.WalkedInterface{
+				1: {Descr: "port 1", Name: "Ethernet1", MAC: "00005e005311"},
+				2: {Descr: "Ethernet2", Name: "Ethernet2", MAC: "00005e005312"},
+				3: {Descr: "Ethernet2.10", Name: "Ethernet2.10"},
+			},
+			BasePorts:  map[int]int{},
+			LocChassis: chassis(chassisA),
+			LocPorts:   map[int]neighbors.ID{1: *portName("Ethernet1")},
+			Rem: []neighbors.RemRow{
+				{Index: "0.1.1", PortNum: 1, HasPortNum: true, Chassis: chassis(chassisB), Port: portName("Ethernet7"), PortDesc: "uplink", SysName: "sw-b"},
+				{Index: "0.9.1", PortNum: 9, HasPortNum: true, Chassis: chassis("00:00:5e:00:53:03"), SysName: "sw-c"},
+				{Index: "5", SysName: "sw-d"},
+			},
+		},
+		lldpRead:       true,
+		ifIndexByIface: map[*diode.Interface]int{eth1: 1, eth2: 2, sub: 3},
+		ifIndexByIP:    map[*diode.IPAddress]int{},
+	}
+	want = neighbors.Record{
+		Names:     []string{"sw-a"},
+		ChassisID: chassis(chassisA),
+		LLDPRead:  true,
+		Interfaces: []neighbors.Interface{
+			{Device: "tag:A1", Name: "Ethernet1", AltNames: []string{"port 1"}, Type: "1000base-t", MAC: "00005e005311", PortID: portName("Ethernet1"), Payload: mapping.CableEnd(eth1)},
+			{Device: "tag:A2", Name: "Ethernet2", Type: "1000base-t", MAC: "00005e005312", Payload: mapping.CableEnd(eth2)},
+			{Device: "tag:A2", Name: "Ethernet2.10", Type: "virtual", Parent: "Ethernet2"},
+		},
+		Neighbors: []neighbors.Neighbor{
+			{LocalPort: "Ethernet1", LocalDevice: "tag:A1", ChassisID: chassis(chassisB), SystemName: "sw-b", PortID: portName("Ethernet7"), PortDesc: "uplink"},
+		},
+		Unplaced: []neighbors.Neighbor{
+			{ChassisID: chassis("00:00:5e:00:53:03"), SystemName: "sw-c"},
+			{SystemName: "sw-d"},
+		},
+	}
+	return entities, read, want
+}
+
+func TestBuildNeighborRecord(t *testing.T) {
+	t.Run("read", func(t *testing.T) {
+		entities, read, want := stackRead()
+		rec, ok := buildNeighborRecord(entities, read)
+		require.True(t, ok)
+		assert.Equal(t, want, rec)
+	})
+
+	// The neighbor pass decides, not what the device pass left in the data: a
+	// mapping may walk LLDP columns there while the pass itself failed.
+	t.Run("not read", func(t *testing.T) {
+		entities, read, _ := stackRead()
+		read.lldpRead = false
+		require.NotEmpty(t, read.data.Rem)
+		require.NotEmpty(t, read.data.LocPorts)
+		require.NotNil(t, read.data.LocChassis)
+
+		rec, ok := buildNeighborRecord(entities, read)
+		require.True(t, ok)
+		assert.False(t, rec.LLDPRead)
+		assert.Nil(t, rec.ChassisID)
+		assert.Empty(t, rec.Neighbors)
+		assert.Empty(t, rec.Unplaced)
+		assert.Equal(t, []string{"sw-a"}, rec.Names)
+		require.Len(t, rec.Interfaces, 3, "its ports can still be a far end")
+		for _, f := range rec.Interfaces {
+			assert.Nil(t, f.PortID, f.Name)
+		}
+	})
+}
+
+// The store keeps the record it is given, so each build makes one that shares
+// no slice and no ID with the read or with another build.
+func TestNeighborRecordSharesNothingWithTheRead(t *testing.T) {
+	entities, read, want := stackRead()
+	first, ok := buildNeighborRecord(entities, read)
+	require.True(t, ok)
+	second, ok := buildNeighborRecord(entities, read)
+	require.True(t, ok)
+
+	first.Names[0] = "changed"
+	first.ChassisID.Value = "changed"
+	first.Interfaces[0].AltNames[0] = "changed"
+	first.Interfaces[0].PortID.Value = "changed"
+	first.Neighbors[0].ChassisID.Value = "changed"
+	first.Neighbors[0].PortID.Value = "changed"
+	first.Unplaced[0].ChassisID.Value = "changed"
+
+	assert.Equal(t, want, second)
+	third, ok := buildNeighborRecord(entities, read)
+	require.True(t, ok)
+	assert.Equal(t, want, third)
+	_, fresh, _ := stackRead()
+	assert.Equal(t, fresh.data, read.data)
+}
+
+// A panic in the cable step is one warning; the device was already sent and
+// its run stays completed, and its record goes.
+func TestCablePanicKeepsTheDevice(t *testing.T) {
+	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{
+		hostA: swA(ethernet1(heard("sw-b", chassisB, "Ethernet9.1"))),
+		hostB: swB(),
+	})
+	lab.r.neighborStore = neighbors.NewStore(func(name string) string {
+		if name == "Ethernet9.1" {
+			panic("parent name failure")
+		}
+		return ""
+	}, neighbors.Options{})
+
+	lab.read(1)
+	require.Empty(t, recordsWithMessage(t, lab.logs, cableStepFailed))
+	run := lab.read(0)
+
+	assert.Equal(t, RunStatusCompleted, run.Status)
+	batches := lab.client.recorded()
+	require.Len(t, batches, 2)
+	requireDevice(t, batches[1], "sw-a")
+	assert.Empty(t, cablesIn(batches...))
+	failed := recordsWithMessage(t, lab.logs, cableStepFailed)
+	require.Len(t, failed, 1)
+	assert.Equal(t, "WARN", failed[0]["level"])
+	assert.Equal(t, "panic: parent name failure", failed[0]["error"])
+	assert.Contains(t, failed[0]["stack"], "goroutine")
+	assert.Empty(t, lab.r.neighborStore.Match(lab.key(0)))
+}

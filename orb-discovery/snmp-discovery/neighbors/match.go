@@ -1,0 +1,1112 @@
+package neighbors
+
+import (
+	"cmp"
+	"slices"
+	"strings"
+)
+
+// How a link was confirmed.
+const (
+	// ConfirmedBothEnds is a link both of whose ports report the other.
+	ConfirmedBothEnds = "both_ends"
+	// ConfirmedOneEnd is a link only one of whose ports reports the other.
+	ConfirmedOneEnd = "one_end"
+)
+
+// Why a one-end link has no word from its far port.
+const (
+	// WhyFarPortSilent is a far port that reports no neighbor.
+	WhyFarPortSilent = "far_port_silent"
+	// WhyFarDeviceNotRead is a far device whose neighbors were not read.
+	WhyFarDeviceNotRead = "far_device_not_read"
+	// WhyFarDeviceUnplaced is a far device with neighbors on ports it did not send.
+	WhyFarDeviceUnplaced = "far_device_unplaced"
+)
+
+// Why a neighbor gets no cable.
+const (
+	// ReasonSeveralNeighbors is a port that reports more than one neighbor.
+	ReasonSeveralNeighbors = "several_neighbors"
+	// ReasonLocalPortNotSent is a neighbor heard on a port that leads to no port sent.
+	ReasonLocalPortNotSent = "local_port_not_sent"
+	// ReasonDeviceNotFound is a neighbor no stored device answers to.
+	ReasonDeviceNotFound = "device_not_found"
+	// ReasonChassisIDMismatch is a neighbor whose name finds only devices that gave another chassis ID.
+	ReasonChassisIDMismatch = "chassis_id_mismatch"
+	// ReasonDeviceAmbiguous is a neighbor that more than one device answers to.
+	ReasonDeviceAmbiguous = "device_ambiguous"
+	// ReasonPortNotFound is a neighbor whose port the far device does not have.
+	ReasonPortNotFound = "port_not_found"
+	// ReasonPortAmbiguous is a neighbor whose port could be more than one.
+	ReasonPortAmbiguous = "port_ambiguous"
+	// ReasonContradicted is a link the far port's own neighbors deny, or, when
+	// the far port hears none, another row that puts one of its ports elsewhere.
+	ReasonContradicted = "contradicted"
+	// ReasonPortClaimedTwice is a link one of whose ports another link also takes.
+	ReasonPortClaimedTwice = "port_claimed_twice"
+	// ReasonNotConfirmed is a link on one end's word that needed the other's.
+	ReasonNotConfirmed = "not_confirmed"
+	// ReasonSelf is a neighbor that leads back to the port it was heard on.
+	ReasonSelf = "self"
+)
+
+// Result is what the store says about one record.
+type Result struct {
+	Links   []Link    // links that get a cable and have an end on an interface of this record
+	NoCable []NoCable // this record's neighbors that get none, one entry each
+}
+
+// End is one end of a link.
+type End struct {
+	Device  string
+	Port    string
+	Payload any
+}
+
+// Link is a cable between two ports.
+type Link struct {
+	A, B      End    // ordered by Device, then Port, as strings
+	Confirmed string // ConfirmedBothEnds or ConfirmedOneEnd
+	Why       string // for one end: WhyFarPortSilent, WhyFarDeviceNotRead, WhyFarDeviceUnplaced
+}
+
+// Heard is one cleaned neighbor: the rows of one chassis on one port.
+type Heard struct {
+	ChassisID   *ID
+	SystemNames []string
+	PortIDs     []ID
+	PortDescs   []string
+}
+
+// NoCable is a neighbor that gets no cable, and why.
+type NoCable struct {
+	LocalPort string // as collected; "" for a neighbor the backend did not place
+	Heard     Heard
+	Reason    string
+}
+
+// port identifies an interface across records.
+type port struct{ device, name string }
+
+func portOf(rec *Record, i int) port {
+	return port{rec.Interfaces[i].Device, rec.Interfaces[i].Name}
+}
+
+// rowRef names one row of a stored record.
+type rowRef struct {
+	key      string
+	i        int
+	unplaced bool
+}
+
+// neighbor is one cleaned neighbor and the rows it was made of.
+type neighbor struct {
+	first  Neighbor
+	rows   []rowRef
+	heard  Heard
+	placed bool // heard on a port; else refused as local_port_not_sent
+	port   port
+	far    *farEnd
+	// What heard already holds, so that adding a row costs the same however
+	// many came before it.
+	names, descs map[string]struct{}
+	portIDs      map[ID]struct{}
+}
+
+func newNeighbor(first Neighbor) *neighbor {
+	return &neighbor{first: first, heard: Heard{ChassisID: first.ChassisID}}
+}
+
+// dropped is a row that names nothing to look for.
+func dropped(row Neighbor) bool {
+	return row.ChassisID == nil && row.SystemName == ""
+}
+
+// neighborList is the neighbors of one port, or of a record's rows on no
+// port, in the order rows started them. A row finds the neighbor it joins by
+// map, so cleaning is linear in the rows.
+type neighborList struct {
+	ns      []*neighbor
+	byID    chassisIndex           // those with a chassis ID
+	byEqual map[noIDRow]*equalRows // those without one, by their first row
+}
+
+// start adds a neighbor that a row of the record key started.
+func (l *neighborList) start(n *neighbor, key string) {
+	at := len(l.ns)
+	l.ns = append(l.ns, n)
+	if n.heard.ChassisID != nil {
+		l.byID.file(*n.heard.ChassisID, at)
+		return
+	}
+	row := noIDRowOf(n.first)
+	if l.byEqual == nil {
+		l.byEqual = map[noIDRow]*equalRows{}
+	}
+	b := l.byEqual[row]
+	if b == nil {
+		b = &equalRows{key: key}
+		l.byEqual[row] = b
+	}
+	b.at = append(b.at, at)
+}
+
+// sameChassis returns the first neighbor whose first row has the row's chassis ID.
+func (l *neighborList) sameChassis(row Neighbor) *neighbor {
+	if row.ChassisID == nil {
+		return nil
+	}
+	if at, ok := l.byID.first(*row.ChassisID); ok {
+		return l.ns[at]
+	}
+	return nil
+}
+
+// joinable returns the neighbor of a port a row of the record key joins. A
+// row without a chassis ID joins only an equal row of another record: two
+// records of one device report the same neighbor, while one record reporting
+// it twice has two.
+func (l *neighborList) joinable(key string, row Neighbor) *neighbor {
+	if row.ChassisID != nil {
+		return l.sameChassis(row)
+	}
+	if b := l.byEqual[noIDRowOf(row)]; b != nil {
+		if at, ok := b.take(key); ok {
+			return l.ns[at]
+		}
+	}
+	return nil
+}
+
+// noIDRow is what two rows without a chassis ID must share to be equal.
+type noIDRow struct {
+	systemName, portDesc string
+	hasPortID            bool
+	portID               ID
+}
+
+func noIDRowOf(row Neighbor) noIDRow {
+	r := noIDRow{systemName: row.SystemName, portDesc: row.PortDesc}
+	if row.PortID != nil {
+		r.hasPortID, r.portID = true, *row.PortID
+	}
+	return r
+}
+
+// equalRows are the neighbors that equal rows without a chassis ID started,
+// by their place in the list. Rows come record by record, and the rows of one
+// record join them in order, one each, among those started before it.
+type equalRows struct {
+	at          []int
+	key         string // the record whose rows are being joined
+	next, until int    // at[next:until] have no row of key yet
+}
+
+func (b *equalRows) take(key string) (int, bool) {
+	if b.key != key {
+		b.key, b.next, b.until = key, 0, len(b.at)
+	}
+	if b.next == b.until {
+		return 0, false
+	}
+	b.next++
+	return b.at[b.next-1], true
+}
+
+// chassisIndex finds the first of a list's neighbors whose chassis ID SameID
+// calls the same as a row's. No one key does: (7,"x") and (8,"x") are each
+// the same as (0,"x"), not as each other. Two IDs that are not None are the
+// same when their values are equal and their subtypes are equal or one is 0,
+// or when both are the same MAC; each map keeps the first place filed under it.
+type chassisIndex struct {
+	exact map[ID]int     // by subtype and value
+	value map[string]int // by value, any subtype: what an ID without a subtype finds
+	bare  map[string]int // by value, without a subtype: what an ID with one finds
+	mac   map[string]int // by MAC
+}
+
+func (x *chassisIndex) file(id ID, at int) {
+	if id.None(ChassisSubtypeMAC) {
+		return
+	}
+	if x.exact == nil {
+		x.exact, x.value, x.bare, x.mac = map[ID]int{}, map[string]int{}, map[string]int{}, map[string]int{}
+	}
+	fileFirst(x.exact, id, at)
+	fileFirst(x.value, id.Value, at)
+	if id.Subtype == 0 {
+		fileFirst(x.bare, id.Value, at)
+	}
+	if mac, ok := id.MAC(ChassisSubtypeMAC); ok {
+		fileFirst(x.mac, mac, at)
+	}
+}
+
+func (x *chassisIndex) first(id ID) (int, bool) {
+	if id.None(ChassisSubtypeMAC) {
+		return 0, false
+	}
+	found, ok := 0, false
+	look := func(at int, has bool) {
+		if has && (!ok || at < found) {
+			found, ok = at, true
+		}
+	}
+	if id.Subtype == 0 {
+		look(lookUp(x.value, id.Value))
+	} else {
+		look(lookUp(x.exact, id))
+		look(lookUp(x.bare, id.Value))
+	}
+	if mac, isMAC := id.MAC(ChassisSubtypeMAC); isMAC {
+		look(lookUp(x.mac, mac))
+	}
+	return found, ok
+}
+
+func fileFirst[K comparable](m map[K]int, k K, at int) {
+	if _, ok := m[k]; !ok {
+		m[k] = at
+	}
+}
+
+func lookUp[K comparable](m map[K]int, k K) (int, bool) {
+	at, ok := m[k]
+	return at, ok
+}
+
+func (n *neighbor) add(ref rowRef, row Neighbor) {
+	n.rows = append(n.rows, ref)
+	if row.SystemName != "" {
+		n.heard.SystemNames = addOnce(n.heard.SystemNames, &n.names, row.SystemName)
+	}
+	if row.PortID != nil {
+		n.heard.PortIDs = addOnce(n.heard.PortIDs, &n.portIDs, *row.PortID)
+	}
+	if row.PortDesc != "" {
+		n.heard.PortDescs = addOnce(n.heard.PortDescs, &n.descs, row.PortDesc)
+	}
+}
+
+// addOnce appends v to list unless seen, the set of list's values, holds it.
+// The set is made only once list has a value.
+func addOnce[T comparable](list []T, seen *map[T]struct{}, v T) []T {
+	if len(list) == 0 {
+		return append(list, v)
+	}
+	if *seen == nil {
+		*seen = make(map[T]struct{}, len(list))
+		for _, have := range list {
+			(*seen)[have] = struct{}{}
+		}
+	}
+	if _, dup := (*seen)[v]; dup {
+		return list
+	}
+	(*seen)[v] = struct{}{}
+	return append(list, v)
+}
+
+// view is a stored record with the local port of each of its rows.
+type view struct {
+	key     string
+	rec     *Record
+	rows    []Neighbor            // rec.Neighbors without the IDs that are no ID
+	local   []int                 // per row of Neighbors: the index of its port, or unresolved
+	own     map[rowRef]*neighbor  // the neighbors of the rows on no port, dropped rows left out
+	leadsTo map[port][]port       // its ports by the ports their neighbors lead to; nil until asked
+	offTo   map[port]bool         // the ports its rows on no port lead to, each row alone; nil until asked
+	claims  map[port][]*candidate // the links of its ports that passed checks 1 and 2, by each end; nil until asked
+}
+
+// unresolved is the local port of a row that leads to no port.
+const unresolved = -1
+
+// keep files a row on no port under a neighbor of the record's own.
+func (v *view) keep(l *neighborList, ref rowRef, row Neighbor) {
+	n := l.sameChassis(row)
+	if n == nil {
+		n = newNeighbor(row)
+		l.start(n, ref.key)
+	}
+	n.add(ref, row)
+	v.own[ref] = n
+}
+
+// farEnd is where a neighbor leads.
+type farEnd struct {
+	port    port
+	confirm bool   // no port ID led to the port directly, so the link needs its word
+	reason  string // why it leads to no port
+}
+
+// candidate is the link a port with one neighbor makes, after checks 1 and 2.
+type candidate struct {
+	near, far port
+	reason    string // "" when it passed
+	confirmed string
+	why       string
+	// deniedElsewhere is set when the far port hears nothing, another row puts
+	// one of the two ports elsewhere and the link needs no confirmation: the
+	// link is refused but still holds its far port.
+	deniedElsewhere bool
+}
+
+func (c *candidate) ends() [2]port {
+	if cmp.Or(strings.Compare(c.near.device, c.far.device), strings.Compare(c.near.name, c.far.name)) > 0 {
+		return [2]port{c.far, c.near}
+	}
+	return [2]port{c.near, c.far}
+}
+
+// matcher answers one Put or Match. It remembers what it worked out, so each
+// record and port is looked at once.
+type matcher struct {
+	s          *Store
+	views      map[string]*view
+	ports      map[port][]*neighbor
+	rowNbr     map[rowRef]*neighbor
+	candidates map[port]*candidate
+	claims     map[port][]*candidate
+	hearers    map[string][]string
+	portsOfKey map[string]map[port]bool
+}
+
+func (s *Store) match(key string) Result {
+	return newMatcher(s).result(key)
+}
+
+func newMatcher(s *Store) *matcher {
+	return &matcher{
+		s:          s,
+		views:      map[string]*view{},
+		ports:      map[port][]*neighbor{},
+		rowNbr:     map[rowRef]*neighbor{},
+		candidates: map[port]*candidate{},
+		claims:     map[port][]*candidate{},
+		hearers:    map[string][]string{},
+		portsOfKey: map[string]map[port]bool{},
+	}
+}
+
+func (m *matcher) result(key string) Result {
+	v := m.view(key)
+	var res Result
+	seen := map[[2]port]bool{}
+	for _, f := range v.rec.Interfaces {
+		p := port{f.Device, f.Name}
+		// A link ends only on a port, but another read may take this interface for one.
+		if !CanCable(f.Type) && !m.portElsewhere(key, p) {
+			continue
+		}
+		for _, c := range m.claimsOn(p) {
+			ends := c.ends()
+			if seen[ends] || m.verdict(c) != "" {
+				continue
+			}
+			seen[ends] = true
+			res.Links = append(res.Links, Link{
+				A:         End{Device: ends[0].device, Port: ends[0].name, Payload: m.payload(v, ends[0])},
+				B:         End{Device: ends[1].device, Port: ends[1].name, Payload: m.payload(v, ends[1])},
+				Confirmed: c.confirmed,
+				Why:       c.why,
+			})
+		}
+	}
+	slices.SortFunc(res.Links, func(a, b Link) int {
+		return cmp.Or(strings.Compare(a.A.Device, b.A.Device), strings.Compare(a.A.Port, b.A.Port),
+			strings.Compare(a.B.Device, b.B.Device), strings.Compare(a.B.Port, b.B.Port))
+	})
+
+	reported := map[*neighbor]bool{}
+	report := func(n *neighbor, localPort string) {
+		if n == nil || reported[n] {
+			return
+		}
+		reported[n] = true
+		if reason := m.reasonOf(n); reason != "" {
+			res.NoCable = append(res.NoCable, NoCable{LocalPort: localPort, Heard: n.heard, Reason: reason})
+		}
+	}
+	for i, row := range v.rec.Neighbors {
+		report(m.neighborOfRow(v, i), row.LocalPort)
+	}
+	for i, row := range v.rec.Unplaced {
+		report(v.own[rowRef{key: key, i: i, unplaced: true}], row.LocalPort)
+	}
+	return res
+}
+
+// neighborOfRow returns the neighbor a row of Neighbors went to, nil for a dropped row.
+func (m *matcher) neighborOfRow(v *view, i int) *neighbor {
+	if v.local[i] == unresolved {
+		return v.own[rowRef{key: v.key, i: i}]
+	}
+	m.neighborsOf(portOf(v.rec, v.local[i]))
+	return m.rowNbr[rowRef{key: v.key, i: i}]
+}
+
+func (m *matcher) reasonOf(n *neighbor) string {
+	switch {
+	case !n.placed:
+		return ReasonLocalPortNotSent
+	case len(m.neighborsOf(n.port)) > 1:
+		return ReasonSeveralNeighbors
+	}
+	return m.verdict(m.candidate(n.port))
+}
+
+func (m *matcher) view(key string) *view {
+	if v, ok := m.views[key]; ok {
+		return v
+	}
+	rec := m.s.record(key)
+	v := &view{
+		key:   key,
+		rec:   rec,
+		rows:  make([]Neighbor, len(rec.Neighbors)),
+		local: make([]int, len(rec.Neighbors)),
+		own:   map[rowRef]*neighbor{},
+	}
+	m.views[key] = v
+	byLocal := map[[2]string]*neighborList{}
+	for i, row := range rec.Neighbors {
+		row = withoutNoneIDs(row)
+		v.rows[i], v.local[i] = row, unresolved
+		if dropped(row) {
+			continue
+		}
+		if v.local[i] = m.localPort(rec, row); v.local[i] == unresolved {
+			at := [2]string{row.LocalDevice, row.LocalPort}
+			if byLocal[at] == nil {
+				byLocal[at] = &neighborList{}
+			}
+			v.keep(byLocal[at], rowRef{key: key, i: i}, row)
+		}
+	}
+	unplaced := &neighborList{}
+	for i, row := range rec.Unplaced {
+		if row = withoutNoneIDs(row); !dropped(row) {
+			v.keep(unplaced, rowRef{key: key, i: i, unplaced: true}, row)
+		}
+	}
+	return v
+}
+
+// localPort returns the index of the port a row was heard on, or unresolved.
+func (m *matcher) localPort(rec *Record, row Neighbor) int {
+	if row.LocalDevice == "" {
+		return m.byName(rec, row.LocalPort).idx
+	}
+	// The backend already said which interface it means: no name rule applies.
+	h, _ := pick(rec, interfacesWhere(rec, func(f Interface) bool {
+		return f.Device == row.LocalDevice && f.Name == row.LocalPort
+	}))
+	return h.idx
+}
+
+// withoutNoneIDs drops the IDs of a row that are no ID.
+func withoutNoneIDs(row Neighbor) Neighbor {
+	if row.ChassisID != nil && row.ChassisID.None(ChassisSubtypeMAC) {
+		row.ChassisID = nil
+	}
+	if row.PortID != nil && row.PortID.None(PortSubtypeMAC) {
+		row.PortID = nil
+	}
+	return row
+}
+
+// neighborsOf returns the neighbors heard on a port.
+func (m *matcher) neighborsOf(p port) []*neighbor {
+	if ns, ok := m.ports[p]; ok {
+		return ns
+	}
+	var l neighborList
+	for _, key := range m.s.keysWithInterface(p.device, p.name) {
+		v := m.view(key)
+		for i, row := range v.rows {
+			if v.local[i] == unresolved || portOf(v.rec, v.local[i]) != p {
+				continue
+			}
+			ref := rowRef{key: key, i: i}
+			n := l.joinable(key, row)
+			if n == nil {
+				n = newNeighbor(row)
+				n.placed, n.port = true, p
+				l.start(n, key)
+			}
+			n.add(ref, row)
+			m.rowNbr[ref] = n
+		}
+	}
+	m.ports[p] = l.ns
+	return l.ns
+}
+
+// hit is where a lookup on one record leads.
+type hit struct {
+	idx       int // the port's index in Interfaces, or -1
+	ambiguous bool
+	viaParent bool // reached through an interface's Parent or through parentName
+}
+
+var noHit = hit{idx: -1}
+
+// macOf returns an interface's MAC, "" when it has none.
+func macOf(f Interface) string {
+	if f.MAC == zeroMACText {
+		return ""
+	}
+	return f.MAC
+}
+
+// interfacesWhere returns the indexes of the interfaces keep accepts.
+func interfacesWhere(rec *Record, keep func(Interface) bool) []int {
+	var found []int
+	for i, f := range rec.Interfaces {
+		if keep(f) {
+			found = append(found, i)
+		}
+	}
+	return found
+}
+
+// pick takes the one interface a lookup found to its port. ok is false when
+// the lookup found none.
+func pick(rec *Record, found []int) (h hit, ok bool) {
+	switch len(found) {
+	case 0:
+		return noHit, false
+	case 1:
+		return toPort(rec, found[0]), true
+	}
+	return hit{idx: unresolved, ambiguous: true}, true
+}
+
+// toPort goes from an interface to the port it stands for: itself, or the
+// parent it names on its own device when that is a port and no MAC says the
+// two are different hardware.
+func toPort(rec *Record, i int) hit {
+	f := rec.Interfaces[i]
+	if CanCable(f.Type) {
+		return hit{idx: i}
+	}
+	if f.Parent == "" {
+		return noHit
+	}
+	parents := interfacesWhere(rec, func(g Interface) bool { return g.Device == f.Device && g.Name == f.Parent })
+	if len(parents) != 1 || !CanCable(rec.Interfaces[parents[0]].Type) {
+		return noHit
+	}
+	if a, b := macOf(f), macOf(rec.Interfaces[parents[0]]); a != "" && b != "" && a != b {
+		return noHit
+	}
+	return hit{idx: parents[0], viaParent: true}
+}
+
+// byName finds the port a text names in one record: among the ports first,
+// then among the other interfaces, then once more for the parent of the name.
+func (m *matcher) byName(rec *Record, text string) hit {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return noHit
+	}
+	if h, ok := byNameOnce(rec, text); ok {
+		return h
+	}
+	if parent := m.s.parentName(text); parent != "" {
+		if h, ok := byNameOnce(rec, strings.TrimSpace(parent)); ok {
+			h.viaParent = true
+			return h
+		}
+	}
+	return noHit
+}
+
+// byNameOnce is steps 1 and 2 of the name procedure. ok is false when no
+// interface matched.
+func byNameOnce(rec *Record, text string) (h hit, ok bool) {
+	for _, ports := range [...]bool{true, false} {
+		if h, ok := pick(rec, nameGroup(rec, text, ports)); ok {
+			return h, true
+		}
+	}
+	return noHit, false
+}
+
+// nameGroup returns the first group of interfaces that is not empty, among the
+// ports or among the others: those named text exactly, those all of whose
+// names match it by the port name rule, and those one of whose names does.
+func nameGroup(rec *Record, text string, ports bool) []int {
+	tests := [...]func(Interface) bool{
+		func(f Interface) bool { return equalFoldASCII(strings.TrimSpace(f.Name), text) },
+		func(f Interface) bool {
+			return PortNamesMatch(f.Name, text) &&
+				!slices.ContainsFunc(f.AltNames, func(n string) bool { return !PortNamesMatch(n, text) })
+		},
+		func(f Interface) bool {
+			return PortNamesMatch(f.Name, text) ||
+				slices.ContainsFunc(f.AltNames, func(n string) bool { return PortNamesMatch(n, text) })
+		},
+	}
+	for _, test := range tests {
+		if found := interfacesWhere(rec, func(f Interface) bool { return CanCable(f.Type) == ports && test(f) }); len(found) > 0 {
+			return found
+		}
+	}
+	return nil
+}
+
+// byPortID finds the port a port ID leads to in one record.
+func (m *matcher) byPortID(rec *Record, pid ID) hit {
+	if h, ok := pick(rec, interfacesWhere(rec, func(f Interface) bool {
+		return f.PortID != nil && SameID(*f.PortID, pid, PortSubtypeMAC)
+	})); ok {
+		return h
+	}
+	if mac, isMAC := pid.MAC(PortSubtypeMAC); isMAC {
+		if h, ok := pick(rec, interfacesWhere(rec, func(f Interface) bool {
+			return CanCable(f.Type) && macOf(f) == mac
+		})); ok {
+			return h
+		}
+	}
+	switch pid.Subtype {
+	case 0, PortSubtypeInterfaceName, PortSubtypeLocal:
+		return m.byName(rec, pid.Value)
+	}
+	return noHit
+}
+
+// farDevice returns the records of the device a neighbor leads to.
+func (m *matcher) farDevice(n *neighbor) ([]string, string) {
+	id := n.heard.ChassisID
+	var keys []string
+	if id != nil {
+		if keys = m.s.keysWithChassisID(*id); len(keys) == 0 {
+			if mac, ok := id.MAC(ChassisSubtypeMAC); ok {
+				keys = m.s.keysWithMAC(mac)
+			}
+		}
+	}
+	if len(keys) == 0 {
+		var named []string
+		for _, name := range n.heard.SystemNames {
+			named = append(named, m.s.keysNamed(name)...)
+		}
+		slices.Sort(named)
+		// A device that gave a chassis ID is not one heard under another.
+		for _, key := range slices.Compact(named) {
+			if id == nil || !m.gaveChassisID(key) {
+				keys = append(keys, key)
+			}
+		}
+		if len(named) > 0 && len(keys) == 0 {
+			return nil, ReasonChassisIDMismatch
+		}
+	}
+	switch {
+	case len(keys) == 0:
+		return nil, ReasonDeviceNotFound
+	case !m.copies(keys):
+		return nil, ReasonDeviceAmbiguous
+	}
+	return keys, ""
+}
+
+// gaveChassisID reports whether a record, or any record that has one of its
+// devices, gave a chassis ID of its own.
+func (m *matcher) gaveChassisID(key string) bool {
+	keys := []string{key}
+	for _, device := range m.devices(key) {
+		keys = append(keys, m.s.keysWithDevice(device)...)
+	}
+	return slices.ContainsFunc(keys, func(k string) bool {
+		id := m.s.record(k).ChassisID
+		return id != nil && !id.None(ChassisSubtypeMAC)
+	})
+}
+
+// copies reports whether the records are all reads of one device: they have
+// the same set of devices.
+func (m *matcher) copies(keys []string) bool {
+	first := m.devices(keys[0])
+	for _, key := range keys[1:] {
+		if !slices.Equal(first, m.devices(key)) {
+			return false
+		}
+	}
+	return true
+}
+
+// devices returns the devices of a record, sorted, each once.
+func (m *matcher) devices(key string) []string {
+	var devices []string
+	for _, f := range m.s.record(key).Interfaces {
+		devices = append(devices, f.Device)
+	}
+	slices.Sort(devices)
+	return slices.Compact(devices)
+}
+
+// farPortIn returns the index of the port a neighbor leads to in one record,
+// and whether the link then needs the far port's word.
+func (m *matcher) farPortIn(rec *Record, h Heard) (idx int, confirm bool, reason string) {
+	found := unresolved
+	take := func(x hit) bool {
+		if x.ambiguous || x.idx != unresolved && found != unresolved && x.idx != found {
+			return false
+		}
+		if x.idx != unresolved {
+			found = x.idx
+		}
+		return true
+	}
+	direct := false
+	for _, pid := range h.PortIDs {
+		x := m.byPortID(rec, pid)
+		if !take(x) {
+			return unresolved, false, ReasonPortAmbiguous
+		}
+		direct = direct || x.idx != unresolved && !x.viaParent
+	}
+	if found != unresolved {
+		return found, !direct, ""
+	}
+	// What an operator typed is tried last, and a link found by it needs confirming.
+	for _, text := range operatorTexts(h) {
+		if !take(m.byName(rec, text)) {
+			return unresolved, false, ReasonPortAmbiguous
+		}
+	}
+	if found != unresolved {
+		return found, true, ""
+	}
+	return unresolved, false, ReasonPortNotFound
+}
+
+// operatorTexts returns the descriptions, and the port IDs that are an
+// interface alias or a port component: what someone typed.
+func operatorTexts(h Heard) []string {
+	texts := slices.Clone(h.PortDescs)
+	for _, pid := range h.PortIDs {
+		if pid.Subtype == PortSubtypeInterfaceAlias || pid.Subtype == PortSubtypePortComponent {
+			texts = append(texts, pid.Value)
+		}
+	}
+	return texts
+}
+
+// farEnd returns where a neighbor leads. Every read of the far device must
+// give the same port.
+func (m *matcher) farEnd(n *neighbor) *farEnd {
+	if n.far == nil {
+		n.far = m.findFarEnd(n)
+	}
+	return n.far
+}
+
+func (m *matcher) findFarEnd(n *neighbor) *farEnd {
+	keys, reason := m.farDevice(n)
+	if reason != "" {
+		return &farEnd{reason: reason}
+	}
+	var fe farEnd
+	found := 0
+	for _, key := range keys {
+		rec := m.s.record(key)
+		idx, confirm, reason := m.farPortIn(rec, n.heard)
+		switch {
+		case reason == ReasonPortAmbiguous, idx != unresolved && found > 0 && portOf(rec, idx) != fe.port:
+			return &farEnd{reason: ReasonPortAmbiguous}
+		case idx != unresolved:
+			fe.port, fe.confirm = portOf(rec, idx), fe.confirm || confirm
+			found++
+		}
+	}
+	switch {
+	case found == 0:
+		return &farEnd{reason: ReasonPortNotFound}
+	case found < len(keys):
+		return &farEnd{reason: ReasonPortAmbiguous}
+	}
+	return &fe
+}
+
+// candidate returns the link a port makes when it has exactly one neighbor.
+func (m *matcher) candidate(p port) *candidate {
+	if c, ok := m.candidates[p]; ok {
+		return c
+	}
+	var c *candidate
+	if ns := m.neighborsOf(p); len(ns) == 1 {
+		c = &candidate{near: p}
+		switch fe := m.farEnd(ns[0]); {
+		case fe.reason != "":
+			c.reason = fe.reason
+		case fe.port == p:
+			c.reason = ReasonSelf
+		default:
+			c.far = fe.port
+			m.checkFarPort(c, fe.confirm)
+		}
+	}
+	m.candidates[p] = c
+	return c
+}
+
+// verdict adds check 3 to checks 1 and 2: "" when the link gets a cable.
+func (m *matcher) verdict(c *candidate) string {
+	if c.reason != "" {
+		return c.reason
+	}
+	for _, p := range [2]port{c.near, c.far} {
+		for _, other := range m.claimsOn(p) {
+			if other.ends() != c.ends() {
+				return ReasonPortClaimedTwice
+			}
+		}
+	}
+	return ""
+}
+
+// checkFarPort is check 2: what the far port's own neighbors say.
+func (m *matcher) checkFarPort(c *candidate, confirm bool) {
+	back := m.neighborsOf(c.far)
+	switch {
+	case len(back) == 0 && m.putElsewhere(c.near, c.far):
+		// One end's word against another row's on where its ports are plugged. A
+		// link that needs confirmation keeps no claim: alone it takes nothing either.
+		c.reason, c.deniedElsewhere = ReasonContradicted, !confirm
+	case len(back) == 0:
+		if confirm || m.s.opts.RequireBothEnds {
+			c.reason = ReasonNotConfirmed
+			return
+		}
+		c.confirmed, c.why = ConfirmedOneEnd, m.why(c.far)
+	case len(back) == 1 && m.farEnd(back[0]).reason == "" && m.farEnd(back[0]).port == c.near:
+		c.confirmed = ConfirmedBothEnds
+	default:
+		c.reason = ReasonContradicted
+	}
+}
+
+// putElsewhere reports whether a row other than the link's own puts one of its
+// ports elsewhere: a row on another port that leads to the near port, or that
+// leads to the far port from a port with several neighbors, or a row on no port
+// that leads to either, in a record without the other. A row on a port with one
+// neighbor that leads to the far port is a claim, left to check 3; a row on no
+// port in a record with the other port may be that port's own. Such rows sit in
+// the records that have either port and in their hearers.
+func (m *matcher) putElsewhere(near, far port) bool {
+	nearKeys := m.s.keysWithInterface(near.device, near.name)
+	farKeys := m.s.keysWithInterface(far.device, far.name)
+	says := func(key string) bool {
+		v := m.view(key)
+		to, off := m.leadsTo(v), m.offTo(v)
+		return slices.ContainsFunc(to[near], func(on port) bool { return on != far }) ||
+			off[near] && !slices.Contains(farKeys, key) ||
+			slices.ContainsFunc(to[far], func(on port) bool { return on != near && len(m.neighborsOf(on)) > 1 }) ||
+			off[far] && !slices.Contains(nearKeys, key)
+	}
+	for _, keys := range [2][]string{nearKeys, farKeys} {
+		for _, key := range keys {
+			if says(key) || slices.ContainsFunc(m.hearersOf(key), says) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// leadsTo files the ports of a record by the ports their neighbors lead to.
+// A row on no port is left out: where it was heard is not known.
+func (m *matcher) leadsTo(v *view) map[port][]port {
+	if v.leadsTo != nil {
+		return v.leadsTo
+	}
+	v.leadsTo = map[port][]port{}
+	filed := map[[2]port]bool{}
+	for i, idx := range v.local {
+		if idx == unresolved {
+			continue
+		}
+		on := portOf(v.rec, idx)
+		if fe := m.farEnd(m.neighborOfRow(v, i)); fe.reason == "" && !filed[[2]port{fe.port, on}] {
+			filed[[2]port{fe.port, on}] = true
+			v.leadsTo[fe.port] = append(v.leadsTo[fe.port], on)
+		}
+	}
+	return v.leadsTo
+}
+
+// offTo files the ports a record's rows on no port lead to. A neighbor of own
+// joins rows heard on different ports: the rows say together which device it
+// is, and each row alone which port.
+func (m *matcher) offTo(v *view) map[port]bool {
+	if v.offTo != nil {
+		return v.offTo
+	}
+	v.offTo = map[port]bool{}
+	for ref, joined := range v.own {
+		var row Neighbor
+		if ref.unplaced {
+			row = withoutNoneIDs(v.rec.Unplaced[ref.i])
+		} else {
+			row = v.rows[ref.i]
+		}
+		n := newNeighbor(row)
+		n.add(ref, row)
+		n.heard.ChassisID, n.heard.SystemNames = joined.heard.ChassisID, joined.heard.SystemNames
+		if fe := m.findFarEnd(n); fe.reason == "" {
+			v.offTo[fe.port] = true
+		}
+	}
+	return v.offTo
+}
+
+// why tells a far port that is silent from one whose device may have heard
+// the near port without saying where.
+func (m *matcher) why(p port) string {
+	keys := m.s.keysWithInterface(p.device, p.name)
+	switch {
+	case !slices.ContainsFunc(keys, func(k string) bool { return m.s.record(k).LLDPRead }):
+		return WhyFarDeviceNotRead
+	case slices.ContainsFunc(keys, func(k string) bool { return len(m.view(k).own) > 0 }):
+		return WhyFarDeviceUnplaced
+	}
+	return WhyFarPortSilent
+}
+
+// claimsOn returns the links that claim p, as claimsIn files them: those of
+// the ports of the records that have p and of their hearers.
+func (m *matcher) claimsOn(p port) []*candidate {
+	if cs, ok := m.claims[p]; ok {
+		return cs
+	}
+	var cs []*candidate
+	var seen map[*candidate]bool
+	collect := func(key string) {
+		for _, c := range m.claimsIn(m.view(key))[p] {
+			if seen == nil {
+				seen = map[*candidate]bool{}
+			}
+			if !seen[c] {
+				seen[c] = true
+				cs = append(cs, c)
+			}
+		}
+	}
+	for _, key := range m.s.keysWithInterface(p.device, p.name) {
+		collect(key)
+		for _, h := range m.hearersOf(key) {
+			collect(h)
+		}
+	}
+	m.claims[p] = cs
+	return cs
+}
+
+// claimsIn files the links of a record's ports that passed checks 1 and 2
+// under each of their two ends, and those that keep their far port though
+// another row puts one of their ports elsewhere (deniedElsewhere) under that
+// far end.
+func (m *matcher) claimsIn(v *view) map[port][]*candidate {
+	if v.claims != nil {
+		return v.claims
+	}
+	v.claims = map[port][]*candidate{}
+	looked := map[port]bool{}
+	for _, idx := range v.local {
+		if idx == unresolved || looked[portOf(v.rec, idx)] {
+			continue
+		}
+		looked[portOf(v.rec, idx)] = true
+		switch c := m.candidate(portOf(v.rec, idx)); {
+		case c == nil:
+		case c.reason == "":
+			v.claims[c.near] = append(v.claims[c.near], c)
+			v.claims[c.far] = append(v.claims[c.far], c)
+		case c.deniedElsewhere:
+			// The near end's word may still be right, so the far port may be taken.
+			// The near port needs no claim: its own neighbor denies any other link onto it.
+			v.claims[c.far] = append(v.claims[c.far], c)
+		}
+	}
+	return v.claims
+}
+
+// portElsewhere reports whether a record other than key has p as a port. The
+// index is read directly: a lookup through keysWithInterface would read the
+// record of key, whose interfaces may be many.
+func (m *matcher) portElsewhere(key string, p port) bool {
+	for k := range m.s.index[lookup{kind: interfaceIndex, text: p.device, name: p.name}] {
+		if k != key && m.portsOf(k)[p] {
+			return true
+		}
+	}
+	return false
+}
+
+// portsOf returns the ports of a record.
+func (m *matcher) portsOf(key string) map[port]bool {
+	if ps, ok := m.portsOfKey[key]; ok {
+		return ps
+	}
+	ps := map[port]bool{}
+	for _, f := range m.s.record(key).Interfaces {
+		if CanCable(f.Type) {
+			ps[port{f.Device, f.Name}] = true
+		}
+	}
+	m.portsOfKey[key] = ps
+	return ps
+}
+
+// hearersOf returns the records whose rows may lead to the device of key.
+func (m *matcher) hearersOf(key string) []string {
+	if keys, ok := m.hearers[key]; ok {
+		return keys
+	}
+	rec := m.s.record(key)
+	var keys []string
+	if id := rec.ChassisID; id != nil && !id.None(ChassisSubtypeMAC) {
+		keys = append(keys, m.s.keysHearingID(*id)...)
+	}
+	for _, f := range rec.Interfaces {
+		if mac := macOf(f); mac != "" {
+			keys = append(keys, m.s.keysHearingMAC(mac)...)
+		}
+	}
+	for _, name := range rec.Names {
+		keys = append(keys, m.s.keysHearingName(name)...)
+	}
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	m.hearers[key] = keys
+	return keys
+}
+
+// payload comes from the record asked about when it has the port, else from
+// the record with the smallest key that has it.
+func (m *matcher) payload(v *view, p port) any {
+	if pl, ok := portPayload(v.rec, p); ok {
+		return pl
+	}
+	for _, key := range m.s.keysWithInterface(p.device, p.name) {
+		if pl, ok := portPayload(m.s.record(key), p); ok {
+			return pl
+		}
+	}
+	return nil
+}
+
+func portPayload(rec *Record, p port) (any, bool) {
+	for _, f := range rec.Interfaces {
+		if f.Device == p.device && f.Name == p.name && CanCable(f.Type) {
+			return f.Payload, true
+		}
+	}
+	return nil, false
+}

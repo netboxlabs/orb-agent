@@ -879,6 +879,56 @@ func TestSNMPHostKeepsARepeatedTable(t *testing.T) {
 	assert.Equal(t, "3", oids[looping+".1"].Value)
 }
 
+// WalkComplete refuses a table ended short by one of the walk's bounds, which
+// Walk keeps: its caller needs every row or none. A whole table is the same
+// from both.
+func TestHostWalkCompleteRefusesShortTables(t *testing.T) {
+	const table = "1.3.6.1.2.1.17.4.3.1.2"
+	rows := map[string]snmp.PDU{
+		table + ".1": {Value: 3, Type: gosnmp.Integer, IdentifierSize: 1},
+		table + ".2": {Value: 4, Type: gosnmp.Integer, IdentifierSize: 1},
+	}
+	hostWith := func(walkErr error) (*snmp.Host, *bytes.Buffer) {
+		var logs bytes.Buffer
+		mockWalker := &MockSNMP{}
+		mockWalker.On("Connect").Return(nil)
+		mockWalker.On("Close").Return(nil)
+		mockWalker.On("Walk", table, 1).Return(rows, walkErr)
+		logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		return snmp.NewHost("192.0.2.1", 161, 1, time.Second, nil, logger, func(_ string, _ uint16, _ int, _ time.Duration, _ *config.Authentication, _ *slog.Logger) (snmp.Walker, error) {
+			return mockWalker, nil
+		}), &logs
+	}
+
+	for _, short := range []error{snmp.ErrWalkTruncated, snmp.ErrWalkRepeated} {
+		t.Run(short.Error(), func(t *testing.T) {
+			host, logs := hostWith(short)
+			oids, err := host.Walk(context.Background(), map[string]int{table: 1})
+			require.NoError(t, err)
+			assert.Len(t, oids, 2)
+			assert.Contains(t, logs.String(), "keeping what was collected")
+
+			host, logs = hostWith(short)
+			oids, err = host.WalkComplete(context.Background(), map[string]int{table: 1})
+			require.ErrorIs(t, err, short)
+			assert.Nil(t, oids)
+			assert.NotContains(t, logs.String(), "keeping what was collected")
+			assert.NotContains(t, logs.String(), "scanning")
+		})
+	}
+
+	t.Run("a whole table", func(t *testing.T) {
+		host, _ := hostWith(nil)
+		walked, err := host.Walk(context.Background(), map[string]int{table: 1})
+		require.NoError(t, err)
+		host, _ = hostWith(nil)
+		complete, err := host.WalkComplete(context.Background(), map[string]int{table: 1})
+		require.NoError(t, err)
+		assert.Len(t, complete, 2)
+		assert.Equal(t, walked, complete)
+	})
+}
+
 // Once the policy's context has ended, the host starts no further table:
 // the runner has stopped waiting, and every request from here would be
 // spent on a target nobody is listening for.

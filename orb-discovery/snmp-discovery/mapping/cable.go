@@ -1,0 +1,91 @@
+package mapping
+
+import (
+	"fmt"
+	"reflect"
+	"strings"
+
+	"github.com/netboxlabs/diode-sdk-go/diode"
+)
+
+// CableEnd is the reference to an interface that a cable carries: name, type,
+// plain attributes, primary MAC and a device stub. iface is an interface as
+// sent, on its own or nested in an address.
+func CableEnd(iface *diode.Interface) *diode.Interface {
+	if iface == nil {
+		return nil
+	}
+	return newInterfaceStub(iface, newDeviceStub(iface.Device))
+}
+
+// DeviceKey tells two device references apart: equal keys mean the same
+// NetBox device. It is "" for a reference Diode could not match.
+//
+// The name comes before the asset tag although Diode tries the tag first: a
+// tag is claimed by one target and left off the stubs of another that reports
+// the same one, so two references to one device can differ in it. Device type
+// and role are not part of the key because Diode does not match on them.
+func DeviceKey(d *diode.Device) string {
+	if d == nil {
+		return ""
+	}
+	if v, ok := d.Metadata["source_match"]; ok && !blankValue(v) {
+		return "match:" + fmt.Sprint(v)
+	}
+	if name := nonBlank(d.Name); name != "" {
+		var site, tenant string
+		if d.Site != nil {
+			site = nonBlank(d.Site.Name)
+		}
+		if d.Tenant != nil {
+			tenant = nonBlank(d.Tenant.Name)
+		}
+		return "name:" + name + "\x00" + site + "\x00" + tenant
+	}
+	if tag := nonBlank(d.AssetTag); tag != "" {
+		return "tag:" + tag
+	}
+	return ""
+}
+
+// NewCable joins two cable ends. It carries the tags, the run ID and the ends
+// and nothing else: Diode would write any other field over what an operator
+// set on the cable in NetBox.
+func NewCable(a, b *diode.Interface, tags []string, runID string) *diode.Cable {
+	cable := &diode.Cable{
+		ATerminations: []*diode.GenericObject{{Object: a}},
+		BTerminations: []*diode.GenericObject{{Object: b}},
+		Metadata:      diode.Metadata{"run_id": runID},
+	}
+	for _, t := range tags {
+		cable.Tags = append(cable.Tags, &diode.Tag{Name: diode.String(t)})
+	}
+	return cable
+}
+
+// nonBlank returns the value, or "" when it is nil or only whitespace.
+func nonBlank(s *string) string {
+	if s == nil || strings.TrimSpace(*s) == "" {
+		return ""
+	}
+	return *s
+}
+
+// blankValue reports whether a metadata value says nothing to match on.
+func blankValue(v any) bool {
+	if v == nil {
+		return true
+	}
+	if s, ok := v.(string); ok {
+		return strings.TrimSpace(s) == ""
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Map, reflect.Slice:
+		return rv.Len() == 0
+	case reflect.Pointer, reflect.Interface:
+		return rv.IsNil()
+	default:
+		return false
+	}
+}
