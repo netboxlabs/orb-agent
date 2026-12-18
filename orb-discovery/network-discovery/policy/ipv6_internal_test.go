@@ -149,6 +149,7 @@ func TestOneFamilyFailingStillIngestsTheOther(t *testing.T) {
 	run := runOnce(t, policyFor("192.0.2.10", "2001:db8::/126"), client, nil, RunStatusFailed)
 
 	assert.True(t, strings.HasPrefix(run.Reason, "ipv4 scan: "), run.Reason)
+	assert.Equal(t, 1, run.EntityCount, "the run counts the addresses it sent")
 	assert.Equal(t, []string{"2001:db8::1/126"}, addressesOf(t, client.entities()))
 	assert.Empty(t, gaugePoints(t, reader, "discovered_hosts"), "a failed scan leaves the host count short")
 	assert.Equal(t, []string{"scan_failed"}, attrValues(t, reader, "discovery_failure", "error"))
@@ -156,7 +157,7 @@ func TestOneFamilyFailingStillIngestsTheOther(t *testing.T) {
 }
 
 func TestBothFamiliesFailingIngestsNothing(t *testing.T) {
-	familyNmap(t, failingScan, failingScan)
+	familyNmap(t, "echo 'You requested a scan type which requires root privileges.' >&2\nexit 1", failingScan)
 	reader := useTestMeter(t)
 	client := &fakeClient{}
 
@@ -165,7 +166,8 @@ func TestBothFamiliesFailingIngestsNothing(t *testing.T) {
 	assert.Contains(t, run.Reason, "ipv4 scan: ")
 	assert.Contains(t, run.Reason, "ipv6 scan: ", "the run names both failures")
 	assert.Zero(t, client.ingests.Load())
-	assert.Equal(t, []string{"scan_failed"}, attrValues(t, reader, "discovery_failure", "error"))
+	assert.Equal(t, []string{"requires_root"}, attrValues(t, reader, "discovery_failure", "error"),
+		"the first failure gives the reason")
 	assert.Zero(t, sumOf(t, reader, "discovery_success"))
 	assert.Empty(t, gaugePoints(t, reader, "discovered_hosts"))
 }

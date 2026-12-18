@@ -313,7 +313,7 @@ func validateIPv6Target(target string) error {
 		if err != nil {
 			return fmt.Errorf("%q is not an IPv6 subnet; write one as an address and mask, such as 2001:db8::/120", target)
 		}
-		if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
+		if prefix.Addr().Is4In6() && prefix.Bits() >= minIPv6PrefixBits {
 			return ipv4MappedError(target, netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96).String())
 		}
 		if prefix.Bits() < minIPv6PrefixBits {
@@ -328,10 +328,21 @@ func validateIPv6Target(target string) error {
 		}
 		return nil
 	}
-	if strings.Contains(target, "-") {
+	if isIPv6Range(target) {
 		return fmt.Errorf("%q is an IPv6 range; nmap scans IPv6 addresses and CIDR subnets, not ranges", target)
 	}
 	return fmt.Errorf("%q is not an IPv6 address or subnet, the only targets with a colon; set ports in scope.ports", target)
+}
+
+// isIPv6Range reports whether target reads as an IPv6 address, a dash, and
+// more: 2001:db8::1-20, not a host name with a dash and a port.
+func isIPv6Range(target string) bool {
+	i := strings.LastIndexByte(target, '-')
+	if i < 0 {
+		return false
+	}
+	addr, err := netip.ParseAddr(target[:i])
+	return err == nil && addr.Is6() && !addr.Is4In6()
 }
 
 // ipv4MappedError refuses an IPv4-mapped target: nmap -6 scans it as IPv6,

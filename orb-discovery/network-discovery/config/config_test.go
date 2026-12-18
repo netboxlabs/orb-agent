@@ -301,7 +301,7 @@ func TestScopeValidateAcceptsIPv6AddressesAndSubnets(t *testing.T) {
 
 // nmap probes every address of a subnet: a /64 never finishes.
 func TestScopeValidateRefusesAnIPv6SubnetWiderThan112(t *testing.T) {
-	for _, target := range []string{"2001:db8::/64", "2001:db8::/111", "::/0", "::ffff:0:0/90"} {
+	for _, target := range []string{"2001:db8::/64", "2001:db8::/111", "::/0", "::ffff:0:0/90", "::ffff:192.0.2.0/96"} {
 		err := Scope{Targets: []string{target}}.Validate()
 		require.Error(t, err, target)
 		assert.Contains(t, err.Error(), fmt.Sprintf("%q", target))
@@ -311,15 +311,18 @@ func TestScopeValidateRefusesAnIPv6SubnetWiderThan112(t *testing.T) {
 }
 
 func TestScopeValidateRefusesOtherColonTargetsWithoutCallingThemRanges(t *testing.T) {
-	for _, target := range []string{"192.0.2.1:22", "[2001:db8::1]", "fe80::%eth0/64"} {
+	for _, target := range []string{"192.0.2.1:22", "[2001:db8::1]", "fe80::%eth0/64", "192.0.2.1-20:22"} {
 		err := Scope{Targets: []string{target}}.Validate()
 		require.Error(t, err, target)
 		assert.Contains(t, err.Error(), fmt.Sprintf("%q", target))
 		assert.NotContains(t, err.Error(), "range")
 	}
-	err := Scope{Targets: []string{"example.com:443"}}.Validate()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "scope.ports", "a port goes in scope.ports")
+	for _, target := range []string{"example.com:443", "core-sw1.example.net:22"} {
+		err := Scope{Targets: []string{target}}.Validate()
+		require.Error(t, err, target)
+		assert.Contains(t, err.Error(), "scope.ports", "a port goes in scope.ports")
+		assert.NotContains(t, err.Error(), "range")
+	}
 }
 
 // nmap -6 scans an IPv4-mapped address as IPv6, so NetBox would get an IPv6
