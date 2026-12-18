@@ -297,8 +297,9 @@ func (r *Runner) run() {
 		entities = append(entities, ip)
 	}
 
+	// Only a link-local target finds a link-local host: say what it found.
 	if linkLocalDropped > 0 {
-		r.logger.Info("IPv6 link-local addresses left out; set options.emit_ipv6_link_local_addresses to send them",
+		r.logger.Warn("IPv6 link-local addresses left out; set options.emit_ipv6_link_local_addresses to send them",
 			"count", linkLocalDropped, "policy", policyName)
 	}
 	if replacedHostnames > 0 || refusedHostnames > 0 {

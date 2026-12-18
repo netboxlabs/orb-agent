@@ -44,7 +44,7 @@ func familyNmap(t *testing.T, ipv4, ipv6 string) func() []string {
 	return func() []string {
 		data, err := os.ReadFile(argsFile)
 		require.NoError(t, err)
-		return strings.Split(strings.TrimSpace(string(data)), "\n")
+		return strings.Split(strings.Trim(string(data), "\n"), "\n")
 	}
 }
 
@@ -68,8 +68,12 @@ func TestMixedPolicyRunsOneScanPerFamily(t *testing.T) {
 	calls := familyNmap(t, hostsXML("192.0.2.10"), hostsXML("2001:db8::2"))
 	reader := useTestMeter(t)
 	client := &fakeClient{}
+	on := true
+	policy := policyFor("192.0.2.10", "2001:db8::/126")
+	policy.Scope.Ports = []string{"22"}
+	policy.Scope.OSDetection = &on
 
-	runOnce(t, policyFor("192.0.2.10", "2001:db8::/126"), client, nil, RunStatusCompleted)
+	runOnce(t, policy, client, nil, RunStatusCompleted)
 
 	assert.Equal(t, []int64{2}, gaugePoints(t, reader, "discovered_hosts"), "both families' hosts are counted")
 	got := calls()
@@ -80,6 +84,10 @@ func TestMixedPolicyRunsOneScanPerFamily(t *testing.T) {
 	assert.Contains(t, got[1], " -6 ")
 	assert.Contains(t, got[1], " 2001:db8::/126 ")
 	assert.NotContains(t, got[1], "192.0.2.10")
+	for _, args := range got {
+		assert.Contains(t, args, " -p 22 ", "each family's scan carries the policy's options")
+		assert.Contains(t, args, " -O ")
+	}
 	assert.Equal(t, int32(1), client.ingests.Load(), "both families go into one ingest")
 	assert.Equal(t, []string{"192.0.2.10/32", "2001:db8::2/126"}, addressesOf(t, client.entities()))
 }
@@ -123,10 +131,21 @@ func TestIPv6HostGetsTheIPv6DefaultMask(t *testing.T) {
 func TestLinkLocalDroppedByDefault(t *testing.T) {
 	familyNmap(t, hostsXML(), hostsXML("fe80::1", "2001:db8::1"))
 	client := &fakeClient{}
+	logs := &logBuffer{}
 
-	runOnce(t, policyFor("2001:db8::/126"), client, nil, RunStatusCompleted)
+	runOnce(t, policyFor("2001:db8::/126"), client, logs, RunStatusCompleted)
 
 	assert.Equal(t, []string{"2001:db8::1/126"}, addressesOf(t, client.entities()))
+	// Only a link-local target finds a link-local host, so dropping one is
+	// worth a warning.
+	var warned []map[string]any
+	for _, record := range logs.records(t, "WARN") {
+		if strings.Contains(record["msg"].(string), "link-local") {
+			warned = append(warned, record)
+		}
+	}
+	require.Len(t, warned, 1)
+	assert.InDelta(t, 1, warned[0]["count"], 0)
 }
 
 func TestLinkLocalKeptWithTheOptionLosesItsZone(t *testing.T) {
