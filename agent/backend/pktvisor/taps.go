@@ -26,6 +26,11 @@ var managedInputTypes = []string{"flow", "netprobe"}
 // policyNameRE is the name format pktvisor accepts for modules and policies.
 var policyNameRE = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]*$`)
 
+// maxPolicyNameLength is pktvisor's limit on policy and tap names
+// (AbstractModule::ADDRESSABLE_NAME_MAX_LENGTH): its admin API names policies
+// in URL paths, which have a length limit. Keep the two in step.
+const maxPolicyNameLength = 180
+
 // managedTapName returns the name of the managed tap for an input type.
 func managedTapName(inputType string) string {
 	return managedTapPrefix + inputType
@@ -35,6 +40,9 @@ func managedTapName(inputType string) string {
 func checkPolicyName(name string) error {
 	if !policyNameRE.MatchString(name) {
 		return fmt.Errorf("pktvisor policy name %q must match [a-zA-Z_][a-zA-Z0-9_-]*", name)
+	}
+	if len(name) > maxPolicyNameLength {
+		return fmt.Errorf("pktvisor policy name %q is longer than %d characters", name, maxPolicyNameLength)
 	}
 	return nil
 }
