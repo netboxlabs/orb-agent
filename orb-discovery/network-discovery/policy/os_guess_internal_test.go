@@ -20,8 +20,10 @@ func guessedOS() nmap.OS {
 		}},
 		{Name: "Generic OS 2.X", Accuracy: 96, Classes: []nmap.OSClass{
 			{Vendor: "Example", Family: "GenericOS", OSGeneration: "2.0", Type: "router", Accuracy: 90},
-			{Vendor: "Example", Family: "GenericOS", OSGeneration: "2.X", Type: "general purpose", Accuracy: 96,
-				CPEs: []nmap.CPE{"cpe:/o:example:genericos:2"}},
+			{
+				Vendor: "Example", Family: "GenericOS", OSGeneration: "2.X", Type: "general purpose", Accuracy: 96,
+				CPEs: []nmap.CPE{"cpe:/o:example:genericos:2"},
+			},
 		}},
 	}}
 }
@@ -88,8 +90,10 @@ func TestIPAddressEntityRecordsNoOSWithoutAMatch(t *testing.T) {
 }
 
 func TestIPAddressEntityRecordsNoOSUnderPolicyComments(t *testing.T) {
-	r := &Runner{logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		config: config.PolicyConfig{Defaults: config.Defaults{Comments: "owned by the policy"}}}
+	r := &Runner{
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		config: config.PolicyConfig{Defaults: config.Defaults{Comments: "owned by the policy"}},
+	}
 	host := scannedHost("host.example.net")
 	host.OS = guessedOS()
 
@@ -122,6 +126,8 @@ func TestScanRecordsTheOSGuessNmapReports(t *testing.T) {
 	require.True(t, ok)
 	metadata := commentsOf(t, ip.Comments)
 	require.NotNil(t, metadata.OS)
-	assert.Equal(t, config.OSGuess{Name: "Generic OS 2.X", Accuracy: 96, Vendor: "Example", Family: "GenericOS",
-		Generation: "2.X", Type: "general purpose", CPEs: []string{"cpe:/o:example:genericos:2"}}, *metadata.OS)
+	assert.Equal(t, config.OSGuess{
+		Name: "Generic OS 2.X", Accuracy: 96, Vendor: "Example", Family: "GenericOS",
+		Generation: "2.X", Type: "general purpose", CPEs: []string{"cpe:/o:example:genericos:2"},
+	}, *metadata.OS)
 }
