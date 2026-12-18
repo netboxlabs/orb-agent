@@ -106,7 +106,9 @@ and reports them to Fleet as the policy's run history.
 A run's `status` is `running`, `completed` or `failed`; `reason` holds the error
 text of a failed run. `created_at` and `updated_at` are nanoseconds since the
 Unix epoch. A policy's `status` is `running` while any run is in progress,
-otherwise the latest run's status. Deleting a policy drops its runs.
+otherwise the latest run's status. A deleted policy is no longer listed. Its
+runs are kept for a few minutes, so a policy that is replaced (deleted and
+added again under the same name) keeps its history.
 
 ##### Example cURL
 

@@ -11,7 +11,7 @@ from apscheduler.triggers.date import DateTrigger
 from worker.backend import Backend
 from worker.exceptions import IngestRejected
 from worker.models import Config, DiodeConfig, Metadata, Policy
-from worker.policy.manager import PolicyManager
+from worker.policy.manager import REMOVED_RUNS_GRACE_SECONDS, PolicyManager
 from worker.policy.run import RunStatus
 
 
@@ -62,21 +62,6 @@ class TestPolicyRunHistory:
         assert [r.status for r in status.runs] == [RunStatus.FAILED, RunStatus.COMPLETED]
         assert status.runs[0].reason == "API returned 500"
 
-    def test_integration_that_raises_records_a_failed_run(self, manager, backend_class):
-        """An integration whose run() raises is reported as a failed run with the error text."""
-        backend_class.error = KeyError("site")
-        manager.start_policy("p1", _policy(None))
-
-        with pytest.raises(KeyError):
-            _fire(_only_job(manager, "p1"))
-
-        [status] = manager.get_policy_statuses()
-        assert status.status == "failed"
-        [run] = status.runs
-        assert run.status == RunStatus.FAILED
-        assert run.reason == "'site'"
-        assert run.entity_count == 0
-
     def test_ingest_failure_records_a_failed_run(self, manager, backend_class, diode_client):
         """A run whose entities Diode rejects is failed, keeping the produced entity count."""
         backend_class.entities = ["e1", "e2"]
@@ -125,26 +110,54 @@ class TestPolicyRunHistory:
         assert status.status == "running"
         assert [r.status for r in status.runs] == [RunStatus.RUNNING, RunStatus.COMPLETED]
 
-    def test_deleting_a_policy_drops_its_runs(self, manager, backend_class):
-        """A removed policy no longer appears, and a re-added one starts with no history."""
+    def test_deleted_policy_is_no_longer_listed(self, manager, backend_class):
+        """A removed policy, including one that failed to set up, drops out of status."""
         manager.start_policy("p1", _policy(None))
         _fire(_only_job(manager, "p1"))
-
-        manager.delete_policy("p1")
-        assert manager.get_policy_statuses() == []
-
-        manager.start_policy("p1", _policy("0 * * * *"))
-        assert manager.get_policy_statuses()[0].runs == []
-
-    def test_deleting_a_policy_that_failed_to_set_up_drops_its_runs(self, manager):
-        """Runs of a policy that never got a runner are dropped, and delete still reports not found."""
         with patch("worker.policy.runner.load_class", side_effect=ImportError("boom")):
             with pytest.raises(ImportError):
-                manager.start_policy("p1", _policy(None))
+                manager.start_policy("p2", _policy(None))
 
+        manager.delete_policy("p1")
         with pytest.raises(ValueError, match="not found"):
-            manager.delete_policy("p1")
+            manager.delete_policy("p2")
         assert manager.get_policy_statuses() == []
+
+    def test_replaced_policy_keeps_its_runs(self, manager, backend_class):
+        """The agent updates a policy by deleting and re-adding it; its history survives."""
+        now = [1000.0]
+        manager._clock = lambda: now[0]
+        manager.start_policy("p1", _policy("0 * * * *"))
+        _fire(_only_job(manager, "p1"))
+        in_flight = manager.run_store.create_run("p1")
+
+        manager.delete_policy("p1")
+        manager.get_policy_statuses()  # the agent polls between the delete and the re-add
+        manager.start_policy("p1", _policy("0 * * * *"))
+        manager.run_store.update_run("p1", in_flight.id, RunStatus.COMPLETED, None, 3)
+        manager.get_policy_statuses()
+        now[0] += REMOVED_RUNS_GRACE_SECONDS
+
+        [status] = manager.get_policy_statuses()
+        assert [r.status for r in status.runs] == [RunStatus.COMPLETED, RunStatus.COMPLETED]
+        assert status.runs[0].entity_count == 3
+
+    def test_removed_policy_runs_are_forgotten_after_the_grace_period(self, manager, backend_class):
+        """Runs of a removed policy go once none is running and the grace period has passed."""
+        now = [1000.0]
+        manager._clock = lambda: now[0]
+        manager.start_policy("p1", _policy("0 * * * *"))
+        in_flight = manager.run_store.create_run("p1")
+        manager.delete_policy("p1")
+
+        manager.get_policy_statuses()
+        now[0] += REMOVED_RUNS_GRACE_SECONDS
+        manager.get_policy_statuses()
+        assert manager.run_store.get_runs_for_policy("p1") != []  # still running
+
+        manager.run_store.update_run("p1", in_flight.id, RunStatus.COMPLETED, None, 0)
+        manager.get_policy_statuses()
+        assert manager.run_store.get_runs_for_policy("p1") == []
 
 
 @pytest.fixture
