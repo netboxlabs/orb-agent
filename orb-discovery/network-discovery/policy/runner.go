@@ -286,14 +286,8 @@ func (r *Runner) run() {
 	scanner, err := nmap.NewScanner(ctx, options...)
 	if err != nil {
 		r.logger.Error("error creating scanner", "error", err, "policy", policyName)
+		r.countFailure(policyName, setupFailureReason(err))
 		r.runStore.UpdateRun(policyName, run.ID, RunStatusFailed, err, 0)
-		if rMetric := metrics.GetDiscoveryFailure(); rMetric != nil {
-			rMetric.Add(r.ctx, 1,
-				metric.WithAttributes(
-					attribute.String("policy", policyName),
-					attribute.String("error", err.Error()),
-				))
-		}
 		return
 	}
 	r.logger.Info("running scanner", "targets", r.scope.Targets, "policy", policyName)
@@ -313,6 +307,7 @@ func (r *Runner) run() {
 		return
 	}
 	if err != nil {
+		reason := scanFailureReason(ctx, err)
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
 			r.logger.Warn("nmap scan timed out; consider increasing policy timeout",
 				"timeout", r.timeout,
@@ -321,23 +316,9 @@ func (r *Runner) run() {
 			err = fmt.Errorf("nmap scan timed out after %s: %w", r.timeout, err)
 		}
 		r.logger.Error("error running scanner", "error", err, "policy", policyName)
+		r.countFailure(policyName, reason)
 		r.runStore.UpdateRun(policyName, run.ID, RunStatusFailed, err, 0)
-		if rMetric := metrics.GetDiscoveryFailure(); rMetric != nil {
-			rMetric.Add(r.ctx, 1,
-				metric.WithAttributes(
-					attribute.String("policy", policyName),
-					attribute.String("error", err.Error()),
-				))
-		}
 		return
-	}
-
-	// Record success count with host count attribute
-	if rMetric := metrics.GetDiscoverySuccess(); rMetric != nil {
-		rMetric.Add(r.ctx, 1,
-			metric.WithAttributes(
-				attribute.String("policy", policyName),
-			))
 	}
 
 	// Record discovered hosts as a dedicated gauge metric
@@ -353,6 +334,7 @@ func (r *Runner) run() {
 		r.logger.Warn("discovery complete: no hosts found", "targets", r.scope.Targets,
 			"policy", policyName)
 		// Update run status to completed even if no hosts found
+		r.countSuccess(policyName)
 		r.runStore.UpdateRun(policyName, run.ID, RunStatusCompleted, nil, 0)
 		return
 	}
@@ -423,13 +405,16 @@ func (r *Runner) run() {
 		r.runStore.UpdateRun(policyName, run.ID, RunStatusFailed, errPolicyStopped, len(entities))
 	} else if err != nil {
 		r.logger.Error("error ingesting entities", "error", err, "policy", policyName, "entity_count", len(entities))
+		r.countFailure(policyName, "ingest")
 		r.runStore.UpdateRun(policyName, run.ID, RunStatusFailed, err, len(entities))
 	} else if resp != nil && resp.Errors != nil {
 		ingestErr := fmt.Errorf("ingestion errors: %v", resp.Errors)
 		r.logger.Error("error ingesting entities", "error", resp.Errors, "policy", policyName, "entity_count", len(entities))
+		r.countFailure(policyName, "ingest")
 		r.runStore.UpdateRun(policyName, run.ID, RunStatusFailed, ingestErr, len(entities))
 	} else {
 		r.logger.Info("entities ingested successfully", "policy", policyName, "entity_count", len(entities))
+		r.countSuccess(policyName)
 		r.runStore.UpdateRun(policyName, run.ID, RunStatusCompleted, nil, len(entities))
 	}
 }

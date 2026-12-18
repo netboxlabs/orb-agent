@@ -215,6 +215,36 @@ Be **AWARE** that executing a policy with only targets defined is equivalent to 
 - `--open` → Only shows open ports
 - `-T3` → Uses the default timing template (T3 is the standard speed)
 
+## Metrics
+
+When the agent's [`common.otlp`](../configs/agent_yaml.md#commonotlp) `grpc` endpoint is set, network discovery exports these metrics. The run metrics carry the policy name in `policy`.
+
+| Metric | Type | Description |
+|--------|------|-------------|
+| `policy_executions` | counter | Runs started. |
+| `discovery_success` | counter | Runs that completed: the scan found no hosts, or the ingest succeeded. |
+| `discovery_failure` | counter | Runs that failed, with the reason in `error` (below). |
+| `discovered_hosts` | gauge | Hosts the run's scan found. |
+| `discovery_latency` | histogram | Time a run took, from the start of its scan to the end of its ingest, in milliseconds. |
+| `active_policies` | up-down counter | Policies running. |
+| `api_requests`, `api_response_latency` | counter, histogram | Requests to the backend's API, and the time each took. |
+
+A run stopped with its policy counts in neither `discovery_success` nor `discovery_failure`. The `error` attribute of `discovery_failure` is one of:
+
+| Value | The run failed because |
+|-------|------------------------|
+| `timeout` | the scan ran past the policy's `timeout`. |
+| `requires_root` | nmap needs raw-socket privileges for an option the policy sets. See [Rootless Podman Deployment](#rootless-podman-deployment). |
+| `nmap_not_installed` | there is no nmap binary on the backend's `PATH`. |
+| `resolve_name` | nmap could not resolve a name, such as a target's. |
+| `parse_output` | nmap's output could not be read. |
+| `out_of_memory` | nmap could not allocate memory. |
+| `scanner_setup` | the scan could not be set up from the policy. |
+| `ingest` | the scan succeeded, but Diode did not take its results. |
+| `scan_failed` | of any other nmap failure. |
+
+The run's status and the backend's log carry the full error.
+
 ## Rootless Podman Deployment
 
 Network discovery can be run with podman in two modes: privileged (with sudo) or rootless (without sudo). The choice depends on your security requirements and the scan types you need.

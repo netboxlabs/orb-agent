@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -97,10 +98,23 @@ type fakeClient struct {
 	ingesting chan struct{}
 	release   chan struct{}
 	err       error
+
+	mu  sync.Mutex
+	got []diode.Entity
 }
 
-func (c *fakeClient) Ingest(ctx context.Context, _ []diode.Entity, _ ...diode.IngestOption) (*diodepb.IngestResponse, error) {
+// entities returns every entity the client was asked to ingest.
+func (c *fakeClient) entities() []diode.Entity {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.got)
+}
+
+func (c *fakeClient) Ingest(ctx context.Context, entities []diode.Entity, _ ...diode.IngestOption) (*diodepb.IngestResponse, error) {
 	c.ingests.Add(1)
+	c.mu.Lock()
+	c.got = append(c.got, entities...)
+	c.mu.Unlock()
 	defer c.returned.Add(1)
 	if c.release != nil {
 		c.ingesting <- struct{}{}
