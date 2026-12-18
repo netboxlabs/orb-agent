@@ -138,7 +138,9 @@ func CurrentDeviceFrom(entities []diode.Entity) *diode.Device {
 
 // PruneNestedRefs walks entities once and replaces nested Device and Interface
 // references with matcher-only stubs. Top-level rich entities are untouched —
-// only references TO them on other entities are rewritten.
+// only references TO them on other entities are rewritten — except for the
+// interface in a top-level Device's primary-IP snapshot, which becomes an
+// interface stub whose device is that Device's stub.
 //
 // primaryIP is the cycle-closer: the LIVE *diode.IPAddress returned by
 // AssignPrimaryIP (the top-level ipam.ipaddress for the device's primary IP), or
@@ -199,6 +201,14 @@ func PruneNestedRefs(entities []diode.Entity, currentDevice *diode.Device, prima
 	}
 
 	stubCache := map[*diode.Device]*diode.Device{}
+	stubOf := func(owner *diode.Device) *diode.Device {
+		if cached, ok := stubCache[owner]; ok {
+			return cached
+		}
+		s := newDeviceStub(owner)
+		stubCache[owner] = s
+		return s
+	}
 	stubFor := func(ref *diode.Device) *diode.Device {
 		if ref == nil {
 			return nil
@@ -207,12 +217,7 @@ func PruneNestedRefs(entities []diode.Entity, currentDevice *diode.Device, prima
 		if owner == nil {
 			return ref // no known top-level Device: leave the ref as-is
 		}
-		if cached, ok := stubCache[owner]; ok {
-			return cached
-		}
-		s := newDeviceStub(owner)
-		stubCache[owner] = s
-		return s
+		return stubOf(owner)
 	}
 
 	// resolveIface re-resolves a nested Interface ref by name against the
@@ -260,10 +265,25 @@ func PruneNestedRefs(entities []diode.Entity, currentDevice *diode.Device, prima
 		return newInterfaceStub(src, newDeviceStubWithPrimary(owner))
 	}
 
+	// stubPrimarySnapshot replaces the interface in a Device's primary-IP
+	// snapshot with a stub of the final Device, typed from the top-level
+	// interface of that name (one Device per flush, and every interface with an
+	// address is emitted). The device stub has no primary IP, so no cycle.
+	stubPrimarySnapshot := func(owner *diode.Device, ip *diode.IPAddress) {
+		if ip == nil {
+			return
+		}
+		if iface, ok := ip.AssignedObject.(*diode.Interface); ok && iface != nil {
+			ip.AssignedObject = newInterfaceStub(resolveIface(iface), stubOf(owner))
+		}
+	}
+
 	for _, entity := range entities {
 		switch e := entity.(type) {
 		case *diode.Device:
-			continue // top-level rich Devices stay rich
+			// The Device stays rich; only its primary-IP snapshots are stubbed.
+			stubPrimarySnapshot(e, e.PrimaryIp4)
+			stubPrimarySnapshot(e, e.PrimaryIp6)
 		case *diode.Interface:
 			e.Device = stubFor(e.Device)
 			if e.Parent != nil {

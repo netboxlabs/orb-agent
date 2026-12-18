@@ -191,6 +191,191 @@ func TestPruneNestedRefs_NilPrimaryStripsEverything(t *testing.T) {
 	assert.Nil(t, eth.Device.PrimaryIp4)
 }
 
+// The interface in the Device's own primary-IP snapshot is rebuilt as a stub
+// of the final Device: a field set after AssignPrimaryIP made the copy still
+// reaches it, and the copy no longer carries the whole Device.
+func TestPruneNestedRefs_StubsPrimaryIPSnapshot(t *testing.T) {
+	for name, tc := range map[string]struct {
+		addr, host string
+		v6         bool
+	}{
+		"ipv4": {addr: "192.0.2.1/24", host: "192.0.2.1"},
+		"ipv6": {addr: "2001:db8::1/64", host: "2001:db8::1", v6: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dev := &diode.Device{
+				Name:       strptr("r1"),
+				Site:       &diode.Site{Name: strptr("lab")},
+				DeviceType: &diode.DeviceType{Model: strptr("X"), Manufacturer: &diode.Manufacturer{Name: strptr("Acme")}},
+				Role:       &diode.DeviceRole{Name: strptr("router")},
+				Serial:     strptr("SN1"),
+				Comments:   strptr("noisy comment"),
+				Tags:       []*diode.Tag{{Name: strptr("t1")}},
+				Metadata:   diode.Metadata{"source_match": diode.Metadata{"netbox_id": 7}},
+			}
+			eth := &diode.Interface{
+				Name: strptr("Ethernet1"), Device: dev, Type: strptr("1000base-t"),
+				PrimaryMacAddress: &diode.MACAddress{MacAddress: strptr("00:00:5e:00:53:01")},
+			}
+			vrf := &diode.VRF{Name: strptr("blue")}
+			ip := &diode.IPAddress{
+				Address: strptr(tc.addr), Vrf: vrf,
+				AssignedObject: &diode.Interface{Name: strptr("Ethernet1"), Device: dev},
+			}
+			entities := []diode.Entity{dev, eth, ip}
+			primary := AssignPrimaryIP(entities, tc.host)
+			require.Same(t, ip, primary)
+
+			// Set after the copy, as the runner sets the config and run_id.
+			dev.AssetTag = strptr("ASSET-1")
+			dev.Config = &diode.DeviceConfig{Running: []byte("CONFIG")}
+			dev.Metadata["run_id"] = "run-1"
+
+			PruneNestedRefs(entities, dev, primary)
+
+			snap := dev.PrimaryIp4
+			if tc.v6 {
+				snap = dev.PrimaryIp6
+			}
+			require.NotNil(t, snap)
+			iface, ok := snap.AssignedObject.(*diode.Interface)
+			require.True(t, ok)
+			nested := iface.Device
+			require.NotNil(t, nested)
+			require.NotNil(t, nested.AssetTag, "a field set after the copy reaches the snapshot")
+			assert.Equal(t, "ASSET-1", *nested.AssetTag)
+			assert.Equal(t, "r1", *nested.Name)
+			assert.Equal(t, "lab", *nested.Site.Name)
+			require.NotNil(t, nested.DeviceType, "create-required")
+			require.NotNil(t, nested.Role, "create-required")
+			assert.Equal(t, diode.Metadata{"source_match": diode.Metadata{"netbox_id": 7}}, nested.Metadata)
+			assert.Nil(t, nested.Serial)
+			assert.Nil(t, nested.Comments)
+			assert.Nil(t, nested.Tags)
+			assert.Nil(t, nested.Config)
+			assert.Nil(t, nested.PrimaryIp4, "the stub carries no primary IP, so the cycle stays cut")
+			assert.Nil(t, nested.PrimaryIp6)
+			require.NotNil(t, iface.Type, "the interface stub takes its type from the top-level interface")
+			assert.Equal(t, "1000base-t", *iface.Type)
+			require.NotNil(t, iface.PrimaryMacAddress, "and its MAC")
+			assert.Equal(t, "00:00:5e:00:53:01", *iface.PrimaryMacAddress.MacAddress)
+
+			// The same interface and device as the cycle-closer's, but for the
+			// primary IP the cycle-closer's device stub carries.
+			cc, ok := primary.AssignedObject.(*diode.Interface)
+			require.True(t, ok)
+			assert.Equal(t, cc.Name, iface.Name)
+			assert.Equal(t, cc.Type, iface.Type)
+			assert.Equal(t, cc.PrimaryMacAddress, iface.PrimaryMacAddress)
+			ccDev := *cc.Device
+			ccDev.PrimaryIp4, ccDev.PrimaryIp6 = nil, nil
+			assert.Equal(t, &ccDev, nested)
+
+			// The snapshot keeps its own address and VRF, and the Device stays rich.
+			assert.Equal(t, tc.addr, *snap.Address)
+			assert.Same(t, vrf, snap.Vrf)
+			assert.Equal(t, "noisy comment", *dev.Comments)
+			require.NotNil(t, dev.ConvertToProtoMessage())
+		})
+	}
+}
+
+// A primary on a subinterface: the stub keeps the child's virtual type and,
+// like every interface stub, no parent.
+func TestPruneNestedRefs_StubsPrimaryIPSnapshotOnSubinterface(t *testing.T) {
+	dev := &diode.Device{
+		Name:       strptr("r1"),
+		DeviceType: &diode.DeviceType{Model: strptr("X"), Manufacturer: &diode.Manufacturer{Name: strptr("Acme")}},
+		Role:       &diode.DeviceRole{Name: strptr("router")},
+	}
+	eth := &diode.Interface{Name: strptr("Ethernet1"), Device: dev, Type: strptr("1000base-t")}
+	// As translateIPs builds it: the child is emitted, and the IP points at it.
+	child := &diode.Interface{
+		Name: strptr("Ethernet1.5"), Device: dev, Type: strptr("virtual"),
+		Parent: &diode.Interface{Name: strptr("Ethernet1"), Device: dev},
+	}
+	ip := &diode.IPAddress{Address: strptr("192.0.2.1/24"), AssignedObject: child}
+	entities := []diode.Entity{dev, eth, child, ip}
+	primary := AssignPrimaryIP(entities, "192.0.2.1")
+	require.Same(t, ip, primary)
+
+	PruneNestedRefs(entities, dev, primary)
+
+	iface, ok := dev.PrimaryIp4.AssignedObject.(*diode.Interface)
+	require.True(t, ok)
+	assert.Equal(t, "Ethernet1.5", *iface.Name)
+	require.NotNil(t, iface.Type)
+	assert.Equal(t, "virtual", *iface.Type)
+	assert.Nil(t, iface.Parent)
+	assert.Same(t, child.Device, iface.Device, "the device stub every other reference gets")
+	assert.Nil(t, iface.Device.PrimaryIp4)
+	require.NotNil(t, dev.ConvertToProtoMessage())
+}
+
+// Two top-level interfaces with the primary's name: the snapshot falls back to
+// its own reference, as the cycle-closer does, rather than take either one's
+// type.
+func TestPruneNestedRefs_PrimaryIPSnapshotWithAmbiguousName(t *testing.T) {
+	dev := &diode.Device{
+		Name:       strptr("r1"),
+		DeviceType: &diode.DeviceType{Model: strptr("X"), Manufacturer: &diode.Manufacturer{Name: strptr("Acme")}},
+		Role:       &diode.DeviceRole{Name: strptr("router")},
+	}
+	a := &diode.Interface{Name: strptr("Ethernet1"), Device: dev, Type: strptr("1000base-t")}
+	b := &diode.Interface{Name: strptr("Ethernet1"), Device: dev, Type: strptr("10gbase-x-sfpp")}
+	ip := &diode.IPAddress{
+		Address:        strptr("192.0.2.1/24"),
+		AssignedObject: &diode.Interface{Name: strptr("Ethernet1"), Device: dev},
+	}
+	entities := []diode.Entity{dev, a, b, ip}
+	primary := AssignPrimaryIP(entities, "192.0.2.1")
+	require.Same(t, ip, primary)
+
+	PruneNestedRefs(entities, dev, primary)
+
+	iface, ok := dev.PrimaryIp4.AssignedObject.(*diode.Interface)
+	require.True(t, ok)
+	assert.Equal(t, "Ethernet1", *iface.Name)
+	assert.Nil(t, iface.Type, "an ambiguous name takes neither interface's type")
+	cc, ok := primary.AssignedObject.(*diode.Interface)
+	require.True(t, ok)
+	assert.Equal(t, cc.Type, iface.Type)
+	assert.Same(t, a.Device, iface.Device, "the device stub every other reference gets")
+	assert.Nil(t, iface.Device.PrimaryIp4)
+}
+
+// PruneNestedRefs takes any entity list, so an address on an interface that is
+// not emitted on its own (the runner always emits it) still gets the stub,
+// under the name the snapshot gives it.
+func TestPruneNestedRefs_StubsPrimaryIPSnapshotOnUnemittedInterface(t *testing.T) {
+	dev := &diode.Device{
+		Name:       strptr("r1"),
+		DeviceType: &diode.DeviceType{Model: strptr("X"), Manufacturer: &diode.Manufacturer{Name: strptr("Acme")}},
+		Role:       &diode.DeviceRole{Name: strptr("router")},
+		Comments:   strptr("noisy comment"),
+	}
+	ip := &diode.IPAddress{
+		Address:        strptr("192.0.2.1/24"),
+		AssignedObject: &diode.Interface{Name: strptr("Management1"), Device: dev},
+	}
+	entities := []diode.Entity{dev, ip}
+	primary := AssignPrimaryIP(entities, "192.0.2.1")
+	require.Same(t, ip, primary)
+	dev.AssetTag = strptr("ASSET-1")
+
+	PruneNestedRefs(entities, dev, primary)
+
+	iface, ok := dev.PrimaryIp4.AssignedObject.(*diode.Interface)
+	require.True(t, ok)
+	assert.Equal(t, "Management1", *iface.Name)
+	require.NotNil(t, iface.Device)
+	require.NotNil(t, iface.Device.AssetTag)
+	assert.Equal(t, "ASSET-1", *iface.Device.AssetTag)
+	assert.Nil(t, iface.Device.Comments)
+	assert.Nil(t, iface.Device.PrimaryIp4)
+	require.NotNil(t, dev.ConvertToProtoMessage())
+}
+
 func TestCurrentDeviceFrom(t *testing.T) {
 	d := &diode.Device{Name: strptr("r1")}
 	assert.Same(t, d, CurrentDeviceFrom([]diode.Entity{&diode.Interface{}, d}))

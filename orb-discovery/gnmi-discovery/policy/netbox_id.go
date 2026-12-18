@@ -19,8 +19,8 @@ import (
 // plugin would match them to VLANs sent there by targets without netbox_id.
 // The prefixes take the device's site, and the plugin matches a prefix on its
 // network and VRF alone, so that scope would move a prefix NetBox already has.
-// Call it before the device is copied into its primary IP and its nested
-// references, so they go without them as well.
+// Call it before PruneNestedRefs builds the device's nested references, so
+// they go without them as well.
 func dropPlaceholders(entities []diode.Entity, d *diode.Device) {
 	for _, e := range entities {
 		switch v := e.(type) {
