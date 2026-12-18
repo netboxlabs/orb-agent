@@ -1,6 +1,7 @@
 package pktvisor
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -58,4 +59,8 @@ func TestCheckPolicyName(t *testing.T) {
 		require.Error(t, err, name)
 		assert.Contains(t, err.Error(), "[a-zA-Z_][a-zA-Z0-9_-]*")
 	}
+	require.NoError(t, checkPolicyName(strings.Repeat("p", 180)))
+	err := checkPolicyName(strings.Repeat("p", 181))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "longer than 180 characters")
 }

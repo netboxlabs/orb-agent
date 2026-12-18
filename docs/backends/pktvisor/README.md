@@ -169,7 +169,8 @@ orb:
 
 A policy name must be unique within the backend. Policy, tap and handler module
 names must match `[a-zA-Z_][a-zA-Z0-9_-]*`, so they start with a letter or
-underscore and contain only letters, digits, `_` or `-`.
+underscore and contain only letters, digits, `_` or `-`. From the first release
+after 2.18.0, policy and tap names can be at most 180 characters long.
 
 ## Policy attributes
 A policy can carry an `attributes` mapping, next to `kind`, `input`, `handlers` and `config`.
@@ -252,8 +253,9 @@ version that is refused never starts. `pktvisord` checks the policy again when i
 ## Policies from Fleet
 A policy from Fleet has the same body as an `orb.policies.pktvisor.<name>` entry: `kind`,
 `input`, `handlers` and `config`. The agent wraps it in the envelope `pktvisord` expects.
-The policy name must match `[a-zA-Z_][a-zA-Z0-9_-]*`. The agent refuses any other name
-before it calls `pktvisord`.
+The policy name must match `[a-zA-Z_][a-zA-Z0-9_-]*` and, from the first release after
+2.18.0, be at most 180 characters long. The agent refuses any other name before it calls
+`pktvisord`.
 
 This body probes two targets with the managed `fleet_netprobe` tap. It names no tap:
 
