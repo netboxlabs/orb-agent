@@ -307,7 +307,7 @@ orb:
 - Cause: NMAP attempting ICMP or privileged operations
 - Solution: Add `skip_host: true` to skip host discovery
 
-**Error: "exit status 1" in logs**
+**Error: "this feature requires root privileges" or "exit status 1" in logs**
 - Cause: NMAP command failed, often due to privilege issues
 - Solution: Check that `fast_mode` is not set to `true`, verify rootless configuration
 

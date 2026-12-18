@@ -277,7 +277,9 @@ func mapEntries(node *yaml.Node, depth int) [][2]*yaml.Node {
 
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		k, v := node.Content[i], node.Content[i+1]
-		if k.Tag == mergeTag || k.Value == "<<" {
+		// A merge is a plain << key: a quoted one, as JSON writes it and the
+		// YAML encoder writes it back, is a key like any other to the decoder.
+		if k.Kind == yaml.ScalarNode && k.ShortTag() == mergeTag {
 			merged = append(merged, v)
 			continue
 		}

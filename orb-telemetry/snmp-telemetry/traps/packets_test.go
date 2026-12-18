@@ -209,6 +209,9 @@ func v3TrapAt(t *testing.T, u V3User, engineID string, boots, engineTime uint32,
 			{Name: ".1.3.6.1.6.3.1.1.4.1.0", Type: gosnmp.ObjectIdentifier, Value: ".1.3.6.1.6.3.1.1.5.3"},
 		},
 	}
+	// A sending engine gives every authPriv message a fresh salt, which the
+	// privacy parameters carry; the parser refuses an AES message without one.
+	require.NoError(t, sp.InitPacket(pkt))
 	out, err := pkt.MarshalMsg()
 	require.NoError(t, err)
 	return out

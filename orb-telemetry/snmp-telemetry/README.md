@@ -881,8 +881,8 @@ time a device matches that profile. No bundled profile declares such a tag, so
 only an override reaches this, and renaming the tag applies it.
 
 A tag read from an OCTET STRING is bytes, and OTLP strings must be valid UTF-8:
-one value that is not fails the marshalling of the whole export, and every
-policy of the process loses that interval. So the value is rendered first, as a whole:
+the exporter sends a value that is not as bytes, which the collector writes as
+base64 where it needs text. So the value is rendered first, as a whole:
 
 - A value of only NUL bytes is empty. Devices answer an unset string that way,
   such as an unconfigured `ifAlias` on Dell Networking OS.
