@@ -1,9 +1,10 @@
 // Copyright 2026 NetBox Labs, Inc.
 
 // Package mapping — module_translate.go: Diode entity emission for
-// module / module bay (+ ModuleType) entities. Public entry point is
-// TranslateModulesWithAlias; TranslateModules is a thin wrapper for
-// callers that don't carry alias data.
+// module / module bay (+ ModuleType) entities. The runner's entry point is
+// TranslateTargetModules; TranslateModulesWithAlias and TranslateModules are
+// thin wrappers for callers that need only the entities and the interface
+// map, or carry no alias data.
 //
 // Emission rules:
 //   - "off" mode short-circuits before extraction (zero behaviour change).
@@ -49,8 +50,45 @@ type ModuleModelLookup interface {
 	GetModuleModel(vendorTypeOID string) (string, bool)
 }
 
-// TranslateModulesWithAlias is the full-fidelity entry point used by
-// the runner. Returns (entities, ifaceModuleMap):
+// ModuleTranslation is what module discovery emits for one target.
+type ModuleTranslation struct {
+	// Entities holds every ModuleBay and Module emitted, in extraction order.
+	Entities []diode.Entity
+	// IfaceModules links an ifIndex (decimal string) to the module holding
+	// the port, in "full" mode; see TranslateModulesWithAlias.
+	IfaceModules map[string]*diode.Module
+	// Transceivers maps each emitted transceiver to the form factor its
+	// part number names, "" for none; see pluggableFormFactor.
+	Transceivers map[*diode.Module]string
+}
+
+// TranslateTargetModules is TranslateModulesWithAlias, plus the set of
+// emitted transceivers, so the runner can type the ports they sit in as
+// cages.
+func TranslateTargetModules(
+	oids ObjectIDValueMap,
+	chassisInv *ChassisInventory,
+	memberDevices map[int]*diode.Device,
+	options *config.Options,
+	defaults *config.Defaults,
+	logger *slog.Logger,
+	aliasMap map[string]string,
+	moduleModels ModuleModelLookup,
+) ModuleTranslation {
+	mode := options.ModuleDiscoveryMode()
+	if mode == config.DiscoverModulesOff {
+		return ModuleTranslation{}
+	}
+
+	inv := extractModuleInventory(oids, logger)
+	if len(inv.Modules) == 0 && len(inv.SubModules) == 0 && len(inv.EmptyBays) == 0 {
+		return ModuleTranslation{}
+	}
+	return translateModuleInventory(inv, oids, chassisInv, memberDevices, mode, defaults, logger, aliasMap, moduleModels)
+}
+
+// TranslateModulesWithAlias returns the entities and the interface map of
+// TranslateTargetModules (entities, ifaceModuleMap):
 //   - entities: every ModuleBay + Module emitted, in extraction order.
 //   - ifaceModuleMap: in "full" mode, {ifIndex -> *Module} (ifIndex as
 //     decimal string) so the runner can attach Interface.Module on
@@ -75,21 +113,43 @@ func TranslateModulesWithAlias(
 	aliasMap map[string]string,
 	moduleModels ModuleModelLookup,
 ) ([]diode.Entity, map[string]*diode.Module) {
-	mode := options.ModuleDiscoveryMode()
-	if mode == config.DiscoverModulesOff {
-		return nil, nil
-	}
+	t := TranslateTargetModules(oids, chassisInv, memberDevices, options, defaults, logger, aliasMap, moduleModels)
+	return t.Entities, t.IfaceModules
+}
 
-	inv := extractModuleInventory(oids, logger)
-	if len(inv.Modules) == 0 && len(inv.SubModules) == 0 && len(inv.EmptyBays) == 0 {
-		return nil, nil
-	}
+// translateModuleInventory emits the modules and bays of an extracted
+// inventory; see TranslateModulesWithAlias.
+func translateModuleInventory(
+	inv ModuleInventory,
+	oids ObjectIDValueMap,
+	chassisInv *ChassisInventory,
+	memberDevices map[int]*diode.Device,
+	mode string,
+	defaults *config.Defaults,
+	logger *slog.Logger,
+	aliasMap map[string]string,
+	moduleModels ModuleModelLookup,
+) ModuleTranslation {
 	naming := moduleNaming{partInDescr: descrCarriesPartNumber(oids), lookup: moduleModels}
 
 	assignMemberID(&inv, chassisInv, oids, logger)
 
 	var entities []diode.Entity
 	emittedModules := make(map[string]*diode.Module, len(inv.Modules))
+	transceivers := make(map[*diode.Module]string)
+	transceiverEnts := map[string]struct{}{}
+	for _, m := range inv.Modules {
+		if m.Type == ModuleTypeTransceiver {
+			transceiverEnts[m.EntIndex] = struct{}{}
+		}
+	}
+	for _, subs := range inv.SubModules {
+		for _, m := range subs {
+			if m.Type == ModuleTypeTransceiver {
+				transceiverEnts[m.EntIndex] = struct{}{}
+			}
+		}
+	}
 	// dcim.modulebay's matcher is name+device: two bays sharing a name on
 	// one member would merge into one NetBox object, taking their modules
 	// with them. Keyed by (MemberID, effective bay name) — MemberID is
@@ -166,12 +226,15 @@ func TranslateModulesWithAlias(
 			))
 		}
 		emittedModules[m.EntIndex] = mod
+		if m.Type == ModuleTypeTransceiver {
+			transceivers[mod] = transceiverFormFactor(inv, transceiverEnts, m)
+		}
 	}
 
 	if mode != config.DiscoverModulesFull {
 		// Linecards mode stops here — no transceivers, no empty bays,
 		// no iface attachment map.
-		return entities, nil
+		return ModuleTranslation{Entities: entities}
 	}
 
 	// Full-mode-only: transceiver sub-bays + empty bays + iface routing.
@@ -259,6 +322,7 @@ func TranslateModulesWithAlias(
 				))
 			}
 			emittedModules[tr.EntIndex] = mod
+			transceivers[mod] = transceiverFormFactor(inv, transceiverEnts, tr)
 		}
 	}
 
@@ -283,8 +347,11 @@ func TranslateModulesWithAlias(
 		}
 	}
 
-	ifaceMap := buildIfaceModuleMap(inv, aliasMap, emittedModules)
-	return entities, ifaceMap
+	return ModuleTranslation{
+		Entities:     entities,
+		IfaceModules: buildIfaceModuleMap(inv, aliasMap, emittedModules),
+		Transceivers: transceivers,
+	}
 }
 
 // transceiverBayKey is the (member, effective bay name) dedup key used

@@ -1146,7 +1146,7 @@ func (m *InterfaceMapper) Map(values map[ObjectIDIndex]*ObjectIDValue, mappingEn
 			defaultType = defaults.Interface.Type
 		}
 
-		interfaceType := ResolveInterfaceType(
+		interfaceType, byRate := resolveInterfaceType(
 			interfaceName,
 			ifNameRaw,
 			snmpIfType,
@@ -1156,6 +1156,9 @@ func (m *InterfaceMapper) Map(values map[ObjectIDIndex]*ObjectIDValue, mappingEn
 			m.userPatternCount,
 		)
 		interfaceEntity.Type = &interfaceType
+		if byRate {
+			entityRegistry.recordRateType(interfaceEntity, interfaceType)
+		}
 		if dottedNameDisputed(interfaceName, ifNameRaw, snmpIfType) {
 			entityRegistry.markDisputedUnit(interfaceEntity)
 		}

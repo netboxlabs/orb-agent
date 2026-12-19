@@ -80,6 +80,10 @@ type EntityRegistry struct {
 	// namedByIfName holds the ifIndexes of interfaces named by ifName
 	// because their name repeats on the target; see nameRepeatedInterfaces.
 	namedByIfName map[ObjectIDIndex]struct{}
+
+	// rateTypes holds the interfaces typed by the Ethernet rate, with that
+	// type; see resolveInterfaceType.
+	rateTypes map[*diode.Interface]string
 }
 
 // NewEntityRegistry creates a new EntityRegistry
@@ -125,6 +129,14 @@ func (r *EntityRegistry) markDisputedUnit(iface *diode.Interface) {
 		r.disputedUnits = make(map[*diode.Interface]struct{})
 	}
 	r.disputedUnits[iface] = struct{}{}
+}
+
+// recordRateType records that iface was typed typ by the Ethernet rate.
+func (r *EntityRegistry) recordRateType(iface *diode.Interface, typ string) {
+	if r.rateTypes == nil {
+		r.rateTypes = make(map[*diode.Interface]string)
+	}
+	r.rateTypes[iface] = typ
 }
 
 // IsInterfaceVerified reports whether the given Interface was marked
@@ -446,6 +458,13 @@ type ObjectIDMapper struct {
 // cancelled scan also aborts the lookup.
 func (m *ObjectIDMapper) SetContext(ctx context.Context) {
 	m.ctx = ctx
+}
+
+// RateTypes returns the interfaces typed by the Ethernet rate, with that
+// type, which a transceiver in the port turns into a cage; see
+// TypeTransceiverPorts.
+func (m *ObjectIDMapper) RateTypes() map[*diode.Interface]string {
+	return m.registry.rateTypes
 }
 
 // InterfacesByIfIndex returns a map keyed by *diode.Interface entity
