@@ -496,7 +496,7 @@ A user pattern applies to every interface it matches, at any speed. On a device 
 
 ### Ports holding a transceiver
 
-With `discover_modules: full`, module discovery links an interface to the transceiver it holds when the device populates `entAliasMappingTable` (see [Interface.Module routing](./README.md#modules--modulebays)). A port holding a transceiver is a cage. So when an Ethernet port was typed by its rate (the speed table, or with no usable speed a built-in pattern that states a rate), that type is replaced by the cage the transceiver's part number names, at the same rate:
+With `discover_modules: full`, module discovery links an interface to the transceiver it holds when the device populates `entAliasMappingTable` (see [Interface.Module routing](./README.md#modules--modulebays)). A port holding a transceiver is a cage. So when an Ethernet port was typed by its rate (the speed table, or with no usable speed a built-in pattern that states a rate), that type is replaced by the cage the transceiver's part number names, at the same rate. The part number is the one the module is sent with, which for a transceiver reporting none can come from a [`modules:` lookup](./README.md#module-names-modules):
 
 | Part number | Type from the rate | Type with the transceiver |
 |------|------|------|
@@ -515,7 +515,7 @@ The type is unchanged when:
 - it comes from a user pattern, the default type, or a built-in pattern that states no rate (`swp`, `eth`, `ethernet-`, `Management`);
 - the rate has no type in the table: from 25 Gbps up the speed table already gives a cage, and NetBox has no 5G cage type;
 - the transceiver is a QSFP or larger optic, an adapter (`CVR-`) or an optic inside one, or a 25G or 50G SFP, whose cage is not the one of the port's rate, or its part number has none of the prefixes above;
-- the transceiver is linked to more than one interface, such as the lanes of a breakout cable;
+- the transceiver is linked to more than one interface, such as the lanes of a breakout cable, counting interfaces left out by `interface_exclude_patterns`;
 - the port is a [breakout lane](#breakout-lanes), or one the lane rule types by a speed below the 40G to 400G its name states;
 - the port holds no transceiver, an empty cage included, so removing an optic changes the port's type back on the next poll unless a user pattern types it;
 - `discover_modules` is `off` or `linecards`, which link no transceiver.

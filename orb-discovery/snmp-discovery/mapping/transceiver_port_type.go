@@ -33,20 +33,16 @@ var cageTypes = map[string]map[string]string{
 }
 
 // sfpFasterRe matches an SFP part number that names 25G or 50G: an SFP28 or
-// SFP56 optic, whose cage is not the SFP or SFP+ of a slower rate.
-var sfpFasterRe = regexp.MustCompile(`(^|[^0-9])(25|50)G`)
+// SFP56 optic, whose cage is not the SFP or SFP+ of a slower rate. A decimal
+// rate such as the 1.25G of a gigabit SFP is not one.
+var sfpFasterRe = regexp.MustCompile(`(^|[^0-9.])(25|50)G`)
 
-// pluggableFormFactor returns the form factor a transceiver's effective part
-// number names (its model, or failing that its vendor type), or "" when it
-// names none a port is typed by. QSFP and larger optics, adapters (CVR-) and
+// pluggableFormFactor returns the form factor a transceiver's part number
+// names, or "" when it names none a port is typed by. QSFP and larger optics, adapters (CVR-) and
 // SFP28 or SFP56 optics name a cage that the rate of one of their interfaces
 // does not, and a part number without a known prefix names nothing.
-func pluggableFormFactor(model, vendorType string) string {
-	pid := strings.TrimSpace(model)
-	if pid == "" {
-		pid = strings.TrimSpace(vendorType)
-	}
-	pid = strings.ToUpper(pid)
+func pluggableFormFactor(partNumber string) string {
+	pid := strings.ToUpper(strings.TrimSpace(partNumber))
 	switch {
 	case strings.HasPrefix(pid, "SFP-"), strings.HasPrefix(pid, "SFP+"), strings.HasPrefix(pid, "GLC-"):
 		if sfpFasterRe.MatchString(pid) {
@@ -63,10 +59,10 @@ func pluggableFormFactor(model, vendorType string) string {
 	return ""
 }
 
-// transceiverFormFactor returns the form factor m's part number names, or ""
-// when m sits inside another transceiver, as an optic in an adapter does: its
-// cage is the adapter's.
-func transceiverFormFactor(inv ModuleInventory, transceivers map[string]struct{}, m ModuleEntry) string {
+// transceiverFormFactor returns the form factor model, the part number m is
+// emitted with, names, or "" when m sits inside another transceiver, as an
+// optic in an adapter does: its cage is the adapter's.
+func transceiverFormFactor(inv ModuleInventory, transceivers map[string]struct{}, m ModuleEntry, model string) string {
 	ent := m.EntIndex
 	for hop := 0; hop < 32; hop++ {
 		parent, has := inv.ContainedIn[ent]
@@ -78,7 +74,7 @@ func transceiverFormFactor(inv ModuleInventory, transceivers map[string]struct{}
 		}
 		ent = parent
 	}
-	return pluggableFormFactor(m.Model, m.VendorType)
+	return pluggableFormFactor(model)
 }
 
 // TypeTransceiverPorts types each interface holding a transceiver as the cage
@@ -88,50 +84,45 @@ func transceiverFormFactor(inv ModuleInventory, transceivers map[string]struct{}
 // likely 10GBASE-T copper. Runs after AttachIfaceModules, over the same
 // referrer shapes.
 //
-// transceivers maps each emitted transceiver to its form factor; see
+// modules.Transceivers maps each emitted transceiver to its form factor; see
 // pluggableFormFactor. An interface keeps its type when:
 //   - it is missing from rateTypes (see resolveInterfaceType), or a later
 //     step changed its type, such as a disputed unit typed virtual again;
 //   - its transceiver names no form factor, or none with a type at its rate;
 //   - its transceiver is linked to other interfaces too, such as the lanes of
-//     a breakout cable, so it says nothing about any one of them.
+//     a breakout cable, so it says nothing about any one of them. The links
+//     are counted in modules.IfaceModules, so an interface left out of the
+//     payload, such as by interface_exclude_patterns, still counts.
 //
 // The type is changed in place: the parent reference of a subinterface was
 // built with this interface's type pointer, and must not go out with the
 // copper type the interface no longer has.
 func TypeTransceiverPorts(
 	entities []diode.Entity,
-	transceivers map[*diode.Module]string,
+	modules ModuleTranslation,
 	rateTypes map[*diode.Interface]string,
 ) {
-	if len(transceivers) == 0 || len(rateTypes) == 0 {
+	if len(modules.Transceivers) == 0 || len(rateTypes) == 0 {
 		return
 	}
-	linked := map[*diode.Module]map[*diode.Interface]struct{}{}
-	forEachInterface(entities, func(iface *diode.Interface) {
-		if iface == nil || iface.Module == nil {
-			return
-		}
-		if _, ok := transceivers[iface.Module]; !ok {
-			return
-		}
-		if linked[iface.Module] == nil {
-			linked[iface.Module] = map[*diode.Interface]struct{}{}
-		}
-		linked[iface.Module][iface] = struct{}{}
-	})
-	for module, ifaces := range linked {
-		if len(ifaces) != 1 {
-			continue
-		}
-		for iface := range ifaces {
-			rateType, ok := rateTypes[iface]
-			if !ok || iface.Type == nil || *iface.Type != rateType {
-				continue
-			}
-			if cage := cageTypes[transceivers[module]][rateType]; cage != "" {
-				*iface.Type = cage
-			}
-		}
+	links := map[*diode.Module]int{}
+	for _, m := range modules.IfaceModules {
+		links[m]++
 	}
+	forEachInterface(entities, func(iface *diode.Interface) {
+		if iface == nil || iface.Module == nil || links[iface.Module] != 1 {
+			return
+		}
+		form, ok := modules.Transceivers[iface.Module]
+		if !ok {
+			return
+		}
+		rateType, ok := rateTypes[iface]
+		if !ok || iface.Type == nil || *iface.Type != rateType {
+			return
+		}
+		if cage := cageTypes[form][rateType]; cage != "" {
+			*iface.Type = cage
+		}
+	})
 }

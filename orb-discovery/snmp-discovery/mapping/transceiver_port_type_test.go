@@ -1,6 +1,7 @@
 package mapping
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/netboxlabs/diode-sdk-go/diode"
@@ -9,6 +10,18 @@ import (
 
 func typedIface(name, typ string, module *diode.Module) *diode.Interface {
 	return &diode.Interface{Name: strPtr(name), Type: strPtr(typ), Module: module}
+}
+
+// linkedOnce links each transceiver to one interface of its own, as module
+// discovery's interface map would.
+func linkedOnce(transceivers map[*diode.Module]string) ModuleTranslation {
+	ifaces := map[string]*diode.Module{}
+	i := 0
+	for m := range transceivers {
+		i++
+		ifaces[fmt.Sprint(i)] = m
+	}
+	return ModuleTranslation{Transceivers: transceivers, IfaceModules: ifaces}
 }
 
 // rateTypesOf records each interface's current type as the type of its rate,
@@ -23,36 +36,39 @@ func rateTypesOf(ifaces ...*diode.Interface) map[*diode.Interface]string {
 
 func TestPluggableFormFactor(t *testing.T) {
 	for pid, want := range map[string]string{
-		"SFP-10G-LR":       formFactorSFP,
-		"SFP-10G-T-X":      formFactorSFP,
-		"SFP-H10GB-CU3M":   formFactorSFP,
-		"SFP+-10G-SR":      formFactorSFP,
-		"GLC-SX-MMD":       formFactorSFP,
-		"glc-te":           formFactorSFP,
-		"X2-10GB-SR":       formFactorX2,
-		"XFP-10G-MM-SR":    formFactorXFP,
-		"XENPAK-10GB-SR":   formFactorXenpak,
-		"SFP-25G-SR-S":     "",
-		"SFP-10/25G-LR-S":  "",
-		"SFP-H25G-CU1M":    "",
-		"SFP-50G-SR":       "",
-		"SFP28-25G-SR":     "",
-		"SFP56-50G-SR":     "",
-		"QSFP-40G-SR4":     "",
-		"QSFP28-100G-LR4":  "",
-		"QSFP-4X10G-AOC3M": "",
-		"QDD-400G-CU1M":    "",
-		"OSFP-400G-DR4":    "",
-		"CFP-100G-LR4":     "",
-		"CVR-QSFP-SFP10G":  "",
-		"CVR-X2-SFP10G":    "",
-		"":                 "",
-		"WS-G5484":         "",
+		"SFP-10G-LR":                   formFactorSFP,
+		"SFP-10G-T-X":                  formFactorSFP,
+		"SFP-H10GB-CU3M":               formFactorSFP,
+		"SFP+-10G-SR":                  formFactorSFP,
+		"GLC-SX-MMD":                   formFactorSFP,
+		"glc-te":                       formFactorSFP,
+		"SFP-1.25G-SX":                 formFactorSFP,
+		"SFP-2.5G-T":                   formFactorSFP,
+		" SFP-10G-SR ":                 formFactorSFP,
+		"X2-10GB-SR":                   formFactorX2,
+		"XFP-10G-MM-SR":                formFactorXFP,
+		"XENPAK-10GB-SR":               formFactorXenpak,
+		"SFP-25G-SR-S":                 "",
+		"SFP-10/25G-LR-S":              "",
+		"SFP-H25G-CU1M":                "",
+		"SFP-50G-SR":                   "",
+		"SFP28-25G-SR":                 "",
+		"SFP56-50G-SR":                 "",
+		"QSFP-40G-SR4":                 "",
+		"QSFP28-100G-LR4":              "",
+		"QSFP-4X10G-AOC3M":             "",
+		"QDD-400G-CU1M":                "",
+		"OSFP-400G-DR4":                "",
+		"CFP-100G-LR4":                 "",
+		"CVR-QSFP-SFP10G":              "",
+		"CVR-X2-SFP10G":                "",
+		"":                             "",
+		"WS-G5484":                     "",
+		"Unknown":                      "",
+		".1.3.6.1.4.1.9.12.3.1.9.76.5": "",
 	} {
-		assert.Equal(t, want, pluggableFormFactor(pid, ""), pid)
+		assert.Equal(t, want, pluggableFormFactor(pid), pid)
 	}
-	assert.Equal(t, formFactorSFP, pluggableFormFactor(" ", "SFP-10G-SR"), "the vendor type when there is no model")
-	assert.Empty(t, pluggableFormFactor("", ".1.3.6.1.4.1.9.12.3.1.10.123"), "a vendor type OID names no form factor")
 }
 
 // A port holding a transceiver gets the cage of its rate, wherever the
@@ -85,7 +101,7 @@ func TestTypeTransceiverPorts(t *testing.T) {
 		sfpPlus: formFactorSFP, sfpPlus2: formFactorSFP, sfp: formFactorSFP, sfp2: formFactorSFP,
 	}
 
-	TypeTransceiverPorts(entities, transceivers, rateTypesOf(top, routed, withMAC, fast, onLineModule, noModule))
+	TypeTransceiverPorts(entities, linkedOnce(transceivers), rateTypesOf(top, routed, withMAC, fast, onLineModule, noModule))
 
 	assert.Equal(t, "10gbase-x-sfpp", top.GetType())
 	assert.Equal(t, "10gbase-x-sfpp", routed.GetType(), "a routed port, under its address")
@@ -118,7 +134,7 @@ func TestTypeTransceiverPorts_FormFactor(t *testing.T) {
 	} {
 		optic := &diode.Module{Serial: strPtr("OPTIC-1")}
 		port := typedIface("TenGigabitEthernet1/1", c.from, optic)
-		TypeTransceiverPorts([]diode.Entity{port}, map[*diode.Module]string{optic: c.form}, rateTypesOf(port))
+		TypeTransceiverPorts([]diode.Entity{port}, linkedOnce(map[*diode.Module]string{optic: c.form}), rateTypesOf(port))
 		assert.Equal(t, c.want, port.GetType(), "%q from %s", c.form, c.from)
 	}
 }
@@ -130,11 +146,31 @@ func TestTypeTransceiverPorts_SharedTransceiverChangesNothing(t *testing.T) {
 	lane1 := typedIface("Ethernet49/1", "10gbase-t", optic)
 	lane2 := typedIface("Ethernet49/2", "10gbase-t", optic)
 
-	TypeTransceiverPorts([]diode.Entity{lane1, lane2}, map[*diode.Module]string{optic: formFactorSFP},
-		rateTypesOf(lane1, lane2))
+	modules := ModuleTranslation{
+		Transceivers: map[*diode.Module]string{optic: formFactorSFP},
+		IfaceModules: map[string]*diode.Module{"49": optic, "50": optic},
+	}
+
+	TypeTransceiverPorts([]diode.Entity{lane1, lane2}, modules, rateTypesOf(lane1, lane2))
 
 	assert.Equal(t, "10gbase-t", lane1.GetType())
 	assert.Equal(t, "10gbase-t", lane2.GetType())
+}
+
+// The interfaces a transceiver is linked to are counted in module discovery's
+// interface map, so one left out of the payload, such as by
+// interface_exclude_patterns, still counts.
+func TestTypeTransceiverPorts_SharedWithExcludedInterface(t *testing.T) {
+	optic := &diode.Module{Serial: strPtr("OPTIC-1")}
+	lane1 := typedIface("Ethernet49/1", "10gbase-t", optic)
+	modules := ModuleTranslation{
+		Transceivers: map[*diode.Module]string{optic: formFactorSFP},
+		IfaceModules: map[string]*diode.Module{"49": optic, "50": optic},
+	}
+
+	TypeTransceiverPorts([]diode.Entity{lane1}, modules, rateTypesOf(lane1))
+
+	assert.Equal(t, "10gbase-t", lane1.GetType())
 }
 
 // A type the resolver did not take from a rate is kept.
@@ -142,7 +178,7 @@ func TestTypeTransceiverPorts_OnlyRateTypes(t *testing.T) {
 	optic := &diode.Module{Serial: strPtr("OPTIC-1")}
 	userTyped := typedIface("25", "1000base-t", optic)
 
-	TypeTransceiverPorts([]diode.Entity{userTyped}, map[*diode.Module]string{optic: formFactorSFP}, nil)
+	TypeTransceiverPorts([]diode.Entity{userTyped}, linkedOnce(map[*diode.Module]string{optic: formFactorSFP}), nil)
 
 	assert.Equal(t, "1000base-t", userTyped.GetType())
 }
@@ -159,7 +195,7 @@ func TestTypeTransceiverPorts_ParentReferenceFollows(t *testing.T) {
 		Parent: &diode.Interface{Name: port.Name, Type: port.Type, Device: port.Device},
 	}
 
-	TypeTransceiverPorts([]diode.Entity{port, unit}, map[*diode.Module]string{optic: formFactorSFP}, rateTypesOf(port))
+	TypeTransceiverPorts([]diode.Entity{port, unit}, linkedOnce(map[*diode.Module]string{optic: formFactorSFP}), rateTypesOf(port))
 
 	assert.Equal(t, "10gbase-x-sfpp", port.GetType())
 	assert.Equal(t, "10gbase-x-sfpp", unit.Parent.GetType())
@@ -170,7 +206,7 @@ func TestTypeTransceiverPorts_RetypedSinceKeepsItsType(t *testing.T) {
 	optic := &diode.Module{Serial: strPtr("OPTIC-1")}
 	unit := typedIface("xe-0/0/1.0", "virtual", optic)
 
-	TypeTransceiverPorts([]diode.Entity{unit}, map[*diode.Module]string{optic: formFactorSFP},
+	TypeTransceiverPorts([]diode.Entity{unit}, linkedOnce(map[*diode.Module]string{optic: formFactorSFP}),
 		map[*diode.Interface]string{unit: "10gbase-t"})
 
 	assert.Equal(t, "virtual", unit.GetType())

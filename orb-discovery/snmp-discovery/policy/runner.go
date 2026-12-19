@@ -1147,7 +1147,7 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 		mapping.AttachIfaceModules(entitiesForTarget, modules.IfaceModules, ifIndexByIface)
 		// A port holding a transceiver is a cage, which its name and speed
 		// cannot tell from copper.
-		mapping.TypeTransceiverPorts(entitiesForTarget, modules.Transceivers, mapper.RateTypes())
+		mapping.TypeTransceiverPorts(entitiesForTarget, modules, mapper.RateTypes())
 	}
 
 	// Link-aggregation membership (default on, opt-out via

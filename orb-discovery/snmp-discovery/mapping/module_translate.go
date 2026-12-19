@@ -57,8 +57,8 @@ type ModuleTranslation struct {
 	// IfaceModules links an ifIndex (decimal string) to the module holding
 	// the port, in "full" mode; see TranslateModulesWithAlias.
 	IfaceModules map[string]*diode.Module
-	// Transceivers maps each emitted transceiver to the form factor its
-	// part number names, "" for none; see pluggableFormFactor.
+	// Transceivers maps each emitted transceiver to the form factor the part
+	// number it is emitted with names, "" for none; see transceiverFormFactor.
 	Transceivers map[*diode.Module]string
 }
 
@@ -227,7 +227,7 @@ func translateModuleInventory(
 		}
 		emittedModules[m.EntIndex] = mod
 		if m.Type == ModuleTypeTransceiver {
-			transceivers[mod] = transceiverFormFactor(inv, transceiverEnts, m)
+			transceivers[mod] = transceiverFormFactor(inv, transceiverEnts, m, mod.GetModuleType().GetModel())
 		}
 	}
 
@@ -322,7 +322,7 @@ func translateModuleInventory(
 				))
 			}
 			emittedModules[tr.EntIndex] = mod
-			transceivers[mod] = transceiverFormFactor(inv, transceiverEnts, tr)
+			transceivers[mod] = transceiverFormFactor(inv, transceiverEnts, tr, mod.GetModuleType().GetModel())
 		}
 	}
 

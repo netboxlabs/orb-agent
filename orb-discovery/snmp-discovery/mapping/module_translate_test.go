@@ -859,3 +859,24 @@ func TestTranslateTargetModules_OpticInAdapterNamesNoFormFactor(t *testing.T) {
 	require.Contains(t, got.Transceivers, inner)
 	assert.Empty(t, got.Transceivers[inner], "the SFP+ inside the adapter")
 }
+
+// An optic reporting no model of its own takes the part number the operator's
+// modules: lookup names, and that part number decides its form factor.
+func TestTranslateTargetModules_FormFactorFromLookedUpModel(t *testing.T) {
+	const optic = ".1.3.6.1.4.1.9.12.3.1.9.76.5"
+	rows := []fixtureRow{
+		{"1", "0", "3", "1", "Chassis", "SN0001", "PN-CH-4", "Chassis", ""},
+		{"200", "1", "5", "2", "Slot 2", "", "", "Slot 2", ""},
+		{"201", "200", "9", "1", "Linecard 2", "LC0002", "PN-LC-48", "48-port linecard", ""},
+		{"202", "201", "5", "1", "TenGigabitEthernet2/0/1 Container", "", "", "", ""},
+		{"203", "202", "9", "1", "TenGigabitEthernet2/0/1 Transceiver", "OPT0001", "", "", optic},
+	}
+	dev := &diode.Device{Name: strPtr("test-router")}
+	got := TranslateTargetModules(buildOIDs(rows), nil, map[int]*diode.Device{0: dev}, modeFull(), nil,
+		slog.Default(), map[string]string{"203": "10101"}, fakeModuleModels{optic: "SFP-10G-SR"})
+
+	require.Contains(t, got.IfaceModules, "10101")
+	mod := got.IfaceModules["10101"]
+	assert.Equal(t, "SFP-10G-SR", mod.GetModuleType().GetModel())
+	assert.Equal(t, formFactorSFP, got.Transceivers[mod])
+}
