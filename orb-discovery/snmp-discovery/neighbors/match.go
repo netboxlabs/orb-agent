@@ -347,7 +347,7 @@ type view struct {
 	lost    bool                  // whether a row on no port was heard where no port it lists twice is
 	own     map[rowRef]*neighbor  // the neighbors of the rows on no port, dropped rows left out
 	leadsTo map[port][]port       // its ports by the ports their neighbors lead to; nil until asked
-	doubtTo map[port][]port       // its ports whose neighbor leads to no one port or names another, by the ports it names; set with leadsTo
+	doubtTo map[port][]port       // its ports whose neighbor leads to no one port, names another or needs the far end's word, by the ports it names; set with leadsTo
 	offTo   map[port]bool         // the ports its rows on no port name; nil until asked
 	said    map[port][]saying     // what its rows say of each port (said); nil until asked
 	claims  map[port][]*candidate // the links of its ports that passed checks 1 and 2, by each end; nil until asked
@@ -1931,12 +1931,12 @@ func (m *matcher) checkFarPort(c *candidate, confirm bool, strays string) {
 // putElsewhere reports whether a row other than the link's own puts one of its
 // ports elsewhere: a row on another port that leads to the near port, or that
 // leads to the far port from a port with several neighbors, a neighbor on
-// another port that names either while it leads to no one port or names
-// another, or a row on no port that names either, in a record without the
-// other. A row on a port with one neighbor
-// that leads to the far port is a claim, left to check 3; a row on no port in
-// a record with the other port may be that port's own. Such rows sit in the
-// records that have either port and in their hearers.
+// another port that names either while it leads to no one port, names
+// another, or leads there only with the far end's word, or a row on no port
+// that names either, in a record without the other. A row on a port with one
+// neighbor that leads to the far port by itself is a claim, left to check 3;
+// a row on no port in a record with the other port may be that port's own.
+// Such rows sit in the records that have either port and in their hearers.
 func (m *matcher) putElsewhere(near, far port) bool {
 	nearKeys := m.keysWithPort(near)
 	farKeys := m.keysWithPort(far)
@@ -2114,9 +2114,11 @@ func onceEach(keys []string) []string {
 
 // leadsTo files the ports of a record by the ports their neighbors lead to.
 // A row on no port is left out: where it was heard is not known, unless the
-// record lists that port twice. A neighbor that leads to no one port, or that
-// strays, claims none, but each port it names is filed in doubtTo: that port
-// may be the one plugged there.
+// record lists that port twice. A neighbor that leads to no one port, that
+// strays, or that leads to one only with the far end's word (a MAC, an own
+// port ID, a sub-interface) claims none, but each port it names is filed in
+// doubtTo: that port may be the one plugged there, and the far end's word may
+// be old.
 func (m *matcher) leadsTo(v *view) map[port][]port {
 	if v.leadsTo != nil {
 		return v.leadsTo
@@ -2141,7 +2143,7 @@ func (m *matcher) leadsTo(v *view) map[port][]port {
 			continue
 		}
 		done[n] = true
-		if fe := m.farEnd(n); fe.reason == "" && m.strays(n) == "" {
+		if fe := m.farEnd(n); fe.reason == "" && !fe.confirm && m.strays(n) == "" {
 			file(v.leadsTo, filed, fe.port, on)
 			continue
 		}
