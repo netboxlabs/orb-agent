@@ -304,6 +304,29 @@ func ResolveInterfaceType(
 	patternMatcher *PatternMatcher,
 	userPatternCount int,
 ) string {
+	interfaceType, _ := resolveInterfaceType(interfaceName, ifName, ifType, speed,
+		defaultInterfaceType, patternMatcher, userPatternCount)
+	return interfaceType
+}
+
+// resolveInterfaceType is ResolveInterfaceType, plus whether the type is the
+// Ethernet type of a rate: the port's speed raised to the rate its name
+// states, or with no usable speed, a built-in pattern that states a rate. A
+// transceiver found in such a port turns the type into the cage of that rate;
+// see TypeTransceiverPorts. A type from the user's patterns or defaults, from
+// a pattern that states no rate, or from anything else is not one, and
+// neither is the type of a port whose name states more than the speed it was
+// typed at (a breakout lane, or an adapter in a larger cage), whose cage is
+// not the one of that speed.
+func resolveInterfaceType(
+	interfaceName string,
+	ifName string,
+	ifType string,
+	speed *int64,
+	defaultInterfaceType string,
+	patternMatcher *PatternMatcher,
+	userPatternCount int,
+) (interfaceType string, byRate bool) {
 	// Tier 0: Subinterface detection (highest priority - structural)
 	// A dot-separated child is a subinterface and is virtual whatever its
 	// ifType: platforms commonly publish a unit with the ifType of the port
@@ -324,10 +347,10 @@ func ResolveInterfaceType(
 		switch {
 		case colonSeparated:
 			if ifType == "" || isLogicalIfType(ifType) {
-				return "virtual"
+				return "virtual", false
 			}
 		case !dottedNameDisputed(interfaceName, ifName, ifType):
-			return "virtual"
+			return "virtual", false
 		}
 	}
 
@@ -336,7 +359,7 @@ func ResolveInterfaceType(
 	// speed for every name the user's patterns leave alone.
 	if patternMatcher != nil && userPatternCount > 0 {
 		if matchedType := patternMatcher.findBestMatch(interfaceName, patternMatcher.userPatterns(userPatternCount)); matchedType != "" {
-			return matchedType
+			return matchedType, false
 		}
 	}
 
@@ -345,37 +368,40 @@ func ResolveInterfaceType(
 	// Tier 3.
 	if isEthernetInterfaceType(ifType) && speed != nil && *speed > 0 {
 		speedMbps := *speed / 1000
+		lane := false
 		if speedMbps > 10 && patternMatcher != nil {
-			if _, rate := patternMatcher.matchBuiltin(interfaceName, userPatternCount); rate > speedMbps && !laneSpeed(rate, speedMbps) {
-				speedMbps = rate
+			if _, rate := patternMatcher.matchBuiltin(interfaceName, userPatternCount); rate > speedMbps {
+				if lane = laneSpeed(rate, speedMbps); !lane {
+					speedMbps = rate
+				}
 			}
 		}
 		if eType := ethernetTypeForMbps(speedMbps); eType != "" {
-			return eType
+			return eType, !lane
 		}
 	}
 	// Some platforms report an aggregate as propVirtual rather than
 	// ieee8023adLag; a LAG name says which it is.
 	if ifType == ifTypePropVirtual && patternMatcher != nil &&
 		patternMatcher.findBestMatch(interfaceName, patternMatcher.builtinPatterns(userPatternCount)) == netboxLagType {
-		return netboxLagType
+		return netboxLagType, false
 	}
 	if netboxType, found := InterfaceTypeMap[ifType]; found {
-		return netboxType
+		return netboxType, false
 	}
 
 	// Tier 3: Built-in patterns (vendor defaults)
 	if patternMatcher != nil {
-		if matchedType := patternMatcher.findBestMatch(interfaceName, patternMatcher.builtinPatterns(userPatternCount)); matchedType != "" {
-			return matchedType
+		if matchedType, rate := patternMatcher.matchBuiltin(interfaceName, userPatternCount); matchedType != "" {
+			return matchedType, rate > 0 && isEthernetInterfaceType(ifType)
 		}
 	}
 
 	// Tier 4: Default fallback
 	if defaultInterfaceType != "" {
-		return defaultInterfaceType
+		return defaultInterfaceType, false
 	}
-	return "other"
+	return "other", false
 }
 
 // laneSpeed reports whether a port whose name states rateMbps and that runs
