@@ -46,7 +46,8 @@ func (m *Manager) ParsePolicies(data []byte) (map[string]config.Policy, error) {
 		return nil, errors.New("no policies found in the request")
 	}
 	for _, name := range slices.Sorted(maps.Keys(payload.Policies)) {
-		if err := payload.Policies[name].Config.Defaults.Validate(); err != nil {
+		policy := payload.Policies[name]
+		if err := errors.Join(policy.Config.Defaults.Validate(), policy.Scope.Validate()); err != nil {
 			return nil, fmt.Errorf("%s : %w", name, err)
 		}
 	}

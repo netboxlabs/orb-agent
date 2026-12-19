@@ -62,6 +62,21 @@ func TestManagerParsePolicies(t *testing.T) {
 		assert.Error(t, err)
 		assert.Equal(t, "no policies found in the request", err.Error())
 	})
+
+	t.Run("IPv6 Range Refused", func(t *testing.T) {
+		yamlData := []byte(`
+        policies:
+          policy1:
+            scope:
+              targets:
+                - 192.0.2.0/24
+                - 2001:db8::1-20
+       `)
+		_, err := manager.ParsePolicies(yamlData)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "policy1 : ")
+		assert.Contains(t, err.Error(), `"2001:db8::1-20"`)
+	})
 }
 
 func TestManagerPolicyLifecycle(t *testing.T) {
