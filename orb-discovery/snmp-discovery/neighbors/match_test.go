@@ -518,3 +518,37 @@ func TestAskingReadsAboutWhatItsRecordsSay(t *testing.T) {
 	}
 	assert.LessOrEqual(t, reads, 2*size+3*records, "%d ports asked 10 times each, each ask stopping late", ports)
 }
+
+// A walk that carries many MACs up a long chain ends with no more carried
+// steps than its bound, so a match that walks many records does not keep
+// every record's last walk at once.
+func TestWalkEndsWithinItsCarriedBound(t *testing.T) {
+	const chain, copies = 30, 30
+	// The port gives no MAC, so every MAC carried up from below reaches it.
+	ifs := []Interface{{Device: "dev-a", Name: "Ethernet1", Type: "1000base-t"}}
+	parent := "Ethernet1"
+	for j := range chain {
+		name := fmt.Sprintf("u%d", j)
+		ifs = append(ifs, Interface{Device: "dev-a", Name: name, Type: "virtual", Parent: parent})
+		parent = name
+	}
+	// One name listed once per MAC, each copy carrying its MAC up the chain.
+	for k := range copies {
+		ifs = append(ifs, Interface{Device: "dev-a", Name: "x", Type: "virtual", Parent: parent, MAC: fmt.Sprintf("0200000000%02x", k)})
+	}
+	rec := &Record{Interfaces: ifs}
+	bound := 4*len(rec.Interfaces) + 64
+	w := newMatcher(NewStore(noParent, Options{})).unitWalk(rec)
+
+	place := w.heardAt(Neighbor{LocalDevice: "dev-a", LocalPort: "x"})
+	require.Equal(t, 0, place.idx, "the row is heard on Ethernet1")
+	assert.LessOrEqual(t, len(w.carried), bound, "after a row's walk")
+
+	// Each copy's own walk, on a walk that has not seen the row, carries one
+	// MAC; together they would pass the bound.
+	w = newMatcher(NewStore(noParent, Options{})).unitWalk(rec)
+	for i := len(ifs) - copies; i < len(ifs); i++ {
+		require.Equal(t, 0, w.lead(i))
+	}
+	assert.LessOrEqual(t, len(w.carried), bound, "after every copy's own walk")
+}
