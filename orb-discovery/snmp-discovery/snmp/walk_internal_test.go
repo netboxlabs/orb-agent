@@ -103,3 +103,29 @@ func TestCollectWalkChecksTheContextAfterAnEmptyWalk(t *testing.T) {
 	_, err := collectWalk(ctx, func(gosnmp.WalkFunc) error { return nil }, 1)
 	require.ErrorIs(t, err, context.Canceled)
 }
+
+// A caller that needs fewer rows than the cap sets its own in the walk's
+// context: the table then ends there, with the rows collected and the
+// truncation reported as at the cap.
+func TestCollectWalkEndsTheTableAtTheContextsRowCap(t *testing.T) {
+	names := make([]string, 5)
+	for i := range names {
+		names[i] = fmt.Sprintf(".1.0.8802.1.1.2.1.4.1.1.7.0.1.%d", i+1)
+	}
+	rows, err := collectWalk(WithMaxRows(context.Background(), 3), feed(names...), 1)
+	require.ErrorIs(t, err, ErrWalkTruncated)
+	assert.Len(t, rows, 3)
+
+	rows, err = collectWalk(WithMaxRows(context.Background(), 5), feed(names...), 1)
+	require.NoError(t, err, "a table of exactly the cap is whole")
+	assert.Len(t, rows, 5)
+}
+
+// MaxRows is the cap a walk's context sets, or the walk's own; a cap above
+// the walk's own does not raise it.
+func TestMaxRows(t *testing.T) {
+	assert.Equal(t, maxWalkRows, MaxRows(context.Background()))
+	assert.Equal(t, 10, MaxRows(WithMaxRows(context.Background(), 10)))
+	assert.Equal(t, maxWalkRows, MaxRows(WithMaxRows(context.Background(), maxWalkRows+1)))
+	assert.Equal(t, maxWalkRows, MaxRows(WithMaxRows(context.Background(), 0)))
+}
