@@ -44,8 +44,10 @@ type neighborRead struct {
 	ifIndexByIP     map[*diode.IPAddress]int // the interface each address entity is assigned to
 }
 
-// walkNeighbors walks the LLDP tables. ok is false when they could not be
-// read whole. err is set only when the policy stopped.
+// walkNeighbors walks the LLDP tables, each up to one row past the remote row
+// limit, so a device that serves more costs no more than that to read. ok is
+// false when they could not be read whole. err is set only when the policy
+// stopped.
 func (r *Runner) walkNeighbors(ctx context.Context, log *slog.Logger, host *snmp.Host) (values mapping.ObjectIDValueMap, ok bool, err error) {
 	// Half the time left, so a device slow to answer LLDP still leaves the
 	// crawl time to send what it already read.
@@ -59,7 +61,7 @@ func (r *Runner) walkNeighbors(ctx context.Context, log *slog.Logger, host *snmp
 	handoff := newWalkHandoff(log)
 	startWalk(func() {
 		defer sendWalkPanic(handoff)
-		out, err := host.WalkComplete(walkCtx, neighbors.LLDPObjectIDs())
+		out, err := host.WalkComplete(snmp.WithMaxRows(walkCtx, neighbors.MaxRemoteRows+1), neighbors.LLDPObjectIDs())
 		handoff.deliver(walkResult{out, err})
 	})
 
@@ -81,6 +83,10 @@ func (r *Runner) walkNeighbors(ctx context.Context, log *slog.Logger, host *snmp
 	}
 	switch {
 	case panicked:
+		return nil, false, nil
+	case errors.Is(res.err, snmp.ErrWalkTruncated):
+		// Only a table past the limit ends at the walk's row cap here.
+		log.Warn(neighborOverLimitMsg, "rows", neighbors.MaxRemoteRows+1, "limit", neighbors.MaxRemoteRows)
 		return nil, false, nil
 	case res.err != nil:
 		log.Warn(neighborWalkFailedMsg, "error", res.err)

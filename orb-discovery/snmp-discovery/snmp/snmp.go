@@ -339,9 +339,28 @@ var ErrWalkTruncated = errors.New("walk truncated at the row cap")
 // tens of megabytes rather than the process.
 const maxWalkRows = 500_000
 
+// maxRowsKey carries a caller's lower row cap in a walk's context.
+type maxRowsKey struct{}
+
+// WithMaxRows returns ctx with a row cap for each table a walk under it reads:
+// a table ends at n rows, as at the walk's own cap. A cap that is not below
+// the walk's own changes nothing.
+func WithMaxRows(ctx context.Context, n int) context.Context {
+	return context.WithValue(ctx, maxRowsKey{}, n)
+}
+
+// MaxRows is the most rows a walk under ctx reads of one table. A Walker
+// stops a table there and reports ErrWalkTruncated.
+func MaxRows(ctx context.Context) int {
+	if n, ok := ctx.Value(maxRowsKey{}).(int); ok && n > 0 && n < maxWalkRows {
+		return n
+	}
+	return maxWalkRows
+}
+
 // collectWalk gathers the rows a walk delivers, keyed by OID, and ends the
 // walk once ctx ends, so the policy's timeout bounds the walk in time as the
-// row cap bounds it in size. The ordering
+// row cap (MaxRows) bounds it in size. The ordering
 // check gosnmp applies by default is off on every client, since an agent that
 // returns a table out of index order is a quirk no operator can correct and
 // the check cost the whole target; without it, the one way a walk can loop is
@@ -350,6 +369,7 @@ const maxWalkRows = 500_000
 // the table.
 func collectWalk(ctx context.Context, walk func(fn gosnmp.WalkFunc) error, identifierSize int) (map[string]PDU, error) {
 	output := make(map[string]PDU)
+	maxRows := MaxRows(ctx)
 	err := walk(func(pdu gosnmp.SnmpPDU) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -357,7 +377,7 @@ func collectWalk(ctx context.Context, walk func(fn gosnmp.WalkFunc) error, ident
 		if _, seen := output[pdu.Name]; seen {
 			return ErrWalkRepeated
 		}
-		if len(output) >= maxWalkRows {
+		if len(output) >= maxRows {
 			return ErrWalkTruncated
 		}
 		output[pdu.Name] = PDU{
