@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -825,10 +826,10 @@ func tagNames(c *diode.Cable) []string {
 func TestCableSentWithTheSecondRead(t *testing.T) {
 	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
 
-	runA := lab.read(0)
+	runA := lab.readAlone(0)
 	assert.Empty(t, cablesIn(lab.client.recorded()...), "sw-b is not read yet")
 
-	runB := lab.read(1)
+	runB := lab.readAlone(1)
 	batches := lab.client.recorded()
 	require.Len(t, batches, 3, "sw-a's device, sw-b's device, then the cable")
 	requireDevice(t, batches[0], "sw-a")
@@ -843,7 +844,7 @@ func TestCableSentWithTheSecondRead(t *testing.T) {
 		assert.Equal(t, len(batches[i]), run.EntityCount, "the device alone")
 	}
 
-	runA2 := lab.read(0)
+	runA2 := lab.readAlone(0)
 	batches = lab.client.recorded()
 	require.Len(t, batches, 5)
 	requireDevice(t, batches[3], "sw-a")
@@ -865,8 +866,8 @@ func TestCableTagsAreThePolicys(t *testing.T) {
           override_defaults:
             tags: [target-tag]`), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
 
-	lab.read(0)
-	lab.read(1)
+	lab.readAlone(0)
+	lab.readAlone(1)
 	cables := cablesIn(lab.client.recorded()...)
 	require.Len(t, cables, 1)
 	assert.Equal(t, []string{"lab-cables"}, tagNames(cables[0]))
@@ -879,8 +880,8 @@ func TestCableEndsKeepTheirOwnSourceMatch(t *testing.T) {
 	ends := func(t *testing.T, targets string) (a, b *diode.Interface) {
 		t.Helper()
 		lab := newCableLab(t, cablePolicy("", targets), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
-		lab.read(0)
-		lab.read(1)
+		lab.readAlone(0)
+		lab.readAlone(1)
 		cables := cablesIn(lab.client.recorded()...)
 		require.Len(t, cables, 1)
 		a, b = endOf(t, cables[0].ATerminations), endOf(t, cables[0].BTerminations)
@@ -912,8 +913,8 @@ func TestCableEndsKeepTheirOwnSourceMatch(t *testing.T) {
 // written over what an operator set.
 func TestCableCarriesNoAttributes(t *testing.T) {
 	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
-	lab.read(0)
-	lab.read(1)
+	lab.readAlone(0)
+	lab.readAlone(1)
 	cables := cablesIn(lab.client.recorded()...)
 	require.Len(t, cables, 1)
 
@@ -950,14 +951,14 @@ func TestRequireBothEnds(t *testing.T) {
 	}
 	t.Run("default", func(t *testing.T) {
 		lab := newCableLab(t, cablePolicy("", bothTargets), rows())
-		lab.read(1)
-		lab.read(0)
+		lab.readAlone(1)
+		lab.readAlone(0)
 		assert.Len(t, cablesIn(lab.client.recorded()...), 1)
 	})
 	t.Run("both ends required", func(t *testing.T) {
 		lab := newCableLab(t, cablePolicy("\n        cables_require_both_ends: true", bothTargets), rows())
-		lab.read(1)
-		lab.read(0)
+		lab.readAlone(1)
+		lab.readAlone(0)
 		assert.Empty(t, cablesIn(lab.client.recorded()...))
 	})
 }
@@ -973,14 +974,14 @@ func TestUnreadNeighborDataStillGivesAFarEnd(t *testing.T) {
 		oidLLDP: {err: errors.New("neighbor walk refused")},
 	}})
 
-	runA := lab.read(0)
+	runA := lab.readAlone(0)
 	assert.Equal(t, RunStatusCompleted, runA.Status)
 	batches := lab.client.recorded()
 	require.Len(t, batches, 1)
 	requireDevice(t, batches[0], "sw-a")
 	require.Len(t, recordsWithMessage(t, lab.logs, neighborWalkFailed), 1)
 
-	lab.read(1)
+	lab.readAlone(1)
 	cables := cablesIn(lab.client.recorded()...)
 	require.Len(t, cables, 1)
 	assert.Equal(t, [2]string{"sw-a/Ethernet1", "sw-b/Ethernet7"}, endNames(t, cables[0]))
@@ -1001,7 +1002,7 @@ func TestRoutedPortGetsACable(t *testing.T) {
 			routed.ipv4 = hostA
 			lab := newCableLab(t, cablePolicy(options, bothTargets), map[string]map[string]snmp.PDU{hostA: swA(routed), hostB: swB()})
 
-			lab.read(0)
+			lab.readAlone(0)
 			if options == "" {
 				batch := lab.client.recorded()[0]
 				for _, e := range batch {
@@ -1013,7 +1014,7 @@ func TestRoutedPortGetsACable(t *testing.T) {
 				require.NotNil(t, dev)
 				require.NotNil(t, dev.PrimaryIp4, "the port's address is the device's primary IP")
 			}
-			lab.read(1)
+			lab.readAlone(1)
 
 			cables := cablesIn(lab.client.recorded()...)
 			require.Len(t, cables, 1)
@@ -1038,9 +1039,9 @@ func TestPortsKnownByTheirMACGetACable(t *testing.T) {
 	}
 	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: swA(portA), hostB: swB(portB)})
 
-	lab.read(1)
+	lab.readAlone(1)
 	lab.logs.Reset()
-	lab.read(0)
+	lab.readAlone(0)
 	cables := cablesIn(lab.client.recorded()...)
 	require.Len(t, cables, 1)
 	assert.Equal(t, [2]string{"sw-a/Ethernet1", "sw-b/Ethernet7"}, endNames(t, cables[0]))
@@ -1056,8 +1057,8 @@ func TestRecordRemovedWhenRunDoesNotComplete(t *testing.T) {
 	bothRead := func(t *testing.T) *cableLab {
 		t.Helper()
 		lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
-		lab.read(0)
-		lab.read(1)
+		lab.readAlone(0)
+		lab.readAlone(1)
 		require.Len(t, cablesIn(lab.client.recorded()...), 1)
 		return lab
 	}
@@ -1066,7 +1067,7 @@ func TestRecordRemovedWhenRunDoesNotComplete(t *testing.T) {
 		t.Helper()
 		accepting := &recordingClient{}
 		lab.r.client = accepting
-		assert.Equal(t, RunStatusCompleted, lab.read(0).Status)
+		assert.Equal(t, RunStatusCompleted, lab.readAlone(0).Status)
 		batches := accepting.recorded()
 		require.NotEmpty(t, batches)
 		assert.Empty(t, cablesIn(batches...))
@@ -1075,7 +1076,7 @@ func TestRecordRemovedWhenRunDoesNotComplete(t *testing.T) {
 	t.Run("the walks fail", func(t *testing.T) {
 		lab := bothRead(t)
 		lab.agents.set(hostB, failingWalker{})
-		assert.Equal(t, RunStatusFailed, lab.read(1).Status)
+		assert.Equal(t, RunStatusFailed, lab.readAlone(1).Status)
 		readAAgain(t, lab)
 	})
 	for name, answer := range map[string]func([]diode.Entity) (*diodepb.IngestResponse, error){
@@ -1086,7 +1087,7 @@ func TestRecordRemovedWhenRunDoesNotComplete(t *testing.T) {
 			lab := bothRead(t)
 			client := &answeringClient{answer: answer}
 			lab.r.client = client
-			assert.Equal(t, RunStatusFailed, lab.read(1).Status)
+			assert.Equal(t, RunStatusFailed, lab.readAlone(1).Status)
 			batches := client.recorded()
 			require.NotEmpty(t, batches, "sw-b's device was offered")
 			assert.Empty(t, cablesIn(batches...))
@@ -1102,9 +1103,9 @@ func TestRefusedCablesKeepTheDevice(t *testing.T) {
 	client := &answeringClient{answer: rejectCables}
 	lab.r.client = client
 
-	lab.read(1)
+	lab.readAlone(1)
 	lab.logs.Reset()
-	run := lab.read(0)
+	run := lab.readAlone(0)
 	assert.Equal(t, RunStatusCompleted, run.Status)
 	assert.Len(t, cablesIn(client.recorded()...), 1, "the cable was offered")
 
@@ -1123,7 +1124,7 @@ func TestRefusedCablesKeepTheDevice(t *testing.T) {
 	lab.agents.set(hostB, &rowWalker{rows: swB()})
 	accepting := &recordingClient{}
 	lab.r.client = accepting
-	lab.read(1)
+	lab.readAlone(1)
 	cables := cablesIn(accepting.recorded()...)
 	require.Len(t, cables, 1, "sw-a's record was kept")
 	assert.Equal(t, [2]string{"sw-a/Ethernet1", "sw-b/Ethernet7"}, endNames(t, cables[0]))
@@ -1163,7 +1164,7 @@ func TestStopDuringTheCableRequest(t *testing.T) {
 	for name, accept := range map[string]bool{"accepted": true, "refused": false} {
 		t.Run(name, func(t *testing.T) {
 			lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
-			lab.read(0)
+			lab.readAlone(0)
 			lab.logs.Reset()
 			client := &answeringClient{answer: func(entities []diode.Entity) (*diodepb.IngestResponse, error) {
 				if len(cablesIn(entities)) == 0 {
@@ -1177,7 +1178,7 @@ func TestStopDuringTheCableRequest(t *testing.T) {
 			}}
 			lab.r.client = client
 
-			assert.Equal(t, RunStatusCompleted, lab.read(1).Status)
+			assert.Equal(t, RunStatusCompleted, lab.readAlone(1).Status)
 			assert.Len(t, cablesIn(client.recorded()...), 1)
 			assert.Empty(t, cableWarnings(t, lab.logs))
 			lines := recordsWithMessage(t, lab.logs, cablesLine)
@@ -1206,11 +1207,11 @@ func TestStopDuringTheStoreStepSendsNoCable(t *testing.T) {
 		return ""
 	}, neighbors.Options{})
 
-	lab.read(1)
+	lab.readAlone(1)
 	require.False(t, asked.Load())
 	lab.logs.Reset()
 	before := len(lab.client.recorded())
-	run := lab.read(0)
+	run := lab.readAlone(0)
 
 	assert.True(t, asked.Load(), "the store asked for the parent while it built the link")
 	assert.Equal(t, RunStatusCompleted, run.Status)
@@ -1233,9 +1234,9 @@ func TestFailingEntryKeepsAnotherEntrysRecord(t *testing.T) {
             community: refused-community`), map[string]map[string]snmp.PDU{hostA: swA(), hostB: silentSwB()})
 	lab.agents.refused = "refused-community"
 
-	assert.Equal(t, RunStatusCompleted, lab.read(1).Status)
-	assert.Equal(t, RunStatusFailed, lab.read(2).Status)
-	lab.read(0)
+	assert.Equal(t, RunStatusCompleted, lab.readAlone(1).Status)
+	assert.Equal(t, RunStatusFailed, lab.readAlone(2).Status)
+	lab.readAlone(0)
 	cables := cablesIn(lab.client.recorded()...)
 	require.Len(t, cables, 1)
 	assert.Equal(t, [2]string{"sw-a/Ethernet1", "sw-b/Ethernet7"}, endNames(t, cables[0]))
@@ -1247,11 +1248,11 @@ func TestHostListedTwiceGetsOneCable(t *testing.T) {
 	lab := newCableLab(t, cablePolicy("", bothTargets+`
         - host: 192.0.2.2`), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
 
-	assert.Equal(t, RunStatusCompleted, lab.read(1).Status)
-	assert.Equal(t, RunStatusCompleted, lab.read(2).Status)
+	assert.Equal(t, RunStatusCompleted, lab.readAlone(1).Status)
+	assert.Equal(t, RunStatusCompleted, lab.readAlone(2).Status)
 	lab.logs.Reset()
 	before := len(lab.client.recorded())
-	lab.read(0)
+	lab.readAlone(0)
 
 	assert.Len(t, cablesIn(lab.client.recorded()[before:]...), 1)
 	lines := recordsWithMessage(t, lab.logs, cablesLine)
@@ -1268,9 +1269,9 @@ func TestCableLogLine(t *testing.T) {
 		}),
 		hostB: swB(),
 	})
-	lab.read(1)
+	lab.readAlone(1)
 	lab.logs.Reset()
-	lab.read(0)
+	lab.readAlone(0)
 
 	lines := recordsWithMessage(t, lab.logs, cablesLine)
 	require.Len(t, lines, 1)
@@ -1374,8 +1375,8 @@ func TestNeighborTextIsLoggedSafely(t *testing.T) {
 		}),
 		hostB: silentSwB(),
 	}, slog.New(kept))
-	lab.read(1)
-	lab.read(0)
+	lab.readAlone(1)
+	lab.readAlone(0)
 
 	var lines []keptRecord
 	for _, msg := range []string{cablesLine, oneEndLine, noCableLine} {
@@ -1606,9 +1607,9 @@ func TestCablePanicKeepsTheDevice(t *testing.T) {
 		return ""
 	}, neighbors.Options{})
 
-	lab.read(1)
+	lab.readAlone(1)
 	require.Empty(t, recordsWithMessage(t, lab.logs, cableStepFailed))
-	run := lab.read(0)
+	run := lab.readAlone(0)
 
 	assert.Equal(t, RunStatusCompleted, run.Status)
 	batches := lab.client.recorded()
@@ -1621,4 +1622,241 @@ func TestCablePanicKeepsTheDevice(t *testing.T) {
 	assert.Equal(t, "panic: parent name failure", failed[0]["error"])
 	assert.Contains(t, failed[0]["stack"], "goroutine")
 	assert.Empty(t, lab.r.neighborStore.Match(lab.key(0)))
+}
+
+const (
+	hostC    = "192.0.2.3"
+	chassisC = "00:00:5e:00:53:03"
+	macC3    = "00:00:5e:00:53:33"
+)
+
+// threeTargets lists sw-a's, sw-b's and sw-c's addresses.
+const threeTargets = bothTargets + `
+        - host: 192.0.2.3`
+
+// swC is sw-c, whose Ethernet3 hears the rows it is given.
+func swC(hears ...lldpHeard) map[string]snmp.PDU {
+	return lldpAgent("sw-c", chassisC, lldpPort{ifIndex: 3, name: "Ethernet3", mac: macC3, hears: hears})
+}
+
+// pause ends the lab's run as the policy's reads pausing does.
+func (l *cableLab) pause() {
+	l.t.Helper()
+	l.r.settleCables()
+}
+
+// readAlone reads target i as a read no other runs with: its round ends with
+// it, so its cables go out before the call returns.
+func (l *cableLab) readAlone(i int) *Run {
+	l.t.Helper()
+	run := l.read(i)
+	l.pause()
+	return run
+}
+
+// The pause before a round's cables is an hour in tests, so no timer sends
+// cables a test did not ask for; a test that wants the timer sets it.
+func TestMain(m *testing.M) {
+	cablePause = time.Hour
+	os.Exit(m.Run())
+}
+
+// noCableReasons returns the reasons of the "neighbor without a cable" lines,
+// as host and local port to reason.
+func noCableReasons(t *testing.T, logs *lockedBuffer) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, line := range recordsWithMessage(t, logs, noCableLine) {
+		out[fmt.Sprintf("%v/%v", line["host"], line["local_port"])] = fmt.Sprint(line["reason"])
+	}
+	return out
+}
+
+// sw-a's Ethernet1 and sw-c's Ethernet3 each hear sw-b's Ethernet7 by name,
+// and Ethernet7 hears nothing: the three share a segment, so neither link is
+// a cable, whichever read finishes first.
+func TestNoCableFromTheOrderReadsFinishIn(t *testing.T) {
+	for _, order := range [][]int{{1, 2, 0}, {1, 0, 2}, {0, 2, 1}, {2, 0, 1}} {
+		lab := newCableLab(t, cablePolicy("", threeTargets), map[string]map[string]snmp.PDU{
+			hostA: swA(ethernet1(hearsSwB)), hostB: silentSwB(), hostC: swC(hearsSwB),
+		})
+		for _, i := range order {
+			lab.read(i)
+		}
+		lab.pause()
+		assert.Empty(t, cablesIn(lab.client.recorded()...), "reads in order %v", order)
+		assert.Equal(t, map[string]string{hostA + "/Ethernet1": "port_claimed_twice", hostC + "/Ethernet3": "port_claimed_twice"},
+			noCableReasons(t, lab.logs), "reads in order %v", order)
+	}
+}
+
+// sw-c hears sw-b's Ethernet7 only by its MAC, so its report needs Ethernet7's
+// own, and Ethernet7 hears nothing: sw-a's link to Ethernet7 by name is held
+// back, whichever read finishes first.
+func TestAWeakReportHoldsBackALinkWhicheverReadFinishesFirst(t *testing.T) {
+	byMAC := lldpHeard{chassis: lldpID{value: chassisB}, port: lldpID{subtype: neighbors.PortSubtypeMAC, value: rawMAC(macB7)}, sysName: "sw-b"}
+	for _, order := range [][]int{{1, 2, 0}, {1, 0, 2}} {
+		lab := newCableLab(t, cablePolicy("", threeTargets), map[string]map[string]snmp.PDU{
+			hostA: swA(ethernet1(hearsSwB)), hostB: silentSwB(), hostC: swC(byMAC),
+		})
+		for _, i := range order {
+			lab.read(i)
+		}
+		lab.pause()
+		assert.Empty(t, cablesIn(lab.client.recorded()...), "reads in order %v", order)
+		assert.Equal(t, map[string]string{hostA + "/Ethernet1": "contradicted", hostC + "/Ethernet3": "not_confirmed"},
+			noCableReasons(t, lab.logs), "reads in order %v", order)
+	}
+}
+
+// Reads store what they heard and send no cable: the cables of the reads
+// stored since the policy's reads last paused go out when they pause again,
+// each read's in a request of its own after its device's.
+func TestCablesGoOutWhenTheReadsPause(t *testing.T) {
+	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
+
+	runA, runB := lab.read(0), lab.read(1)
+	batches := lab.client.recorded()
+	require.Len(t, batches, 2, "the two devices")
+	assert.Empty(t, cablesIn(batches...))
+	assert.Empty(t, recordsWithMessage(t, lab.logs, cablesLine), "nothing matched yet")
+
+	lab.pause()
+	batches = lab.client.recorded()
+	require.Len(t, batches, 4, "then one cable request per read")
+	for i, run := range []*Run{runA, runB} {
+		cable := onlyCable(t, batches[2+i])
+		assert.Equal(t, [2]string{"sw-a/Ethernet1", "sw-b/Ethernet7"}, endNames(t, cable))
+		assert.Equal(t, run.ID, cable.Metadata["run_id"])
+	}
+	lines := recordsWithMessage(t, lab.logs, cablesLine)
+	require.Len(t, lines, 2)
+	assert.Equal(t, []any{hostA, hostB}, []any{lines[0]["host"], lines[1]["host"]})
+
+	lab.pause()
+	assert.Len(t, lab.client.recorded(), 4, "nothing new was read")
+}
+
+// withCablePause sets how long the policy's reads must pause for, for one test.
+func withCablePause(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := cablePause
+	cablePause = d
+	t.Cleanup(func() { cablePause = old })
+}
+
+// A read still under way holds the cables back; once the last read ends and
+// none starts for the pause, they go out on their own.
+func TestAReadUnderWayHoldsTheCablesBack(t *testing.T) {
+	withCablePause(t, 20*time.Millisecond)
+	lab := newCableLab(t, cablePolicy("", threeTargets), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB(), hostC: swC()})
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	lab.agents.set(hostC, &scriptedWalker{rowWalker: rowWalker{rows: swC()}, script: map[string]walkScript{
+		"1.3.6.1.2.1.1": {before: func() { once.Do(func() { close(started) }); <-release }},
+	}})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		lab.r.runWithMetadata(2, lab.r.scope.Targets[2], "")
+	}()
+	<-started
+	lab.r.runWithMetadata(0, lab.r.scope.Targets[0], "")
+	lab.r.runWithMetadata(1, lab.r.scope.Targets[1], "")
+	time.Sleep(10 * cablePause)
+	assert.Empty(t, cablesIn(lab.client.recorded()...), "sw-c's read is under way")
+
+	close(release)
+	<-done
+	assert.Eventually(t, func() bool { return len(cablesIn(lab.client.recorded()...)) == 2 }, 5*time.Second, cablePause)
+}
+
+// A policy stopped before its reads pause sends none of their cables.
+func TestStopBeforeThePauseSendsNoCable(t *testing.T) {
+	withCablePause(t, 20*time.Millisecond)
+	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
+	lab.r.runWithMetadata(0, lab.r.scope.Targets[0], "")
+	lab.r.runWithMetadata(1, lab.r.scope.Targets[1], "")
+	require.NoError(t, lab.r.Stop())
+	time.Sleep(10 * cablePause)
+	assert.Empty(t, cablesIn(lab.client.recorded()...))
+}
+
+// A scan under way holds the cables back too: the crawls it starts may hear
+// what the reads already stored do not.
+func TestAScanUnderWayHoldsTheCablesBack(t *testing.T) {
+	withCablePause(t, 20*time.Millisecond)
+	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	lab.agents.set(hostC, &scriptedWalker{rowWalker: rowWalker{rows: swC()}, script: map[string]walkScript{
+		defaultSNMPProbeOID: {before: func() { once.Do(func() { close(started) }); <-release }},
+	}})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		lab.r.runScanWithOriginal(0, []config.Target{{Host: hostC, Port: 161}}, hostC+"/32")
+	}()
+	<-started
+	lab.r.runWithMetadata(0, lab.r.scope.Targets[0], "")
+	lab.r.runWithMetadata(1, lab.r.scope.Targets[1], "")
+	time.Sleep(10 * cablePause)
+	assert.Empty(t, cablesIn(lab.client.recorded()...), "the scan is under way")
+
+	close(release)
+	<-done
+	assert.Eventually(t, func() bool { return len(cablesIn(lab.client.recorded()...)) == 2 }, 5*time.Second, cablePause)
+}
+
+// A stop waits for a pause that is sending cables, as it waits for a job, and
+// sends nothing after it.
+func TestStopWaitsForAPauseSendingCables(t *testing.T) {
+	withCablePause(t, 20*time.Millisecond)
+	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
+	sending, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	client := &answeringClient{answer: func(entities []diode.Entity) (*diodepb.IngestResponse, error) {
+		if len(cablesIn(entities)) > 0 {
+			once.Do(func() { close(sending) })
+			<-release
+		}
+		return &diodepb.IngestResponse{}, nil
+	}}
+	lab.r.client = client
+	lab.r.runWithMetadata(0, lab.r.scope.Targets[0], "")
+	lab.r.runWithMetadata(1, lab.r.scope.Targets[1], "")
+	<-sending
+
+	stopped := make(chan struct{})
+	go func() {
+		_ = lab.r.Stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+		t.Fatal("the stop did not wait for the cables being sent")
+	case <-time.After(10 * cablePause):
+	}
+	close(release)
+	<-stopped
+	assert.Len(t, cablesIn(client.recorded()...), 1, "sw-a's request; sw-b's is not sent once stopped")
+}
+
+// A read that a later failed read of the same entry took out of the store
+// before the pause sends nothing and logs no cables line.
+func TestAReadTakenOutBeforeThePauseLogsNoLine(t *testing.T) {
+	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
+	lab.readAlone(1)
+	lab.logs.Reset()
+
+	assert.Equal(t, RunStatusCompleted, lab.read(0).Status)
+	lab.agents.set(hostA, failingWalker{})
+	assert.Equal(t, RunStatusFailed, lab.read(0).Status)
+	before := len(lab.client.recorded())
+	lab.pause()
+
+	assert.Empty(t, cablesIn(lab.client.recorded()[before:]...))
+	assert.Empty(t, recordsWithMessage(t, lab.logs, cablesLine))
 }
