@@ -141,6 +141,9 @@ policies:
 		r.runWithMetadata(2, config.Target{Host: host, Port: 161}, "")
 	}
 	crawl("192.0.2.1", &recordingClient{})
+	// Its cables line comes when the policy's reads pause, before the failed
+	// crawl below takes its record out.
+	r.settleCables()
 	crawl("192.0.2.2", &recordingClient{})
 	crawl("192.0.2.3", &recordingClient{})
 	crawl("192.0.2.4", &rejectingIngestClient{})

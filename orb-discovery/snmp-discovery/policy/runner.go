@@ -93,6 +93,7 @@ type Runner struct {
 	assetTagOwners   map[string]string
 	assetTagOwnersMu sync.Mutex
 	neighborStore    *neighbors.Store // nil unless discover_cables is on
+	cables           cableRound       // the reads whose cables wait for the reads to pause
 	// An unscoped VLAN is a config mistake, not an event: the policy either
 	// sets a scope or it does not. Warn once per runner rather than once per
 	// target per cycle, which on a large estate would be thousands of
@@ -221,6 +222,9 @@ func (r *Runner) runScanWithOriginal(entry int, targets []config.Target, origina
 	if r.ctx.Err() != nil {
 		return
 	}
+	// A scan holds the cables back until the crawls it starts have started.
+	r.readStarted()
+	defer r.readEnded()
 	policyName := r.ctx.Value(policyKey).(string)
 	log := r.logger.With("entry", entry+1, "target", originalTarget)
 
@@ -689,6 +693,10 @@ func (r *Runner) runWithMetadata(entry int, target config.Target, parentTarget s
 	if r.ctx.Err() != nil {
 		return
 	}
+	// Deferred first, so the record a failed crawl leaves is out of the store
+	// before the end of the crawl can start the cables' pause.
+	r.readStarted()
+	defer r.readEnded()
 	policyName := r.ctx.Value(policyKey).(string)
 	targetHost := target.Host
 	targetPort := target.Port
@@ -838,7 +846,7 @@ func (r *Runner) runWithMetadata(entry int, target config.Target, parentTarget s
 	} else {
 		log.Info("entities ingested successfully", "entity_count", len(entities))
 		r.runStore.UpdateRun(policyName, targetHost, targetPort, run.ID, RunStatusCompleted, nil, len(entities))
-		cablesStored = r.sendCables(log, cableKey, run.ID, entities, read)
+		cablesStored = r.storeNeighbors(log, cableKey, run.ID, entities, read)
 	}
 }
 
@@ -1607,6 +1615,7 @@ func (r *Runner) Start() {
 func (r *Runner) Stop() error {
 	r.cancel(errPolicyStopped)
 	err := r.scheduler.Shutdown()
+	r.stopCables()
 	r.cancelIngest(errPolicyStopped)
 	return err
 }

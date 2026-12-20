@@ -1,6 +1,7 @@
 package neighbors
 
 import (
+	"runtime/debug"
 	"slices"
 	"sync"
 )
@@ -42,8 +43,22 @@ func NewStore(parentName func(string) string, opts Options) *Store {
 func (s *Store) Put(key string, rec Record) Result {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.drop(key)
 	// Stored and filed before matching, so a panic in matching leaves a record Remove can drop.
+	s.file(key, rec)
+	return s.match(key)
+}
+
+// Hold stores rec under key, replacing what was there, without matching it.
+// rec must not be changed afterwards.
+func (s *Store) Hold(key string, rec Record) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.file(key, rec)
+}
+
+// file stores rec under key and files it in the index.
+func (s *Store) file(key string, rec Record) {
+	s.drop(key)
 	s.records[key], s.filed[key] = &rec, lookupsOf(&rec)
 	for _, l := range s.filed[key] {
 		keys := s.index[l]
@@ -53,7 +68,38 @@ func (s *Store) Put(key string, rec Record) Result {
 		}
 		keys[key] = struct{}{}
 	}
-	return s.match(key)
+}
+
+// Matched is what MatchEach says of one key.
+type Matched struct {
+	Result
+	Stored bool   // the key holds a record
+	Panic  any    // what matching it panicked with, if it did
+	Stack  []byte // where it panicked
+}
+
+// MatchEach returns what Match returns for each of keys, all of them as the
+// store stands at one moment. A panic in one key's matching is that key's
+// alone.
+func (s *Store) MatchEach(keys []string) []Matched {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Matched, len(keys))
+	for i, key := range keys {
+		if _, ok := s.records[key]; !ok {
+			continue
+		}
+		out[i].Stored = true
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					out[i].Panic, out[i].Stack = p, debug.Stack()
+				}
+			}()
+			out[i].Result = s.match(key)
+		}()
+	}
+	return out
 }
 
 // Remove drops the record stored under key, if there is one.

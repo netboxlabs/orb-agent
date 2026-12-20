@@ -1722,3 +1722,42 @@ func TestStoreUnderRace(t *testing.T) {
 	s.Put("t1", recordA(nil, hearsB))
 	assert.Equal(t, []ends{abBothEnds}, linksOf(s.Put("t2", recordB(nil, hearsA))))
 }
+
+// Hold stores a record without matching it; Match then says of it what Put
+// would have.
+func TestHoldStoresWithoutMatching(t *testing.T) {
+	s := NewStore(noParent, Options{})
+	s.Hold("t1", recordA(nil, hearsB))
+	s.Hold("t2", recordB(nil, hearsA))
+	assert.Zero(t, s.examined, "nothing was matched")
+	assert.Equal(t, []ends{abBothEnds}, linksOf(s.Match("t1")))
+	assert.Equal(t, []ends{abBothEnds}, linksOf(s.Match("t2")))
+}
+
+// MatchEach matches every key as the store stands for all of them, says which
+// keys hold no record, and keeps a panic in one key's matching to that key.
+// sw-c's row names a port of sw-d, which no other key's matching reads.
+func TestMatchEach(t *testing.T) {
+	parentOrPanic := func(name string) string {
+		if name == "Ethernet9.9" {
+			panic("parent of " + name)
+		}
+		return ""
+	}
+	s := NewStore(parentOrPanic, Options{})
+	s.Hold("t1", recordA(nil, hearsB))
+	s.Hold("t2", recordB(nil, hearsA))
+	s.Hold("t3", testRecord("dev-c", "sw-c", "Ethernet3", "00005e005333", nil, [2]string{"sw-d", "Ethernet9.9"}))
+	s.Hold("t4", testRecord("dev-d", "sw-d", "Ethernet9", "00005e005349", nil))
+
+	got := s.MatchEach([]string{"t1", "gone", "t3", "t2"})
+	require.Len(t, got, 4)
+	assert.True(t, got[0].Stored)
+	assert.Nil(t, got[0].Panic)
+	assert.Equal(t, []ends{abBothEnds}, linksOf(got[0].Result))
+	assert.False(t, got[1].Stored, "no record under the key")
+	assert.True(t, got[2].Stored)
+	assert.Equal(t, "parent of Ethernet9.9", got[2].Panic)
+	assert.NotEmpty(t, got[2].Stack)
+	assert.Equal(t, []ends{abBothEnds}, linksOf(got[3].Result))
+}

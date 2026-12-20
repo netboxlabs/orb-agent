@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -317,10 +318,96 @@ func copyID(id *neighbors.ID) *neighbors.ID {
 	return &c
 }
 
-// sendCables stores what a completed read heard and sends the cables of its
-// links in a request of their own. It never fails the run. It reports
+// cablePause is how long a policy's reads must pause, none under way and none
+// starting, before the cables of the reads since the last pause are matched
+// and sent. A scan's crawls start within a second of the scan's end.
+var cablePause = 5 * time.Second
+
+// cableRound holds a policy's reads between two pauses. Matching a read only
+// once every read under way with it is stored keeps the order in which reads
+// finish from deciding a cable.
+type cableRound struct {
+	mu       sync.Mutex
+	underWay int                    // scans and crawls running
+	pending  map[string]pendingRead // reads stored since the last pause, by store key
+	timer    *time.Timer            // the pause's end, while the reads pause
+	stopped  bool
+	sending  sync.WaitGroup // a pause's cables being sent
+}
+
+// pendingRead is what a stored read's cables are sent and logged with.
+type pendingRead struct {
+	log   *slog.Logger
+	runID string
+}
+
+// readStarted counts a scan or crawl under way, which holds the cables back.
+func (r *Runner) readStarted() {
+	c := &r.cables
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.underWay++
+	if c.timer != nil {
+		c.timer.Stop()
+	}
+}
+
+// readEnded counts a scan or crawl ended; the last to end starts the pause.
+func (r *Runner) readEnded() {
+	c := &r.cables
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.underWay--
+	if c.underWay > 0 || c.stopped || len(c.pending) == 0 {
+		return
+	}
+	if c.timer == nil {
+		c.timer = time.AfterFunc(cablePause, r.paused)
+		return
+	}
+	c.timer.Reset(cablePause)
+}
+
+// paused sends the cables of the reads since the last pause, unless a read
+// started meanwhile or the policy stopped.
+func (r *Runner) paused() {
+	c := &r.cables
+	c.mu.Lock()
+	if c.underWay > 0 || c.stopped {
+		c.mu.Unlock()
+		return
+	}
+	c.sending.Add(1)
+	c.mu.Unlock()
+	defer c.sending.Done()
+	r.settleCables()
+}
+
+// stopCables ends the policy's rounds: no pause sends anything from now on,
+// and a pause already sending is waited for as long as a job would be.
+func (r *Runner) stopCables() {
+	c := &r.cables
+	c.mu.Lock()
+	c.stopped = true
+	if c.timer != nil {
+		c.timer.Stop()
+	}
+	c.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		c.sending.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(schedulerStopTimeout):
+	}
+}
+
+// storeNeighbors stores what a completed read heard; its cables wait for the
+// policy's reads to pause (settleCables). It never fails the run. It reports
 // whether the read's record is in the store.
-func (r *Runner) sendCables(log *slog.Logger, key, runID string, entities []diode.Entity, read *neighborRead) (stored bool) {
+func (r *Runner) storeNeighbors(log *slog.Logger, key, runID string, entities []diode.Entity, read *neighborRead) (stored bool) {
 	if r.neighborStore == nil || read == nil || r.ctx.Err() != nil {
 		return false
 	}
@@ -336,8 +423,58 @@ func (r *Runner) sendCables(log *slog.Logger, key, runID string, entities []diod
 	if !ok {
 		return false
 	}
-	res := r.neighborStore.Put(key, rec)
-	stored = true
+	r.neighborStore.Hold(key, rec)
+	c := &r.cables
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pending == nil {
+		c.pending = map[string]pendingRead{}
+	}
+	c.pending[key] = pendingRead{log: log, runID: runID}
+	return true
+}
+
+// settleCables matches the reads stored since the last pause, all against the
+// store as it stands at one moment, and sends each read's cables in a request
+// of its own. A read whose matching panicked leaves the store.
+func (r *Runner) settleCables() {
+	if r.neighborStore == nil {
+		return
+	}
+	c := &r.cables
+	c.mu.Lock()
+	pending := c.pending
+	c.pending = nil
+	c.mu.Unlock()
+	if len(pending) == 0 || r.ctx.Err() != nil {
+		return
+	}
+	keys := slices.Sorted(maps.Keys(pending))
+	for i, m := range r.neighborStore.MatchEach(keys) {
+		read := pending[keys[i]]
+		switch {
+		case m.Panic != nil:
+			p := &panicError{value: m.Panic, stack: m.Stack}
+			read.log.Warn(cableStepFailedMsg, "error", p, "stack", string(p.stack))
+			r.neighborStore.Remove(keys[i])
+		case m.Stored:
+			r.sendLinks(read.log, read.runID, m.Result)
+		}
+	}
+}
+
+// sendLinks sends the cables of one read's links in a request of their own
+// and logs what its cable step did. It never fails the run.
+func (r *Runner) sendLinks(log *slog.Logger, runID string, res neighbors.Result) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			p := &panicError{value: recovered, stack: debug.Stack()}
+			log.Warn(cableStepFailedMsg, "error", p, "stack", string(p.stack))
+		}
+	}()
+	if r.ctx.Err() != nil {
+		return
+	}
 
 	var cables []diode.Entity
 	var links []neighbors.Link
@@ -351,12 +488,9 @@ func (r *Runner) sendCables(log *slog.Logger, key, runID string, entities []diod
 		cables = append(cables, mapping.NewCable(a, b, r.config.Defaults.Tags, runID))
 		links = append(links, l)
 	}
-	if r.ctx.Err() != nil {
-		return stored
-	}
 	if len(cables) == 0 {
 		logCables(log, nil, res.NoCable)
-		return stored
+		return
 	}
 
 	policyName, _ := r.ctx.Value(policyKey).(string)
@@ -369,13 +503,12 @@ func (r *Runner) sendCables(log *slog.Logger, key, runID string, entities []diod
 	}
 	if err != nil {
 		if r.ctx.Err() != nil {
-			return stored
+			return
 		}
 		log.Warn(cablesNotAcceptedMsg, "error", err, "cables", len(cables))
 		links = nil
 	}
 	logCables(log, links, res.NoCable)
-	return stored
 }
 
 // logCables logs what one read's cable step did: sent are the links whose
