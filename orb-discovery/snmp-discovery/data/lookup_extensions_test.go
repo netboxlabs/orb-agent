@@ -696,11 +696,12 @@ manufacturers:
 	assert.Equal(t, "Aruba", got)
 }
 
-func TestManufacturerResolver_Overridden(t *testing.T) {
+func TestManufacturerResolver_UserOverridden(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "custom.yaml"), []byte(`
 manufacturers:
   40310: Operator Cumulus
+  9: Cisco Systems
 `), 0o644))
 
 	builtin, err := NewManufacturerLookup()
@@ -710,10 +711,11 @@ manufacturers:
 	bundledOnly, err := NewManufacturerResolver(builtin, "", nil)
 	require.NoError(t, err)
 
-	assert.True(t, withUser.Overridden("40310"), "a user file names the PEN")
-	assert.False(t, bundledOnly.Overridden("40310"), "the bundled files do not name it")
-	assert.True(t, bundledOnly.Overridden("9"), "a bundled file names Cisco")
-	assert.False(t, bundledOnly.Overridden("99999999"), "nothing names an unknown PEN")
+	assert.True(t, withUser.UserOverridden("40310"), "a user file names the PEN")
+	assert.True(t, withUser.UserOverridden("9"), "a user entry counts even where a bundled file also names the PEN")
+	assert.False(t, withUser.UserOverridden("14823"), "a PEN only a bundled file names is not the user's choice")
+	assert.False(t, bundledOnly.UserOverridden("40310"), "without a user directory nothing is the user's choice")
+	assert.False(t, bundledOnly.UserOverridden("9"), "a bundled entry is not the user's choice")
 }
 
 func TestManufacturerResolver_FallsBackToBuiltin(t *testing.T) {

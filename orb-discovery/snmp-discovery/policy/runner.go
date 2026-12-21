@@ -533,9 +533,9 @@ type userDefinedModels interface {
 var _ userDefinedModels = (*data.DeviceLookup)(nil)
 
 // manufacturerOverrides is implemented by the production manufacturer
-// resolver, which knows whether lookup_extensions_dir names a PEN.
+// resolver, which knows whether a lookup_extensions_dir file names a PEN.
 type manufacturerOverrides interface {
-	Overridden(id string) bool
+	UserOverridden(id string) bool
 }
 
 // The production resolver must keep answering, or a user's Cumulus override
@@ -550,7 +550,7 @@ func (r *Runner) cumulusNamePins(defaults *config.Defaults) mapping.NamePins {
 		Manufacturer: defaults.Device.Manufacturer != "",
 		Platform:     defaults.Device.Platform != "",
 	}
-	if overrides, ok := r.manufacturers.(manufacturerOverrides); ok && overrides.Overridden(mapping.CumulusEnterprise) {
+	if overrides, ok := r.manufacturers.(manufacturerOverrides); ok && overrides.UserOverridden(mapping.CumulusEnterprise) {
 		pins.Manufacturer = true
 	}
 	return pins

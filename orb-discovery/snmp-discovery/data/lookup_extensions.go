@@ -93,6 +93,8 @@ func (m *ManufacturerLookup) GetManufacturer(id string) (string, error) {
 type ManufacturerResolver struct {
 	builtin   ManufacturerRetriever
 	overrides map[string]string
+	// user holds the PENs a lookup_extensions_dir file names.
+	user map[string]struct{}
 }
 
 // NewManufacturerResolver builds a resolver from the given built-in lookup,
@@ -118,15 +120,22 @@ func NewManufacturerResolver(builtin ManufacturerRetriever, userDir string, logg
 		overrides[k] = v
 	}
 
+	user := make(map[string]string)
 	if userDir != "" {
-		if err := loadUserManufacturerOverrides(userDir, overrides, logger); err != nil {
+		if err := loadUserManufacturerOverrides(userDir, user, logger); err != nil {
 			return nil, err
 		}
+	}
+	userPENs := make(map[string]struct{}, len(user))
+	for k, v := range user {
+		overrides[k] = v
+		userPENs[k] = struct{}{}
 	}
 
 	return &ManufacturerResolver{
 		builtin:   builtin,
 		overrides: overrides,
+		user:      userPENs,
 	}, nil
 }
 
@@ -161,11 +170,11 @@ func (r *ManufacturerResolver) GetManufacturer(id string) (string, error) {
 	return r.builtin.GetManufacturer(id)
 }
 
-// Overridden reports whether a bundled lookup_extensions file or a user file
-// names the manufacturer for an IANA PEN. For a PEN the bundled files leave
-// out, only a user file can.
-func (r *ManufacturerResolver) Overridden(id string) bool {
-	_, ok := r.overrides[id]
+// UserOverridden reports whether a lookup_extensions_dir file names the
+// manufacturer for an IANA PEN: the operator's choice, as opposed to a
+// bundled override or the IANA name.
+func (r *ManufacturerResolver) UserOverridden(id string) bool {
+	_, ok := r.user[id]
 	return ok
 }
 
