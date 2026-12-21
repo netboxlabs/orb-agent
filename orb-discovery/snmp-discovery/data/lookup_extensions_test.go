@@ -800,6 +800,7 @@ func TestManufacturerResolver_CanonicalNDXOverrides(t *testing.T) {
 		"2":     "IBM",                // IBM
 		"31746": "Thales",             // Thales DIS (second PEN)
 		"3697":  "Quantum",            // Quantum Corporation (second PEN)
+		"33049": "NVIDIA",             // Mellanox Technologies
 	}
 	for pen, want := range cases {
 		got, err := resolver.GetManufacturer(pen)
