@@ -477,7 +477,7 @@ func TestMapCapabilities_MellanoxTokenRecognized(t *testing.T) {
 		},
 	}
 	result := mapCapabilities(resp)
-	assert.Equal(t, "Mellanox", result.Vendor)
+	assert.Equal(t, "NVIDIA", result.Vendor)
 }
 
 func TestMapCapabilities_HuaweiTokenRecognized(t *testing.T) {

@@ -693,10 +693,10 @@ func (s *gnmicSession) Close() error {
 // vendorCanonical maps a lower-cased vendor token (as it may appear within a
 // SupportedModel Organization string) to the canonical NetBox manufacturer
 // surfaced as the discovered vendor. NVIDIA Cumulus may report "NVIDIA",
-// "Cumulus", or "Mellanox" depending on release; the "cumulus" token resolves
-// to the NVIDIA manufacturer (Cumulus is NVIDIA's NOS, not a NetBox
-// manufacturer of its own), so every NVIDIA-Cumulus spelling still lines up
-// with the nvidia_cumulus overlay's aliases.
+// "Cumulus", or "Mellanox" depending on release, and all three resolve to the
+// NVIDIA manufacturer: Cumulus is NVIDIA's NOS, and Mellanox the hardware
+// maker NVIDIA acquired, so neither is a NetBox manufacturer of its own. Every
+// spelling still lines up with the nvidia_cumulus overlay's aliases.
 var vendorCanonical = map[string]string{
 	"arista":   "Arista",
 	"nokia":    "Nokia",
@@ -704,7 +704,7 @@ var vendorCanonical = map[string]string{
 	"juniper":  "Juniper",
 	"nvidia":   "NVIDIA",
 	"cumulus":  "NVIDIA",
-	"mellanox": "Mellanox",
+	"mellanox": "NVIDIA",
 	"huawei":   "Huawei",
 	"dell":     "Dell",
 }

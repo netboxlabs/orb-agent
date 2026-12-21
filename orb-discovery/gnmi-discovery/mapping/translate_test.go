@@ -437,6 +437,37 @@ func TestComponentTypeIdentityref(t *testing.T) {
 	require.Equal(t, "Arista", *mods["Linecard1"].ModuleType.Manufacturer.Name)
 }
 
+// A chassis that names Mellanox or NVIDIA as its maker is filed under the
+// catalog's NVIDIA, its platform included; other makers pass through.
+func TestTranslateFoldsNVIDIAChassisManufacturer(t *testing.T) {
+	store, err := LoadProfiles("")
+	require.NoError(t, err)
+	base, _ := store.Get("_base")
+
+	for mfgName, want := range map[string]string{
+		"Mellanox":              "NVIDIA",
+		"Mellanox Technologies": "NVIDIA",
+		"Nvidia":                "NVIDIA",
+		"  NVIDIA Corporation ": "NVIDIA",
+		"VendorA":               "VendorA",
+	} {
+		t.Run(mfgName, func(t *testing.T) {
+			snap := map[string]any{
+				"/system/state/hostname":                              "leaf1",
+				"/system/state/software-version":                      "5.9.2",
+				"/components/component[name=Chassis1]/state/type":     "CHASSIS",
+				"/components/component[name=Chassis1]/state/mfg-name": mfgName,
+			}
+			entities := Translate(base, snap, &config.Defaults{Device: config.DeviceDefaults{Platform: "Cumulus Linux"}}, "")
+			dev := entities[0].(*diode.Device)
+			require.NotNil(t, dev.DeviceType)
+			require.Equal(t, want, *dev.DeviceType.Manufacturer.Name)
+			require.NotNil(t, dev.Platform)
+			require.Equal(t, want, *dev.Platform.Manufacturer.Name)
+		})
+	}
+}
+
 // TestTranslateDiscoversManufacturer exercises the manufacturer/model discovery
 // precedence: policy default > chassis mfg-name (or part-no) > Capabilities
 // vendor > "Unknown"; and per-component module manufacturer.
