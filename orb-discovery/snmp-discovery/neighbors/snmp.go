@@ -39,6 +39,10 @@ func LLDPObjectIDs() map[string]int {
 	return ids
 }
 
+// RemoteTable is the object ID of LLDP-MIB's remote table, lldpRemTable,
+// whose rows MaxRemoteRows bounds.
+const RemoteTable = ".1.0.8802.1.1.2.1.4.1"
+
 // MaxRemoteRows is the most LLDP remote rows a read may hand to the store.
 // Matching runs under the policy's one lock, and every Put that reaches a
 // record cleans its rows again, so a device that sends more is read as one

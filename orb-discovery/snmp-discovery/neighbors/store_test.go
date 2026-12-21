@@ -1763,8 +1763,10 @@ func TestMatchEach(t *testing.T) {
 }
 
 // MatchEach gives each key what Match gives it alone, whatever the order of the
-// keys and after a key whose matching panicked. sw-e's row names the port of
-// sw-d that sw-c's row leads up to, so its matching reads sw-c's row again.
+// keys. sw-d's read was matched at an earlier pause. sw-c's row panics the
+// matcher on sw-d's port, and sw-e's row names that port, so sw-e's matching
+// reads sw-c's row and panics too: sw-c's read is taken out of the store, and
+// sw-e's gets what Match gives it without sw-c's.
 func TestMatchEachGivesWhatMatchGivesEachKey(t *testing.T) {
 	parentOrPanic := func(name string) string {
 		if name == "Ethernet9.9" {
@@ -1772,33 +1774,89 @@ func TestMatchEachGivesWhatMatchGivesEachKey(t *testing.T) {
 		}
 		return ""
 	}
-	s := NewStore(parentOrPanic, Options{})
-	s.Hold("t1", recordA(nil, hearsB))
-	s.Hold("t2", recordB(nil, hearsA))
-	s.Hold("t3", testRecord("dev-c", "sw-c", "Ethernet3", "00005e005333", nil, [2]string{"sw-d", "Ethernet9.9"}))
-	s.Hold("t4", testRecord("dev-d", "sw-d", "Ethernet9", "00005e005349", nil))
-	s.Hold("t5", testRecord("dev-e", "sw-e", "Ethernet5", "00005e005355", nil, [2]string{"sw-d", "Ethernet9"}))
+	world := func(withC bool) *Store {
+		s := NewStore(parentOrPanic, Options{})
+		s.Hold("t1", recordA(nil, hearsB))
+		s.Hold("t2", recordB(nil, hearsA))
+		if withC {
+			s.Hold("t3", testRecord("dev-c", "sw-c", "Ethernet3", "00005e005333", nil, [2]string{"sw-d", "Ethernet9.9"}))
+		}
+		s.Hold("t4", testRecord("dev-d", "sw-d", "Ethernet9", "00005e005349", nil))
+		s.Hold("t5", testRecord("dev-e", "sw-e", "Ethernet5", "00005e005355", nil, [2]string{"sw-d", "Ethernet9"}))
+		return s
+	}
 	type outcome struct {
 		links   []ends
 		reasons []string
 		panic   any
 	}
-	alone := func(key string) (o outcome) {
+	alone := func(s *Store, key string) (o outcome) {
 		defer func() { o.panic = recover() }()
 		res := s.Match(key)
 		return outcome{links: linksOf(res), reasons: reasonsOf(res)}
 	}
-	keys := []string{"t3", "t5", "t1", "t2", "t4"}
+	keys := []string{"t3", "t5", "t1", "t2"}
+	with, without := world(true), world(false)
 	want := map[string]outcome{}
 	for _, key := range keys {
-		want[key] = alone(key)
+		if want[key] = alone(with, key); want[key].panic != nil && key != "t3" {
+			want[key] = alone(without, key)
+		}
 	}
 	require.NotNil(t, want["t3"].panic, "sw-c's row panics")
-	for _, order := range [][]string{keys, {"t4", "t2", "t1", "t5", "t3"}, {"t1", "t3", "t2", "t5", "t4"}} {
+	require.NotNil(t, alone(with, "t5").panic, "sw-e's matching reads sw-c's row")
+	require.NotEmpty(t, want["t5"].links, "without sw-c's read, sw-e's row sends its link")
+	for _, order := range [][]string{keys, {"t2", "t1", "t5", "t3"}, {"t1", "t3", "t2", "t5"}} {
+		s := world(true)
 		for i, m := range s.MatchEach(order) {
 			key := order[i]
+			assert.True(t, m.Stored, "%s in %v", key, order)
 			assert.Equal(t, want[key], outcome{links: linksOf(m.Result), reasons: reasonsOf(m.Result), panic: m.Panic}, "%s in %v", key, order)
 		}
+		assert.NotContains(t, s.records, "t3", "the read whose own record panics is out of the store")
+		assert.Contains(t, s.records, "t5")
+		assert.Contains(t, s.records, "t4", "a read not matched at this pause stays")
+	}
+}
+
+// When the panic takes two pending reads together, sw-c's row and sw-d's port,
+// the keys that panicked are matched again in their order as if each were
+// stored then: sw-c's read, matched before sw-d's is back, is read whole, and
+// sw-d's then panics and is left out. A key that only read the matcher a
+// panic left half way, or that a pass after it reads from the first pass's
+// caches, would be matched against what the store no longer holds.
+func TestMatchEachMatchesPanickedKeysAgainInTheirOrder(t *testing.T) {
+	parentOrPanic := func(name string) string {
+		if name == "Ethernet9.9" {
+			panic("parent of " + name)
+		}
+		return ""
+	}
+	world := func(withD bool) *Store {
+		s := NewStore(parentOrPanic, Options{})
+		s.Hold("t1", recordA(nil, hearsB))
+		s.Hold("t2", recordB(nil, hearsA))
+		s.Hold("t3", testRecord("dev-c", "sw-c", "Ethernet3", "00005e005333", nil, [2]string{"sw-d", "Ethernet9.9"}))
+		if withD {
+			s.Hold("t4", testRecord("dev-d", "sw-d", "Ethernet9", "00005e005349", nil))
+		}
+		return s
+	}
+	cOnly := world(false).Match("t3")
+	for _, order := range [][]string{{"t3", "t4", "t1", "t2"}, {"t3", "t1", "t4", "t2"}, {"t1", "t3", "t2", "t4"}} {
+		s := world(true)
+		got := map[string]Matched{}
+		for i, m := range s.MatchEach(order) {
+			got[order[i]] = m
+		}
+		assert.Nil(t, got["t3"].Panic, "%v", order)
+		assert.Equal(t, linksOf(cOnly), linksOf(got["t3"].Result), "%v", order)
+		assert.Equal(t, reasonsOf(cOnly), reasonsOf(got["t3"].Result), "%v", order)
+		assert.NotNil(t, got["t4"].Panic, "%v", order)
+		assert.Equal(t, []ends{abBothEnds}, linksOf(got["t1"].Result), "%v", order)
+		assert.Equal(t, []ends{abBothEnds}, linksOf(got["t2"].Result), "%v", order)
+		assert.Contains(t, s.records, "t3", "%v", order)
+		assert.NotContains(t, s.records, "t4", "%v", order)
 	}
 }
 

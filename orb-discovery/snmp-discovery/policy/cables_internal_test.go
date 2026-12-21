@@ -378,24 +378,41 @@ func TestQueryTargetNeighborErrorKeepsTheDevice(t *testing.T) {
 	assert.Equal(t, "192.0.2.1", records[0]["host"])
 }
 
-// A neighbor table cut short is no read: the rows that came are not used. The
-// walk ends a table only one row past the remote row limit, so the table is
-// one over the limit.
+// A neighbor table cut short is no read: the rows that came are not used. A
+// remote table column the walk ended at its own cap, one row past the remote
+// row limit, is a table over the limit; a table ended at the SNMP walk's own
+// cap is a failed neighbor walk.
 func TestQueryTargetNeighborTruncationIsNotRead(t *testing.T) {
-	w := &scriptedWalker{rowWalker: rowWalker{rows: swA()}, script: map[string]walkScript{
-		oidLLDPRemote + "9": {err: snmp.ErrWalkTruncated},
-	}}
-	r, logs := newNeighborRunner(t, neighborPolicy, w)
+	for _, tc := range []struct {
+		name, oid string
+		err       error
+		message   string
+	}{
+		{"remote table at the walk's cap", oidLLDPRemote + "9", snmp.ErrWalkCapped, neighborTableOverLimit},
+		{"local table at the SNMP walk's own cap", oidLLDP, snmp.ErrWalkTruncated, neighborWalkFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &scriptedWalker{rowWalker: rowWalker{rows: swA()}, script: map[string]walkScript{
+				tc.oid: {err: tc.err},
+			}}
+			r, logs := newNeighborRunner(t, neighborPolicy, w)
 
-	entities, read, err := queryNeighbors(t, r)
-	require.NoError(t, err)
-	requireDevice(t, entities, "sw-a")
-	require.NotNil(t, read)
-	assert.False(t, read.lldpRead)
-	assert.Empty(t, read.data.Rem)
-	assert.Nil(t, read.data.LocChassis)
-	assert.Empty(t, recordsWithMessage(t, logs, neighborWalkFailed))
-	require.Len(t, recordsWithMessage(t, logs, neighborTableOverLimit), 1)
+			entities, read, err := queryNeighbors(t, r)
+			require.NoError(t, err)
+			requireDevice(t, entities, "sw-a")
+			require.NotNil(t, read)
+			assert.False(t, read.lldpRead)
+			assert.Empty(t, read.data.Rem)
+			assert.Nil(t, read.data.LocChassis)
+			for _, m := range []string{neighborWalkFailed, neighborTableOverLimit} {
+				want := 0
+				if m == tc.message {
+					want = 1
+				}
+				assert.Len(t, recordsWithMessage(t, logs, m), want, m)
+			}
+		})
+	}
 }
 
 // A panic in the neighbor walk costs the device nothing, and is logged once,
@@ -1881,7 +1898,7 @@ func (w *cappingWalker) dial(string, uint16, int, time.Duration, *config.Authent
 
 func (w *cappingWalker) Walk(ctx context.Context, oid string, identifierSize int) (map[string]snmp.PDU, error) {
 	rows, err := w.rowWalker.Walk(ctx, oid, identifierSize)
-	limit := snmp.MaxRows(ctx)
+	limit := snmp.MaxRows(ctx, oid)
 	w.mu.Lock()
 	w.caps[oid] = limit
 	w.mu.Unlock()
@@ -1891,6 +1908,9 @@ func (w *cappingWalker) Walk(ctx context.Context, oid string, identifierSize int
 	kept := map[string]snmp.PDU{}
 	for _, k := range slices.Sorted(maps.Keys(rows))[:limit] {
 		kept[k] = rows[k]
+	}
+	if limit < snmp.MaxRows(context.Background(), oid) {
+		return kept, snmp.ErrWalkCapped
 	}
 	return kept, snmp.ErrWalkTruncated
 }
@@ -1923,4 +1943,41 @@ func TestNeighborWalkStopsPastTheRowLimit(t *testing.T) {
 	require.Len(t, records, 1)
 	assert.InDelta(t, neighbors.MaxRemoteRows+1, records[0]["rows"], 0)
 	assert.InDelta(t, neighbors.MaxRemoteRows, records[0]["limit"], 0)
+}
+
+// The row limit is the remote table's: a device with more LLDP local ports
+// than that and one neighbor is read whole, its local tables under the walk's
+// own cap.
+func TestManyLocalPortsAreReadWhole(t *testing.T) {
+	ports := []lldpPort{ethernet1(heard("sw-b", chassisB, "Ethernet7"))}
+	for i := 2; i <= neighbors.MaxRemoteRows+2; i++ {
+		ports = append(ports, lldpPort{ifIndex: i, name: fmt.Sprintf("Ethernet%d", i)})
+	}
+	w := &cappingWalker{rowWalker: rowWalker{rows: swA(ports...)}, caps: map[string]int{}}
+	logs := &lockedBuffer{}
+	logger := jsonLogger(logs)
+	r, _ := newPolicyRunner(t, neighborPolicy, w.dial, &recordingClient{}, logger)
+	auth := &config.Authentication{ProtocolVersion: "SNMPv2c", Community: "public"}
+	host := snmp.NewHost("192.0.2.1", 161, 0, time.Second, auth, logger, w.dial)
+	logs.Reset()
+
+	values, ok, err := r.walkNeighbors(r.ctx, logger, host)
+	require.NoError(t, err)
+	assert.True(t, ok, "the neighbors are read")
+	data := neighbors.ParseSNMP(func(yield func(string, string) bool) {
+		for k, v := range values {
+			if !yield(k, v.Value) {
+				return
+			}
+		}
+	})
+	assert.Len(t, data.LocPorts, neighbors.MaxRemoteRows+2)
+	assert.Len(t, data.Rem, 1)
+	assert.Empty(t, recordsWithMessage(t, logs, neighborTableOverLimit))
+	assert.Empty(t, recordsWithMessage(t, logs, neighborWalkFailed))
+	for oid, limit := range w.caps {
+		if !strings.HasPrefix(oid, oidLLDPRemote) {
+			assert.Greater(t, limit, neighbors.MaxRemoteRows+2, "%s", oid)
+		}
+	}
 }

@@ -287,7 +287,7 @@ func (c *Client) Walk(ctx context.Context, objectIDs string, identifierSize int)
 		case <-stop:
 		}
 	}()
-	rows, err := collectWalk(ctx, func(fn gosnmp.WalkFunc) error { return c.GoSNMP.Walk(objectIDs, fn) }, identifierSize)
+	rows, err := collectWalk(ctx, objectIDs, func(fn gosnmp.WalkFunc) error { return c.GoSNMP.Walk(objectIDs, fn) }, identifierSize)
 	return rows, c.redactError(err)
 }
 
@@ -339,21 +339,34 @@ var ErrWalkTruncated = errors.New("walk truncated at the row cap")
 // tens of megabytes rather than the process.
 const maxWalkRows = 500_000
 
+// ErrWalkCapped is ErrWalkTruncated for a table that hit the row cap a
+// caller set in the walk's context (WithMaxRows), not the walk's own.
+var ErrWalkCapped = fmt.Errorf("%w a caller set", ErrWalkTruncated)
+
 // maxRowsKey carries a caller's lower row cap in a walk's context.
 type maxRowsKey struct{}
 
-// WithMaxRows returns ctx with a row cap for each table a walk under it reads:
-// a table ends at n rows, as at the walk's own cap. A cap that is not below
-// the walk's own changes nothing.
-func WithMaxRows(ctx context.Context, n int) context.Context {
-	return context.WithValue(ctx, maxRowsKey{}, n)
+// maxRowsCap is a caller's row cap and the object ID it bounds.
+type maxRowsCap struct {
+	n     int
+	under string
 }
 
-// MaxRows is the most rows a walk under ctx reads of one table. A Walker
-// stops a table there and reports ErrWalkTruncated.
-func MaxRows(ctx context.Context) int {
-	if n, ok := ctx.Value(maxRowsKey{}).(int); ok && n > 0 && n < maxWalkRows {
-		return n
+// WithMaxRows returns ctx with a row cap for each table a walk under it reads
+// at or below the object ID under: such a table ends at n rows, as at the
+// walk's own cap, and the walk reports ErrWalkCapped. Other tables keep the
+// walk's own cap, and a cap that is not below it changes nothing.
+func WithMaxRows(ctx context.Context, n int, under string) context.Context {
+	return context.WithValue(ctx, maxRowsKey{}, maxRowsCap{n: n, under: strings.TrimSuffix(under, ".")})
+}
+
+// MaxRows is the most rows a walk under ctx reads of the table at objectID.
+// A Walker stops a table there, and reports ErrWalkCapped when the cap is
+// lower than the walk's own, ErrWalkTruncated otherwise.
+func MaxRows(ctx context.Context, objectID string) int {
+	c, ok := ctx.Value(maxRowsKey{}).(maxRowsCap)
+	if ok && c.n > 0 && c.n < maxWalkRows && (objectID == c.under || strings.HasPrefix(objectID, c.under+".")) {
+		return c.n
 	}
 	return maxWalkRows
 }
@@ -367,9 +380,12 @@ func MaxRows(ctx context.Context) int {
 // an agent delivering an OID it already delivered, and that ends the table
 // with the rows collected before it. Any other error the walk reports fails
 // the table.
-func collectWalk(ctx context.Context, walk func(fn gosnmp.WalkFunc) error, identifierSize int) (map[string]PDU, error) {
+func collectWalk(ctx context.Context, objectID string, walk func(fn gosnmp.WalkFunc) error, identifierSize int) (map[string]PDU, error) {
 	output := make(map[string]PDU)
-	maxRows := MaxRows(ctx)
+	maxRows, atCap := MaxRows(ctx, objectID), ErrWalkTruncated
+	if maxRows < maxWalkRows {
+		atCap = ErrWalkCapped
+	}
 	err := walk(func(pdu gosnmp.SnmpPDU) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -378,7 +394,7 @@ func collectWalk(ctx context.Context, walk func(fn gosnmp.WalkFunc) error, ident
 			return ErrWalkRepeated
 		}
 		if len(output) >= maxRows {
-			return ErrWalkTruncated
+			return atCap
 		}
 		output[pdu.Name] = PDU{
 			Name:           pdu.Name,

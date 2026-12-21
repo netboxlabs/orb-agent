@@ -193,7 +193,7 @@ func TestInterfaceLookupsFindWhatAScanWould(t *testing.T) {
 			}
 			if text = strings.TrimSpace(text); text != "" {
 				for _, ports := range []bool{true, false} {
-					require.Equal(t, indexes(scanNameGroup(rec, text, ports)), indexes(m.nameGroup(rec, text, ports)),
+					require.Equal(t, indexes(scanNameGroup(rec, text, ports)), indexes(m.nameGroup(rec, text, ports, nil)),
 						"seed %d, name %q, ports %v", seed, text, ports)
 				}
 			}
@@ -576,4 +576,26 @@ func TestALongWalksMapIsReused(t *testing.T) {
 	require.Equal(t, 0, w.heardAt(row).idx)
 	assert.Equal(t, kept, reflect.ValueOf(m.spare).UnsafePointer(), "the second long walk used the kept map")
 	assert.LessOrEqual(t, len(w.carried), 4*len(w.rec.Interfaces)+64)
+}
+
+// A short walk that takes the long map keeps its few steps in a map of its
+// own and gives the long one back, cleared, so the next long walk of the
+// match reuses it.
+func TestAShortWalkGivesTheLongMapBack(t *testing.T) {
+	m := newMatcher(NewStore(noParent, Options{}))
+	row := Neighbor{LocalDevice: "dev-a", LocalPort: "x"}
+	require.Equal(t, 0, m.unitWalk(longWalkRecord(30, 30)).heardAt(row).idx)
+	require.NotNil(t, m.spare, "the long map is kept")
+	kept := reflect.ValueOf(m.spare).UnsafePointer()
+
+	short := m.unitWalk(longWalkRecord(1, 1))
+	require.Equal(t, 0, short.heardAt(row).idx)
+	require.NotNil(t, m.spare, "the long map is given back")
+	assert.Equal(t, kept, reflect.ValueOf(m.spare).UnsafePointer())
+	assert.Empty(t, m.spare, "cleared")
+	assert.NotEqual(t, kept, reflect.ValueOf(short.carried).UnsafePointer(), "the short walk keeps a map of its own")
+
+	w := m.unitWalk(longWalkRecord(30, 30))
+	require.Equal(t, 0, w.heardAt(row).idx)
+	assert.Equal(t, kept, reflect.ValueOf(m.spare).UnsafePointer(), "the next long walk used the kept map")
 }

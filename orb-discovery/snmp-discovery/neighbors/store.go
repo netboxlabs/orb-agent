@@ -80,7 +80,10 @@ type Matched struct {
 
 // MatchEach returns what Match returns for each of keys, all of them as the
 // store stands at one moment. A panic in one key's matching is that key's
-// alone.
+// alone: a record that panics the matcher panics every key whose matching
+// reads it, so each key that panicked is taken out, then filed back and
+// matched again on its own, one at a time. A key whose own record still
+// panics is left out of the store; the others are matched without it.
 func (s *Store) MatchEach(keys []string) []Matched {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -89,22 +92,54 @@ func (s *Store) MatchEach(keys []string) []Matched {
 	// so what it learns of a record holds for each key. A panic can leave it
 	// half way, so the key after one starts a fresh matcher.
 	m := newMatcher(s)
+	var panicked []int
 	for i, key := range keys {
 		if _, ok := s.records[key]; !ok {
 			continue
 		}
 		out[i].Stored = true
-		func() {
-			defer func() {
-				if p := recover(); p != nil {
-					out[i].Panic, out[i].Stack = p, debug.Stack()
-					m = newMatcher(s)
-				}
-			}()
-			out[i].Result = m.result(key)
-		}()
+		if !matchInto(&out[i], m, key) {
+			panicked = append(panicked, i)
+			m = newMatcher(s)
+		}
+	}
+	if len(panicked) == 0 {
+		return out
+	}
+	taken := map[string]*Record{}
+	for _, i := range panicked {
+		if rec, ok := s.records[keys[i]]; ok {
+			taken[keys[i]] = rec
+			s.drop(keys[i])
+		}
+	}
+	first := map[string]int{}
+	for _, i := range panicked {
+		key := keys[i]
+		if j, again := first[key]; again {
+			out[i] = out[j]
+			continue
+		}
+		first[key] = i
+		s.file(key, *taken[key])
+		out[i] = Matched{Stored: true}
+		if !matchInto(&out[i], newMatcher(s), key) {
+			s.drop(key)
+		}
 	}
 	return out
+}
+
+// matchInto matches key with m into o, and reports false when the matching
+// panicked, with the panic and its stack in o.
+func matchInto(o *Matched, m *matcher, key string) (ok bool) {
+	defer func() {
+		if p := recover(); p != nil {
+			o.Panic, o.Stack, ok = p, debug.Stack(), false
+		}
+	}()
+	o.Result = m.result(key)
+	return true
 }
 
 // Remove drops the record stored under key, if there is one.

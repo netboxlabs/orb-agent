@@ -3380,6 +3380,45 @@
       }
     },
     {
+      "name": "a_far_port_id_naming_a_unit_one_stack_member_sent_holds_no_port_of_another_member",
+      "needs": ["lldp_ids"],
+      "require_both_ends": false,
+      "records": [
+        {"key": "tb", "names": ["sw-b"], "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b1", "name": "Ethernet9", "type": "1000base-t", "mac": "00005e005329"},
+           {"device": "dev-b1", "name": "Ethernet1.100", "type": "virtual", "mac": "", "parent": "Ethernet1"},
+           {"device": "dev-b2", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005331"}
+         ],
+         "neighbors": [],
+         "unplaced": []},
+        {"key": "tc", "names": ["sw-c"], "chassis_id": {"subtype": 4, "hex": "00005e005303"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-c", "name": "eth1", "type": "1000base-t", "mac": "00005e005341"}
+         ],
+         "neighbors": [
+           {"local_port": "eth1", "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "system_name": "sw-b", "port_id": {"subtype": 5, "text": "Ethernet1"}, "port_description": "", "local_device": "dev-c"}
+         ],
+         "unplaced": []},
+        {"key": "td", "names": ["sw-d"], "chassis_id": {"subtype": 4, "hex": "00005e005304"}, "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-d", "name": "eth1", "type": "1000base-t", "mac": "00005e005351"}
+         ],
+         "neighbors": [
+           {"local_port": "eth1", "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "system_name": "sw-b", "port_id": {"subtype": 5, "text": "Ethernet1.100"}, "port_description": "", "local_device": "dev-d"}
+         ],
+         "unplaced": []}
+      ],
+      "expect": {
+        "links": [
+          {"a": ["dev-b2", "Ethernet1"], "b": ["dev-c", "eth1"], "confirmed": "one_end", "sent_by": ["tc"]}
+        ],
+        "no_cable": [
+          {"record": "td", "local_port": "eth1", "reason": "port_not_found"}
+        ]
+      }
+    },
+    {
       "name": "a_far_port_id_naming_a_unit_of_a_unit_holds_back_a_link_to_the_port_above_it",
       "needs": ["lldp_ids"],
       "require_both_ends": false,
