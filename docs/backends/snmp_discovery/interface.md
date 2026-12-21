@@ -473,7 +473,7 @@ When a built-in pattern matches the name and states a rate (the last column of [
 | Name | Reported speed | Type |
 |------|----------------|------|
 | `GigabitEthernet1/0/18` | 100 Mbps | `1000base-t` |
-| `TenGigabitEthernet1/49`, with a 1G optic | 1 Gbps | `10gbase-t` |
+| `TenGigabitEthernet1/49`, with a 1G optic | 1 Gbps | `10gbase-t` (`10gbase-x-sfpp` with [the transceiver linked](#ports-holding-a-transceiver)) |
 | `Te1/1` | 25 Gbps | `25gbase-x-sfp28` |
 | `HundredGigE1/0/1` | 40 Gbps | `100gbase-x-qsfp28` |
 | `eth0` (states no rate) | 100 Mbps | `100base-tx` |
@@ -481,7 +481,7 @@ When a built-in pattern matches the name and states a rate (the last column of [
 
 The last row is the built-in pattern's type, not the speed table's: a 10 Gbps port named `TenGigabitEthernet` is `10gbase-x-sfpp` while it reports no usable speed and `10gbase-t` once it does. The pattern below keeps such a port one type.
 
-The type still comes from the speed table, so a 10 Gbps port is `10gbase-t` whether it is copper or an SFP+ cage: IF-MIB does not say which. To type such ports as SFP+, add a user pattern:
+The type still comes from the speed table, so a 10 Gbps port is `10gbase-t` whether it is copper or an SFP+ cage: IF-MIB does not say which. With `discover_modules: full`, a port holding a transceiver is typed as a cage; see [Ports holding a transceiver](#ports-holding-a-transceiver). To type other such ports as SFP+, add a user pattern:
 
 ```yaml
 defaults:
@@ -493,6 +493,32 @@ defaults:
 ```
 
 A user pattern applies to every interface it matches, at any speed. On a device that mixes copper and SFP+ ports, narrow it, for example to one module: `^TenGigabitEthernet1/1/`.
+
+### Ports holding a transceiver
+
+With `discover_modules: full`, module discovery links an interface to the transceiver it holds when the device populates `entAliasMappingTable` (see [Interface.Module routing](./README.md#modules--modulebays)). A port holding a transceiver is a cage. So when an Ethernet port was typed by its rate (the speed table, or with no usable speed a built-in pattern that states a rate), that type is replaced by the cage the transceiver's part number names, at the same rate. The part number is the one the module is sent with, which for a transceiver reporting none can come from a [`modules:` lookup](./README.md#module-names-modules):
+
+| Part number | Type from the rate | Type with the transceiver |
+|------|------|------|
+| `SFP-`, `SFP+`, `GLC-` | `100base-tx` | `100base-x-sfp` |
+| | `1000base-t` | `1000base-x-sfp` |
+| | `2.5gbase-t` | `2.5gbase-x-sfp` |
+| | `10gbase-t` | `10gbase-x-sfpp` |
+| `X2-` | `10gbase-t`, or `10gbase-x-sfpp` with no usable speed | `10gbase-x-x2` |
+| `XFP-` | `10gbase-t`, or `10gbase-x-sfpp` with no usable speed | `10gbase-x-xfp` |
+| `XENPAK-` | `10gbase-t`, or `10gbase-x-sfpp` with no usable speed | `10gbase-x-xenpak` |
+
+The rate is the one the type was chosen at, so `TenGigabitEthernet1/49` holding a 1G SFP is `10gbase-x-sfpp`. A port whose name states no rate is typed at the speed it runs at: `Ethernet1` holding a 1G SFP is `1000base-x-sfp`, and holding a 10G SFP+ it is `10gbase-x-sfpp`.
+
+The type is unchanged when:
+
+- it comes from a user pattern, the default type, or a built-in pattern that states no rate (`swp`, `eth`, `ethernet-`, `Management`);
+- the rate has no type in the table: from 25 Gbps up the speed table already gives a cage, and NetBox has no 5G cage type;
+- the transceiver is a QSFP or larger optic, an adapter (`CVR-`) or an optic inside one, or a 25G or 50G SFP, whose cage is not the one of the port's rate, or its part number has none of the prefixes above;
+- the transceiver is linked to more than one interface, such as the lanes of a breakout cable, counting interfaces left out by `interface_exclude_patterns`;
+- the port is a [breakout lane](#breakout-lanes), or one the lane rule types by a speed below the 40G to 400G its name states;
+- the port holds no transceiver, an empty cage included, so removing an optic changes the port's type back on the next poll unless a user pattern types it;
+- `discover_modules` is `off` or `linecards`, which link no transceiver.
 
 ### Breakout lanes
 

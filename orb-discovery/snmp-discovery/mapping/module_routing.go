@@ -386,17 +386,23 @@ func AttachIfaceModules(
 		}
 		iface.Module = mod
 	}
+	forEachInterface(entities, attach)
+}
+
+// forEachInterface calls fn with each interface in entities, and with each
+// interface an address in entities is assigned to.
+func forEachInterface(entities []diode.Entity, fn func(*diode.Interface)) {
 	for _, e := range entities {
 		switch v := e.(type) {
 		case *diode.Interface:
-			attach(v)
+			fn(v)
 		case *diode.IPAddress:
 			if iface, ok := v.AssignedObject.(*diode.Interface); ok {
-				attach(iface)
+				fn(iface)
 			}
 		case *diode.MACAddress:
 			if iface, ok := v.AssignedObject.(*diode.Interface); ok {
-				attach(iface)
+				fn(iface)
 			}
 		}
 	}

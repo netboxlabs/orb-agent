@@ -1127,13 +1127,13 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 		memberDevices := mapping.MemberDevicesFromEntities(entitiesForTarget, chassisInv)
 		aliasMap := mapping.AliasMapFromOIDs(oids)
 
-		moduleEntities, ifaceModuleMap := mapping.TranslateModulesWithAlias(
+		modules := mapping.TranslateTargetModules(
 			oids, chassisInv, memberDevices,
 			&r.config.Options, targetDefaults,
 			log, aliasMap, r.moduleModels(),
 		)
 
-		entitiesForTarget = mapping.SpliceModulesAfterDevices(entitiesForTarget, moduleEntities)
+		entitiesForTarget = mapping.SpliceModulesAfterDevices(entitiesForTarget, modules.Entities)
 
 		// Attach Interface.Module on physical-port Interfaces for `full` mode.
 		// Order-safe because modules now precede interfaces in the slice.
@@ -1144,7 +1144,10 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 		// routed-port interfaces (filtered out of the top-level entity
 		// slice by MapObjectIDsToEntity.getAssignedInterfaces) still get
 		// their module set.
-		mapping.AttachIfaceModules(entitiesForTarget, ifaceModuleMap, ifIndexByIface)
+		mapping.AttachIfaceModules(entitiesForTarget, modules.IfaceModules, ifIndexByIface)
+		// A port holding a transceiver is a cage, which its name and speed
+		// cannot tell from copper.
+		mapping.TypeTransceiverPorts(entitiesForTarget, modules, mapper.RateTypes())
 	}
 
 	// Link-aggregation membership (default on, opt-out via

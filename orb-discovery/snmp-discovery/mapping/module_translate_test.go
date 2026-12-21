@@ -797,3 +797,86 @@ func TestTranslateModules_BuiltInPortGroupLeavesNoEmptyBay(t *testing.T) {
 	assert.Empty(t, entities)
 	assert.Empty(t, ifaceMap)
 }
+
+// The translation names the modules that are transceivers, so the runner can
+// type the ports they sit in as cages. A line module holding an access port is
+// not one, nor is a supervisor.
+func TestTranslateTargetModules_NamesTransceivers(t *testing.T) {
+	rows := append(chassis9404RWithTransceiversFixture(),
+		fixtureRow{"210", "201", "10", "2", "GigabitEthernet2/0/2", "", "", "", ""})
+	dev := &diode.Device{Name: strPtr("test-router")}
+	aliasMap := map[string]string{"203": "10101", "210": "10102"}
+
+	got := TranslateTargetModules(buildOIDs(rows), nil, map[int]*diode.Device{0: dev}, modeFull(), nil,
+		slog.Default(), aliasMap, nil)
+
+	require.Contains(t, got.IfaceModules, "10101")
+	require.Contains(t, got.IfaceModules, "10102")
+	assert.Contains(t, got.Transceivers, got.IfaceModules["10101"], "the optic in TenGigabitEthernet2/0/1")
+	assert.NotContains(t, got.Transceivers, got.IfaceModules["10102"], "the line module holding an access port")
+	assert.Len(t, got.Transceivers, 1, "the supervisor and line module are not transceivers")
+	assert.Equal(t, formFactorSFP, got.Transceivers[got.IfaceModules["10101"]], "SFP-10G-LR")
+
+	entities, ifaceMap := TranslateModulesWithAlias(buildOIDs(rows), nil, map[int]*diode.Device{0: dev}, modeFull(), nil,
+		slog.Default(), aliasMap, nil)
+	assert.Len(t, entities, len(got.Entities))
+	assert.Len(t, ifaceMap, len(got.IfaceModules))
+}
+
+// A fixed-port optic, with no line module above it, is a transceiver too.
+func TestTranslateTargetModules_NamesFixedPortTransceivers(t *testing.T) {
+	dev := &diode.Device{Name: strPtr("test-switch")}
+	got := TranslateTargetModules(buildOIDs(fixedPortLaneShapeFixture()), nil, map[int]*diode.Device{0: dev},
+		modeFull(), nil, slog.Default(), nil, nil)
+
+	var mods int
+	for _, e := range got.Entities {
+		if m, ok := e.(*diode.Module); ok {
+			mods++
+			assert.Contains(t, got.Transceivers, m)
+			assert.Equal(t, formFactorSFP, got.Transceivers[m], m.GetModuleType().GetModel())
+		}
+	}
+	assert.Equal(t, 3, mods)
+}
+
+// An optic inside an adapter sits in the adapter's cage, not its own: it
+// names no form factor, wherever the device puts the port's alias.
+func TestTranslateTargetModules_OpticInAdapterNamesNoFormFactor(t *testing.T) {
+	rows := []fixtureRow{
+		{"1001", "0", "3", "1", "Switch 1", "SN0001", "PN-SW-52", "PN-SW-52", ""},
+		{"1011", "1001", "5", "1", "Ethernet49 Container", "", "", "Ethernet49 Container", ""},
+		{"1012", "1011", "10", "1", "Ethernet49-qsa", "OPT0001", "CVR-QSFP-SFP10G", "QSFP to SFP+ adapter", ""},
+		{"1014", "1012", "10", "1", "Ethernet49", "OPT0002", "SFP-10G-SR", "10GBASE-SR SFP+", ""},
+	}
+	dev := &diode.Device{Name: strPtr("test-switch")}
+	got := TranslateTargetModules(buildOIDs(rows), nil, map[int]*diode.Device{0: dev}, modeFull(), nil,
+		slog.Default(), map[string]string{"1014": "1"}, nil)
+
+	require.Contains(t, got.IfaceModules, "1")
+	inner := got.IfaceModules["1"]
+	assert.Equal(t, "SFP-10G-SR", inner.GetModuleType().GetModel())
+	require.Contains(t, got.Transceivers, inner)
+	assert.Empty(t, got.Transceivers[inner], "the SFP+ inside the adapter")
+}
+
+// An optic reporting no model of its own takes the part number the operator's
+// modules: lookup names, and that part number decides its form factor.
+func TestTranslateTargetModules_FormFactorFromLookedUpModel(t *testing.T) {
+	const optic = ".1.3.6.1.4.1.9.12.3.1.9.76.5"
+	rows := []fixtureRow{
+		{"1", "0", "3", "1", "Chassis", "SN0001", "PN-CH-4", "Chassis", ""},
+		{"200", "1", "5", "2", "Slot 2", "", "", "Slot 2", ""},
+		{"201", "200", "9", "1", "Linecard 2", "LC0002", "PN-LC-48", "48-port linecard", ""},
+		{"202", "201", "5", "1", "TenGigabitEthernet2/0/1 Container", "", "", "", ""},
+		{"203", "202", "9", "1", "TenGigabitEthernet2/0/1 Transceiver", "OPT0001", "", "", optic},
+	}
+	dev := &diode.Device{Name: strPtr("test-router")}
+	got := TranslateTargetModules(buildOIDs(rows), nil, map[int]*diode.Device{0: dev}, modeFull(), nil,
+		slog.Default(), map[string]string{"203": "10101"}, fakeModuleModels{optic: "SFP-10G-SR"})
+
+	require.Contains(t, got.IfaceModules, "10101")
+	mod := got.IfaceModules["10101"]
+	assert.Equal(t, "SFP-10G-SR", mod.GetModuleType().GetModel())
+	assert.Equal(t, formFactorSFP, got.Transceivers[mod])
+}
