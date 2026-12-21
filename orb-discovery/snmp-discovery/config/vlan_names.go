@@ -10,7 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // maxVLANNameLength is NetBox's limit on a VLAN name.
@@ -104,7 +104,7 @@ func vlanNamesKey(key *yaml.Node) (int, error) {
 
 // resolveAlias follows an alias to the node it names.
 func resolveAlias(n *yaml.Node) *yaml.Node {
-	// Bounded rather than a bare loop: yaml.v3 rejects a recursive anchor, but
+	// Bounded rather than a bare loop: go-yaml rejects a recursive anchor, but
 	// this runs on operator-supplied input and must not be the thing that spins
 	// on a malformed document.
 	for range 100 {

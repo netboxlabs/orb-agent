@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 func TestNewAuthentication(t *testing.T) {
@@ -50,8 +50,29 @@ func TestNewAuthentication(t *testing.T) {
 	}
 }
 
+// TestNewAuthentication_AMissingFieldIsNamed leaves out a field each auth
+// method requires: the error names it, rather than a type error no value
+// explains.
+func TestNewAuthentication_AMissingFieldIsNamed(t *testing.T) {
+	for _, tc := range []struct {
+		method, field string
+		args          map[string]any
+	}{
+		{"token", "token", map[string]any{}},
+		{"approle", "role_id", map[string]any{"secret_id": "s"}},
+		{"userpass", "password", map[string]any{"username": "u"}},
+		{"kubernetes", "role", map[string]any{}},
+		{"ldap", "username", map[string]any{"password": "p"}},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			_, err := newAuthentication(tc.method, tc.args)
+			assert.EqualError(t, err, "failed to unmarshal '"+tc.method+"' auth_args: missing required field '"+tc.field+"'")
+		})
+	}
+}
+
 // TestNewAuthentication_AMistypedValueIsNamedNotQuoted gives a Vault login a
-// value of the wrong type, as a string for AppRole's wrapping_token. yaml.v3's
+// value of the wrong type, as a string for AppRole's wrapping_token. go-yaml's
 // type error quotes the value, whole when it has 10 characters or less, and
 // it can be a credential put in the wrong field: the error names the field
 // and the type it takes instead.

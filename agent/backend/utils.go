@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"time"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // ErrProcessEnded is in the error GetRunningStatus returns for a process that

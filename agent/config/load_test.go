@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 const sampleYAML = `
@@ -182,7 +182,7 @@ orb:
 
 // The corruption guard: string fields whose YAML looks octal/hex/bool must NOT
 // be coerced, and YAML 1.1 bool words must still parse (all preserved because
-// files are decoded straight into the struct by yaml.v3, not through the env
+// files are decoded straight into the struct by go-yaml, not through the env
 // overlay).
 func TestLoad_FileOnly_StringFieldsNotCoerced(t *testing.T) {
 	t.Parallel()
@@ -596,9 +596,8 @@ func TestDecimalIntHook_KindMatchedBitSize(t *testing.T) {
 	}
 }
 
-// yaml.v3 panicked on a merge key beside a mapping used as a key; the
-// maintained fork returns an error, so a bad config file is reported, not a
-// crash.
+// A merge key beside a mapping used as a key is a parse error, so a bad
+// config file is reported, not a crash.
 func TestLoad_MergeBesideComplexKeyIsAnError(t *testing.T) {
 	t.Parallel()
 	p := writeTempConfig(t, "orb:\n  ? {a: 1}\n  : x\n  <<: {k: v}\n")
@@ -611,7 +610,7 @@ func TestLoad_MergeBesideComplexKeyIsAnError(t *testing.T) {
 		}()
 		_, err = loadWithEnv([]string{p}, nil, emptyEnviron)
 	}()
-	if err == nil || !strings.Contains(err.Error(), "unhashable") {
-		t.Fatalf("want a parse error naming the unhashable key, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "as a map key") {
+		t.Fatalf("want a parse error naming the key it cannot use, got %v", err)
 	}
 }

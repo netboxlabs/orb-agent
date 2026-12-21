@@ -3,26 +3,28 @@ package config
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
-// yaml.v3 ignores unrecognized keys, so a key written at the wrong nesting
+// go-yaml ignores unrecognized keys, so a key written at the wrong nesting
 // level decodes without complaint and is then dropped: the setting silently
 // never takes effect, and nothing downstream can tell that apart from the
 // option being absent. WarnUnknownPolicyKeys keeps the permissive decode and
 // reports those keys instead.
 
-// unknownFieldRe pulls the key and the type out of a yaml.TypeError entry,
+// unknownFieldRe pulls the key and the type out of a strict decode's entry
+// (see strictEntries), which reads:
+// `line 5: field discover_modules not found in type config.Options`.
 // The key capture allows whitespace: `discover modules: full` is a valid YAML
 // mapping key, and skipping it would hide the very mistake this warning exists
 // to surface.
-// which reads: `line 5: field discover_modules not found in type config.Options`.
 var unknownFieldRe = regexp.MustCompile(`field (.+) not found in type (\S+)$`)
 
 // narrowedTypes are the blocks whose keys are a closed, documented set. The
@@ -53,7 +55,7 @@ var narrowedTypes = map[string]bool{
 	"config.InterfacePattern":  true,
 }
 
-// entryLineRe pulls the line number off a yaml.TypeError entry.
+// entryLineRe pulls the line number off a strict decode's entry.
 var entryLineRe = regexp.MustCompile(`^line (\d+): `)
 
 // WarnUnknownPolicyKeys logs one warning per unrecognized key in a policy's
@@ -69,15 +71,29 @@ func WarnUnknownPolicyKeys(data []byte, logger *slog.Logger) {
 	var throwaway Policies
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
-	var typeErr *yaml.TypeError
-	if err := dec.Decode(&throwaway); err == nil || !errors.As(err, &typeErr) {
+	entries := strictEntries(dec.Decode(&throwaway))
+	if entries == nil {
 		// No unknown fields, or a syntax error the permissive decode reports.
 		return
 	}
-	reportUnknownKeys(logger, typeErr.Errors, policyKeyOwners(data))
+	reportUnknownKeys(logger, entries, policyKeyOwners(data))
 }
 
-// reportUnknownKeys logs each entry of a strict decode's TypeError, once per
+// strictEntries returns each entry of a strict decode's error as
+// `line N: message`, or nil when err holds none, as a syntax error does not.
+func strictEntries(err error) []string {
+	var loadErrs *yaml.LoadErrors
+	if !errors.As(err, &loadErrs) {
+		return nil
+	}
+	entries := make([]string, 0, len(loadErrs.Errors))
+	for _, e := range loadErrs.Errors {
+		entries = append(entries, fmt.Sprintf("line %d: %s", e.Mark.Line, e.Message))
+	}
+	return entries
+}
+
+// reportUnknownKeys logs each entry of a strict decode's error, once per
 // policy that wrote the key.
 func reportUnknownKeys(logger *slog.Logger, entries []string, owners map[keyAt][]string) {
 	optionKeys := yamlFieldNames(reflect.TypeFor[Options]())
@@ -105,8 +121,8 @@ func reportUnknownKeys(logger *slog.Logger, entries []string, owners map[keyAt][
 	}
 }
 
-// keyAt is a mapping key by the line it is written on, which is how a
-// yaml.TypeError entry names it.
+// keyAt is a mapping key by the line it is written on, which is how a strict
+// decode's entry names it.
 type keyAt struct {
 	line int
 	key  string
@@ -188,7 +204,7 @@ func yamlFieldNames(t reflect.Type) map[string]bool {
 // null node unmarshals to exactly that nil. So an operator who writes a bare
 // `tls:` or `origin:` to mean "nothing here" gets the opposite: the scope's
 // value, complete with whatever credential, skip_verify or vendor origin it
-// carries. yaml.v3 gives `key:` and `key: null` the same nil, so the distinction
+// carries. go-yaml gives `key:` and `key: null` the same nil, so the distinction
 // is invisible after unmarshalling and has to be caught on the raw document.
 //
 // All four are checked. Leaving origin out was its own bug: a target meant to
@@ -230,7 +246,7 @@ func WarnAmbiguousNullKeys(data []byte, logger *slog.Logger) {
 			warnIfNull(logger, target, name, host, "tls",
 				"empty tls block inherits the scope's TLS settings; remove the key to inherit, or give it fields to override")
 			// A bare `username:` reads as "no username" and does the opposite:
-			// yaml.v3 decodes it to the same nil an omitted key produces, so the
+			// go-yaml decodes it to the same nil an omitted key produces, so the
 			// scope's value is inherited. Only an empty string is present, and the
 			// guidance differs per field because what "" means differs.
 			for _, f := range []struct{ key, fix string }{
@@ -313,7 +329,7 @@ func mapEntries(node *yaml.Node, depth int) [][2]*yaml.Node {
 }
 
 // maxMergeDepth bounds how far merge keys are followed. A merge chain is finite
-// in any document yaml.v3 accepts, but this walker runs on operator-supplied
+// in any document go-yaml accepts, but this walker runs on operator-supplied
 // input and must not be the thing that overflows the stack on a self-referential
 // one.
 const maxMergeDepth = 32
@@ -328,12 +344,12 @@ func mapValue(node *yaml.Node, key string) *yaml.Node {
 	return nil
 }
 
-// mergeTag is the tag yaml.v3 gives a `<<` key.
+// mergeTag is the tag go-yaml gives a `<<` key.
 const mergeTag = "!!merge"
 
 // resolveAlias follows an alias to the node it names.
 func resolveAlias(n *yaml.Node) *yaml.Node {
-	// Bounded rather than a bare loop: yaml.v3 rejects a recursive anchor, but
+	// Bounded rather than a bare loop: go-yaml rejects a recursive anchor, but
 	// this walker runs on operator-supplied input and must not be the thing that
 	// spins on a malformed document.
 	for range 100 {

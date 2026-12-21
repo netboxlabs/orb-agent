@@ -456,9 +456,8 @@ func TestGitStartNamesThePolicyFileOnParseError(t *testing.T) {
 		"a parse error must name the policy file it came from")
 }
 
-// yaml.v3 panicked on a merge key beside a mapping used as a key, which took
-// the agent down at startup. The maintained fork returns an error naming the
-// file.
+// A merge key beside a mapping used as a key is a parse error naming the
+// file, not a crash at startup.
 func TestGitStartMergeBesideComplexKeyIsAParseError(t *testing.T) {
 	for name, files := range map[string]map[string]string{
 		"selector.yaml": {"selector.yaml": "test_selector:\n  ? {a: 1}\n  : x\n  <<: {k: v}\n"},
@@ -479,7 +478,7 @@ func TestGitStartMergeBesideComplexKeyIsAParseError(t *testing.T) {
 			require.NotPanics(t, func() { err = startWithRepo(t, repoURL) })
 			require.Error(t, err)
 			require.Contains(t, err.Error(), name)
-			require.Contains(t, err.Error(), "unhashable")
+			require.Contains(t, err.Error(), "as a map key")
 		})
 	}
 }

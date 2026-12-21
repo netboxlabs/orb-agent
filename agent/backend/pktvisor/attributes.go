@@ -284,7 +284,7 @@ func validateValue(key string, v any) error {
 	return nil
 }
 
-// asMap reads a decoded mapping. yaml.v3 decodes a mapping with a key that is
+// asMap reads a decoded mapping. go-yaml decodes a mapping with a key that is
 // not a string (101:, true:) as map[any]any, so both shapes are accepted, with
 // the keys written the way yaml.Marshal writes them to pktvisord.
 func asMap(v any) (map[string]any, bool) {

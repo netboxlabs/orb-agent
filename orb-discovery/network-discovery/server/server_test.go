@@ -177,7 +177,7 @@ func TestServerCreateInvalidPolicy(t *testing.T) {
 			contentType:   "application/x-yaml",
 			body:          []byte(`invalid`),
 			returnCode:    http.StatusBadRequest,
-			returnMessage: `yaml: unmarshal errors:`,
+			returnMessage: `yaml: construct errors:`,
 		},
 		{
 			desc:        "no policies found",

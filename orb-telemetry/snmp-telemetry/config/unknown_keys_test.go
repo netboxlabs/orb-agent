@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // captureWarnings is the refusal UnknownPolicyKeys gives a body, "" for none.
@@ -111,7 +111,7 @@ policies:
 	require.Contains(t, out, "prt")
 }
 
-// `metrics interval: 60` is a valid YAML mapping key, and yaml.v3 reports it
+// `metrics interval: 60` is a valid YAML mapping key, and go-yaml reports it
 // with the space intact. Requiring a single non-whitespace token would skip the
 // entry, hiding the very mistake this warning exists to surface.
 func TestKeyContainingWhitespaceIsReported(t *testing.T) {

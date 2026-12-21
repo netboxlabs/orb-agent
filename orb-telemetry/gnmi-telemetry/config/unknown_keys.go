@@ -9,10 +9,10 @@ import (
 	"slices"
 	"strings"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
-// yaml.v3 ignores unrecognized keys, so a key written at the wrong nesting
+// go-yaml ignores unrecognized keys, so a key written at the wrong nesting
 // level decodes without complaint and is then dropped: the setting silently
 // never takes effect, and nothing downstream can tell that apart from the
 // option being absent. UnknownPolicyKeys finds those keys, and ParsePolicies
@@ -171,7 +171,7 @@ type mappingPair struct {
 }
 
 // mappingPairs returns a mapping's keys and values, followed by those of the
-// mappings it merges in through `<<`, as yaml.v3 decodes them: a key written
+// mappings it merges in through `<<`, as go-yaml decodes them: a key written
 // as an alias is the key it names, a !!binary key is the text it encodes, a
 // null key is skipped, every key the mapping gives itself is kept (a repeated
 // one too, which the decode refuses), and a key the mapping gives itself, or an
@@ -226,7 +226,7 @@ func appendMappingPairs(out []mappingPair, n *yaml.Node, reading map[*yaml.Node]
 	return out
 }
 
-// keyName is a scalar key as yaml.v3 decodes it into a string: a !!binary
+// keyName is a scalar key as go-yaml decodes it into a string: a !!binary
 // key is the text it encodes. A key that does not decode is left as written;
 // the permissive decode reports it.
 func keyName(k *yaml.Node) string {
@@ -257,7 +257,7 @@ func joinPath(path, key string) string {
 }
 
 // yamlFields returns the type each key of a struct decodes into, by the key,
-// as yaml.v3 names them: the field's yaml tag, or its name in lower case
+// as go-yaml names them: the field's yaml tag, or its name in lower case
 // when the tag gives none, with an inline struct's keys taken as its own.
 func yamlFields(t reflect.Type) map[string]reflect.Type {
 	fields := make(map[string]reflect.Type)

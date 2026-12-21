@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // asAgentWouldSend reproduces the transformation a fleet-delivered policy goes
@@ -29,7 +29,7 @@ func asAgentWouldSend(t *testing.T, name, policyJSON string) []byte {
 // actually exercised — the other tests here all write YAML directly, which is the
 // local path, not the fleet one.
 //
-// It holds: yaml.v3 decodes an integral float into an int field, so 3.6e+06
+// It holds: go-yaml decodes an integral float into an int field, so 3.6e+06
 // arrives as 3600000. This test exists to keep it holding, because the failure
 // would only appear for fleet-delivered policies and would look like the backend
 // ignoring a value the operator set.

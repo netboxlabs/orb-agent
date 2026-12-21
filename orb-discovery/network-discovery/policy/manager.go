@@ -9,7 +9,7 @@ import (
 	"slices"
 
 	"github.com/netboxlabs/diode-sdk-go/diode"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/netboxlabs/orb-agent/orb-discovery/network-discovery/config"
 )

@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/netboxlabs/orb-agent/agent/backend"
 	"github.com/netboxlabs/orb-agent/agent/config"
@@ -423,7 +423,7 @@ var _ otlpBridgeStarter = (*configmgr.FleetConfigManager)(nil)
 
 // handBackendsOTLPBridge points every backend's OTLP export at the bridge
 // listening on localhost on the given ports. A missing "common" block, an
-// empty one (`common:` with no value, which yaml.v3 stores as nil) or a
+// empty one (`common:` with no value, which go-yaml stores as nil) or a
 // non-map value are all treated the same: replaced by a map that carries the
 // bridge endpoints. The same applies to the nested "otlp" section.
 func (a *orbAgent) handBackendsOTLPBridge(grpcPort, httpPort int) {
