@@ -65,7 +65,8 @@ Config defines data for the whole scope and is optional overall.
 
 | Key | Type | Description |
 |:---:|:----:|:-----------:|
-| emit_scan_metadata | bool | Write the scan result into each discovered IP's comments: every port nmap lists with its state, a count of the ports it summarised, the reverse hostname when it had to change to fit `dns_name` or was left off, and the MAC address. nmap reports a MAC address only for hosts on the same network segment as the agent, and only when it can send raw packets. In Docker, the default bridge network puts the container on a segment of its own, so the container needs --net=host. Defaults to `true`. Set `false` to send no comments, so the comments in NetBox stay as they are, including ones an earlier run wrote. When `defaults.comments` is set, that text is sent instead of the scan result, whatever this option says. With it off, a reverse hostname that had to change or was left off is not recorded anywhere; each run still logs how many there were. |
+| emit_scan_metadata | bool | Write the scan result into each discovered IP's comments: every port nmap lists with its state, a count of the ports it summarised, the reverse hostname when it had to change to fit `dns_name` or was left off, the MAC address, and nmap's best OS guess when `scope.os_detection` is on. nmap reports a MAC address only for hosts on the same network segment as the agent, and only when it can send raw packets. In Docker, the default bridge network puts the container on a segment of its own, so the container needs --net=host. Defaults to `true`. Set `false` to send no comments, so the comments in NetBox stay as they are, including ones an earlier run wrote. When `defaults.comments` is set, that text is sent instead of the scan result, whatever this option says. With it off, a reverse hostname that had to change or was left off is not recorded anywhere; each run still logs how many there were. |
+| emit_ipv6_link_local_addresses | bool | Send IPv6 link-local addresses (`fe80::/10`) that the IPv6 scan finds, without their zone. Defaults to `false`: a link-local address is only unique on its own link, and Diode matches an IP address by its address and VRF, so the same address found on two links would point at one NetBox IP address. Only a link-local target finds a link-local host, so a run that leaves one out logs a warning with the count. |
 
 ```yaml
 policies:
@@ -90,6 +91,7 @@ Current supported defaults:
 | description | str | NetBox Description data to be added to discovered IP |
 | tags | list | NetBox Tags to be added to discovered IP |
 | network_mask | int | Default network mask to be applied to IPv4 (default: 32) |
+| ipv6_network_mask | int | Default network mask to be applied to IPv6, from 1 to 128 (default: 128). `network_mask` applies to IPv4 only. |
 
 ##### Tenant map
 The `defaults.tenant` field accepts either a bare string (tenant name) or a map:
@@ -161,7 +163,7 @@ The scope defines a list of targets to be scanned.
 
 | Parameter | Type | Required | Description |
 |:---------:|:----:|:--------:|:-----------:|
-| targets | list | yes  | The targets that NMAP will scan. These can be specified as IP addresses (192.168.1.1), IP ranges (192.168.1.10-20), IP subnets with mask (192.168.1.0/24) or resolvable domain names. |
+| targets | list | yes  | The targets that NMAP will scan. These can be specified as IP addresses (192.168.1.1, 2001:db8::1), IPv4 ranges (192.168.1.10-20), IP subnets with mask (192.168.1.0/24, 2001:db8::/120) or resolvable domain names. IPv6 targets are scanned in their own nmap run; see [IPv6 targets](#ipv6-targets). |
 | fast_mode | bool | no | Fast mode - Scan fewer ports than the default scan (-F). |
 | timing | int | no | Set timing template, higher is faster (-T<0-5>). |
 | ports | list | no | Only scan specified ports (-p). Sample: [22,161,162,443,500-600,8080]. |
@@ -171,12 +173,24 @@ The scope defines a list of targets to be scanned.
 | max_retries | int | no | Caps number of port scan probe retransmissions (--max-retries). |
 | scan_types | list | no | Scan technique to be used by NMAP. Supports [udp,connect,syn,ack,window,null,fin,xmas,maimon,sctp_init,sctp_cookie_echo,ip_protocol]. If more than one TCP scan type (`connect,syn,ack,window,null,fin,xmas,maimon`) is defined, only the fist one will be applied. |
 | dns_servers | list | no | Specify alternate DNS servers for DNS resolution (--dns-servers). |
-| os_detection | bool | no | Enables NMAP OS detection (-O). |
-| use_target_masks | bool | no | When enabled (default: True), applies the most specific subnet mask from the defined targets to discovered IPs. Only affects targets defined as subnets (e.g., 192.168.1.0/24), not ranges or individual IPs. |
+| os_detection | bool | no | Enables NMAP OS detection (-O), which needs raw-socket privileges. The best guess (its name and accuracy, and its vendor, family, OS generation, type and CPEs) is written into each discovered IP's comments as `os`, with the rest of the scan result, so not when `defaults.comments` is set or `options.emit_scan_metadata` is `false`. nmap's guess and its accuracy can differ from one scan to the next, so a scheduled policy can rewrite those comments on a run where nothing else changed. |
+| use_target_masks | bool | no | When enabled (default: True), applies the most specific subnet mask from the defined targets to discovered IPs. Only affects targets defined as subnets (e.g., 192.168.1.0/24), not ranges or individual IPs. An IPv6 subnet target is /112 or narrower, so its mask is rarely the link's real prefix; see [IPv6 targets](#ipv6-targets) before using it with IPv6 subnets. |
 | icmp_echo      | bool | no | Enables ICMP Echo discovery (-PE). Sends ICMP Echo Request (ping) probes to detect live hosts. |
-| icmp_timestamp | bool | no | Enables ICMP Timestamp discovery (-PP). Uses ICMP Timestamp Requests to discover hosts that respond to this type of probe. |
-| icmp_netmask   | bool | no | Enables ICMP Netmask discovery (-PM). Sends ICMP Address Mask Request packets to identify responsive hosts. |
+| icmp_timestamp | bool | no | Enables ICMP Timestamp discovery (-PP). Uses ICMP Timestamp Requests to discover hosts that respond to this type of probe. IPv4 only: the IPv6 scan runs without it. |
+| icmp_netmask   | bool | no | Enables ICMP Netmask discovery (-PM). Sends ICMP Address Mask Request packets to identify responsive hosts. IPv4 only: the IPv6 scan runs without it. |
 | skip_host      | bool | no | Enables skip host discovery (-Pn). This option skips the host discovery stage altogether. |
+
+### IPv6 targets
+nmap scans one address family at a time, so a policy runs nmap once for each address family it has targets in: first over its IPv4 addresses, ranges and subnets and its domain names, then over its IPv6 addresses and subnets with `-6`. Both runs share the policy's `timeout`, and the hosts they find are sent to Diode in one ingest. A domain name is scanned over IPv4 only.
+
+- nmap scans IPv6 addresses and subnets, not ranges: a policy with a target such as `2001:db8::1-20` is refused. So is any other target with a colon that is not an IPv6 address or subnet, such as `192.0.2.1:22` (ports go in `ports`), and an IPv4 address written as IPv6, such as `::ffff:192.0.2.1` (write `192.0.2.1`).
+- nmap probes a subnet address by address, and an IPv6 /64 holds 2^64 addresses, so a scan of one never ends. A policy with an IPv6 subnet wider than /112 (65,536 addresses, as many as an IPv4 /16) is refused; list the host addresses or narrower subnets instead.
+- An IPv6 address gets `defaults.ipv6_network_mask` (default 128) when no subnet target holds it or `use_target_masks` is off.
+- With `use_target_masks` on (the default), an address found through an IPv6 subnet target gets that subnet's mask, /112 or narrower, which is rarely its link's real prefix (usually /64). Diode matches an IP address by its address and VRF, so that mask replaces the one NetBox holds. To send the real prefix instead, turn `use_target_masks` off and set `defaults.ipv6_network_mask`, for example to 64. That turns target masks off for the policy's IPv4 targets too, so keep those in a policy of their own.
+- An IPv6 link-local address (`fe80::/10`) is sent only when `options.emit_ipv6_link_local_addresses` is on, and then without its zone (`fe80::1%eth0` becomes `fe80::1/128`).
+- `icmp_timestamp` and `icmp_netmask` are IPv4 pings, and nmap stops when `-6` comes with either, so the IPv6 run goes without them and the run logs a warning.
+- When a policy has targets of both families and one of the two nmap runs fails, the hosts the other found are still sent. The policy's run is marked failed with the error of each run that failed, prefixed `ipv4 scan:` or `ipv6 scan:`, and counted once in `discovery_failure`, with the first failure's reason. A timeout in the IPv4 run leaves the IPv6 one unrun.
+- The agent needs an IPv6 route to the targets. Docker's default bridge network gives a container none unless IPv6 is enabled on it; with `--net=host` the container uses the host's.
 
 ### Sample
 A sample policy including all parameters supported by the network discovery backend.
@@ -191,9 +205,11 @@ orb:
           timeout: 5
           options:
             emit_scan_metadata: true
+            emit_ipv6_link_local_addresses: false
           defaults:
             description: IP discovered by network discovery
             tags: [net-discovery, orb-agent]
+            # ipv6_network_mask: 64
             # tenant: customer-a
             # tenant: { name: customer-a, group: customers }
             # vrf: { name: example-vrf, tenant: customer-a }
@@ -202,6 +218,7 @@ orb:
             - 192.168.7.32
             - 192.168.7.30-40 # IP range
             - 192.168.7.0/24 # IP subnet
+            - 2001:db8::/120 # IPv6 subnet, scanned with -6
             - google.com # dns lookup
           fast_mode: True
           max_retries: 0
@@ -214,6 +231,36 @@ Be **AWARE** that executing a policy with only targets defined is equivalent to 
 - `-p1-1000` → Scans the top 1000 most common ports
 - `--open` → Only shows open ports
 - `-T3` → Uses the default timing template (T3 is the standard speed)
+
+## Metrics
+
+When the agent's [`common.otlp`](../configs/agent_yaml.md#commonotlp) `grpc` endpoint is set, network discovery exports these metrics. The run metrics carry the policy name in `policy`.
+
+| Metric | Type | Description |
+|--------|------|-------------|
+| `policy_executions` | counter | Runs started. |
+| `discovery_success` | counter | Runs that completed: the scans left no address to send, or the ingest succeeded. |
+| `discovery_failure` | counter | Runs that failed, with the reason in `error` (below). |
+| `discovered_hosts` | gauge | Hosts the run's scans found, IPv4 and IPv6 together. Not recorded when a scan failed, since the count would be short. |
+| `discovery_latency` | histogram | Time a run took, from the start of its scan to the end of its ingest, in milliseconds. |
+| `active_policies` | up-down counter | Policies running. |
+| `api_requests`, `api_response_latency` | counter, histogram | Requests to the backend's API, and the time each took. |
+
+A run stopped with its policy counts in neither `discovery_success` nor `discovery_failure`. The `error` attribute of `discovery_failure` is one of:
+
+| Value | The run failed because |
+|-------|------------------------|
+| `timeout` | the scan ran past the policy's `timeout`. |
+| `requires_root` | nmap needs raw-socket privileges for an option the policy sets. See [Rootless Podman Deployment](#rootless-podman-deployment). |
+| `nmap_not_installed` | there is no nmap binary on the backend's `PATH`. |
+| `resolve_name` | nmap could not resolve a name, such as a target's. |
+| `parse_output` | nmap's output could not be read. |
+| `out_of_memory` | nmap could not allocate memory. |
+| `scanner_setup` | the scan could not be set up from the policy. |
+| `ingest` | the scan succeeded, but Diode did not take its results. |
+| `scan_failed` | of any other nmap failure. |
+
+The run's status and the backend's log carry the full error.
 
 ## Rootless Podman Deployment
 

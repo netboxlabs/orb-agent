@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -38,6 +40,19 @@ type HostMetadata struct {
 	ExtraPorts []ExtraPort `json:"extra_ports"`
 	MACAddress string      `json:"mac_address,omitempty"`
 	MACVendor  string      `json:"mac_vendor,omitempty"`
+	OS         *OSGuess    `json:"os,omitempty"`
+}
+
+// OSGuess is nmap's most accurate OS match for a host, with the most accurate
+// of that match's classes.
+type OSGuess struct {
+	Name       string   `json:"name"`
+	Accuracy   int      `json:"accuracy"`
+	Vendor     string   `json:"vendor,omitempty"`
+	Family     string   `json:"family,omitempty"`
+	Generation string   `json:"generation,omitempty"`
+	Type       string   `json:"type,omitempty"`
+	CPEs       []string `json:"cpe,omitempty"`
 }
 
 // Status represents the status of the network-discovery service
@@ -204,6 +219,9 @@ type Defaults struct {
 	Comments    string           `yaml:"comments,omitempty"`
 	Tags        []string         `yaml:"tags,omitempty"`
 	NetworkMask *int             `yaml:"network_mask,omitempty"`
+	// IPv6NetworkMask is the mask an IPv6 address gets when no subnet target
+	// gives it one; network_mask is for IPv4 alone. nil → 128.
+	IPv6NetworkMask *int `yaml:"ipv6_network_mask,omitempty"`
 }
 
 // Validate rejects defaults Diode would apply wrongly or refuse: two different
@@ -220,6 +238,9 @@ func (d Defaults) Validate() error {
 	}
 	if t := d.Vrf.Tenant; trim(t.Name) == "" && (t.Name != "" || t.Group != "" || t.Description != "" || t.Comments != "" || len(t.Tags) > 0) {
 		return errors.New("defaults.vrf.tenant has no name; Diode trims it to nothing and refuses the address")
+	}
+	if m := d.IPv6NetworkMask; m != nil && (*m < 1 || *m > 128) {
+		return fmt.Errorf("defaults.ipv6_network_mask %d is not between 1 and 128", *m)
 	}
 	switch tenantConflict(d.Tenant, d.Vrf.Tenant) {
 	case "group":
@@ -249,12 +270,85 @@ type Options struct {
 	// comments when the policy sets none. nil → on (default). Off, the IP
 	// carries no comments, so NetBox keeps its own.
 	EmitScanMetadata *bool `yaml:"emit_scan_metadata,omitempty"`
+	// EmitIPv6LinkLocalAddresses sends IPv6 link-local addresses (fe80::/10).
+	// nil → off (default): such an address is only unique on its own link,
+	// and Diode matches an IP address by its address and VRF alone.
+	EmitIPv6LinkLocalAddresses *bool `yaml:"emit_ipv6_link_local_addresses,omitempty"`
+}
+
+// IPv6LinkLocalEmissionEnabled reports the effective
+// emit_ipv6_link_local_addresses toggle (default off).
+func (o *Options) IPv6LinkLocalEmissionEnabled() bool {
+	return o != nil && o.EmitIPv6LinkLocalAddresses != nil && *o.EmitIPv6LinkLocalAddresses
 }
 
 // ScanMetadataEmissionEnabled reports the effective emit_scan_metadata toggle
 // (default on).
 func (o *Options) ScanMetadataEmissionEnabled() bool {
 	return o == nil || o.EmitScanMetadata == nil || *o.EmitScanMetadata
+}
+
+// minIPv6PrefixBits is the widest IPv6 subnet a policy may scan: nmap probes a
+// subnet address by address, and a /112 holds 65,536, as an IPv4 /16 does.
+const minIPv6PrefixBits = 112
+
+// Validate refuses an IPv6 target nmap cannot scan: a range, a subnet wider
+// than /112, or anything else that is not an IPv6 address or subnet.
+func (s Scope) Validate() error {
+	for _, target := range s.Targets {
+		if strings.Contains(target, ":") {
+			if err := validateIPv6Target(target); err != nil {
+				return fmt.Errorf("scope.targets: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+func validateIPv6Target(target string) error {
+	// A slash makes it a subnet: netip.ParseAddr would take fe80::%eth0/64
+	// for an address whose zone is "eth0/64".
+	if strings.Contains(target, "/") {
+		prefix, err := netip.ParsePrefix(target)
+		if err != nil {
+			return fmt.Errorf("%q is not an IPv6 subnet; write one as an address and mask, such as 2001:db8::/120", target)
+		}
+		if prefix.Addr().Is4In6() && prefix.Bits() >= minIPv6PrefixBits {
+			return ipv4MappedError(target, netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96).String())
+		}
+		if prefix.Bits() < minIPv6PrefixBits {
+			return fmt.Errorf("%q is too wide: nmap probes a subnet address by address, so scan IPv6 subnets of /%d or longer, or list the host addresses",
+				target, minIPv6PrefixBits)
+		}
+		return nil
+	}
+	if addr, err := netip.ParseAddr(target); err == nil {
+		if addr.Is4In6() {
+			return ipv4MappedError(target, addr.Unmap().String())
+		}
+		return nil
+	}
+	if isIPv6Range(target) {
+		return fmt.Errorf("%q is an IPv6 range; nmap scans IPv6 addresses and CIDR subnets, not ranges", target)
+	}
+	return fmt.Errorf("%q is not an IPv6 address or subnet, the only targets with a colon; set ports in scope.ports", target)
+}
+
+// isIPv6Range reports whether target reads as an IPv6 address, a dash, and
+// more: 2001:db8::1-20, not a host name with a dash and a port.
+func isIPv6Range(target string) bool {
+	i := strings.LastIndexByte(target, '-')
+	if i < 0 {
+		return false
+	}
+	addr, err := netip.ParseAddr(target[:i])
+	return err == nil && addr.Is6() && !addr.Is4In6()
+}
+
+// ipv4MappedError refuses an IPv4-mapped target: nmap -6 scans it as IPv6,
+// and NetBox would get an IPv6 copy of an IPv4 address.
+func ipv4MappedError(target, ipv4 string) error {
+	return fmt.Errorf("%q is an IPv4 address written as IPv6; write it as %s", target, ipv4)
 }
 
 // PolicyConfig represents the configuration of a policy
