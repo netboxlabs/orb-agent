@@ -392,12 +392,21 @@ var listedTypeError = regexp.MustCompile("(?m)" + yamlListed +
 	"(line \\d+: cannot construct !!\\S+ " + yamlQuoted + "into " + yamlGoType + ")" +
 	"(?:$|; " + yamlListedLine + ")")
 
+// errorWordingMarks holds text that every match of errorWordingPatterns and
+// listedTypeError contains, so a text with none of it, as most texts masked
+// are, is not searched.
+var errorWordingMarks = []string{"yaml: ", "line ", "<unknown position>: ", "map[error:"}
+
 // errorWording returns, for each byte of s, whether it is part of the
 // error's own wording, where nothing that is all wording is masked, nor a
 // short value with a byte in it: those words are the error's, not the
 // policy's. No byte of a value a type error quotes is wording.
 func errorWording(s string) []bool {
-	wording, quoted := make([]bool, len(s)), make([]bool, len(s))
+	wording := make([]bool, len(s))
+	if !slices.ContainsFunc(errorWordingMarks, func(mark string) bool { return strings.Contains(s, mark) }) {
+		return wording
+	}
+	var quoted []bool
 	mark := func(m []int, at int) {
 		from, to := m[0], m[1]
 		if len(m) >= 4 {
@@ -407,6 +416,9 @@ func errorWording(s string) []bool {
 			wording[at+i] = true
 		}
 		if len(m) == 6 && m[4] >= 0 {
+			if quoted == nil {
+				quoted = make([]bool, len(s))
+			}
 			for i := m[4]; i < m[5]; i++ {
 				quoted[at+i] = true
 			}
