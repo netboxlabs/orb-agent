@@ -696,6 +696,26 @@ manufacturers:
 	assert.Equal(t, "Aruba", got)
 }
 
+func TestManufacturerResolver_Overridden(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "custom.yaml"), []byte(`
+manufacturers:
+  40310: Operator Cumulus
+`), 0o644))
+
+	builtin, err := NewManufacturerLookup()
+	require.NoError(t, err)
+	withUser, err := NewManufacturerResolver(builtin, dir, nil)
+	require.NoError(t, err)
+	bundledOnly, err := NewManufacturerResolver(builtin, "", nil)
+	require.NoError(t, err)
+
+	assert.True(t, withUser.Overridden("40310"), "a user file names the PEN")
+	assert.False(t, bundledOnly.Overridden("40310"), "the bundled files do not name it")
+	assert.True(t, bundledOnly.Overridden("9"), "a bundled file names Cisco")
+	assert.False(t, bundledOnly.Overridden("99999999"), "nothing names an unknown PEN")
+}
+
 func TestManufacturerResolver_FallsBackToBuiltin(t *testing.T) {
 	dir := t.TempDir()
 	builtin, err := NewManufacturerLookup()

@@ -161,6 +161,14 @@ func (r *ManufacturerResolver) GetManufacturer(id string) (string, error) {
 	return r.builtin.GetManufacturer(id)
 }
 
+// Overridden reports whether a bundled lookup_extensions file or a user file
+// names the manufacturer for an IANA PEN. For a PEN the bundled files leave
+// out, only a user file can.
+func (r *ManufacturerResolver) Overridden(id string) bool {
+	_, ok := r.overrides[id]
+	return ok
+}
+
 func loadBuiltInManufacturerOverrides(overrides map[string]string) error {
 	files, err := lookupExtensionsData.ReadDir("lookup_extensions")
 	if err != nil {
