@@ -831,10 +831,10 @@ func TestManufacturerResolver_CanonicalNDXOverrides(t *testing.T) {
 	}
 }
 
-// MLNX-OS and Onyx report a MELLANOX-PRODUCTS-MIB product OID. A product whose
-// MIB object name is a community device-type library model, ignoring case,
-// takes that model's spelling; the rest keep the MIB object name, so no family
-// is given one ordering variant's name.
+// MLNX-OS and Onyx report a MELLANOX-PRODUCTS-MIB product OID. A product NDX
+// catalogs unambiguously, by that OID or by its MIB object name ignoring case
+// and a leading part-number M, takes the NDX model; the rest keep the MIB
+// object name, so no family is given one ordering variant's name.
 func TestBundledMellanoxProductModels(t *testing.T) {
 	deviceLookup, err := LoadDeviceLookupExtensions("")
 	require.NoError(t, err)
@@ -844,8 +844,11 @@ func TestBundledMellanoxProductModels(t *testing.T) {
 		p + "2010": "SN2010", p + "2100": "SN2100", p + "2700": "SN2700", p + "3420": "SN3420",
 		p + "3700": "SN3700", p + "370013": "SN3700C", p + "4600": "SN4600", p + "460013": "SN4600C",
 		p + "4700": "SN4700", p + "7800": "SB7800", p + "6036": "SX6036",
-		p + "2410": "sn2410", p + "1024": "sx1024", p + "6012": "sx6012", p + "1036": "sx1036",
-		p + "8700": "mqm8700", p + "9700": "mqm9700",
+		p + "7700": "SB7700", p + "7780": "SB7780", p + "7880": "SB7880", p + "2410": "SN2410",
+		p + "8700": "QM8700", p + "9700": "QM9700",
+		// Families NDX holds only as ordering variants, and long-haul systems
+		// whose M is part of the product name, keep the MIB name.
+		p + "1024": "sx1024", p + "6012": "sx6012", p + "1036": "sx1036", p + "6000": "mtx6000",
 		// The 40GbE B variants are not the 100GbE SN2100 and SN2700.
 		p + "2101": "sn2100b", p + "2701": "sn2700b",
 		".1.3.6.1.4.1.33049.1.1.2.1": "ufmAppliance",
