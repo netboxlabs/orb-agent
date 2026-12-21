@@ -1130,6 +1130,118 @@ func TestRunWithMetadata_StandaloneUserLookupModelWins(t *testing.T) {
 	assert.Equal(t, "vendorProductName48", device.DeviceType.GetModel())
 }
 
+// cumulusManufacturers resolves every enterprise number to name, and reports
+// the Cumulus one as named in lookup_extensions_dir when overridden.
+type cumulusManufacturers struct {
+	name       string
+	overridden bool
+}
+
+func (m cumulusManufacturers) GetManufacturer(string) (string, error) { return m.name, nil }
+func (m cumulusManufacturers) UserOverridden(id string) bool {
+	return m.overridden && id == "40310"
+}
+
+// cumulusDevice runs one Cumulus Linux target, which reports the bare Cumulus
+// enterprise number and one chassis row whose entPhysicalMfgName is mfgName,
+// and returns its Device.
+func cumulusDevice(t *testing.T, mfgName string, mfrs cumulusManufacturers, target config.Target) *diode.Device {
+	t.Helper()
+	walker := &staticWalker{
+		pdus: map[string]map[string]snmp.PDU{
+			".1.3.6.1.2.1.1.2.0": {
+				".1.3.6.1.2.1.1.2.0": {Value: ".1.3.6.1.4.1.40310", Type: gosnmp.ObjectIdentifier, IdentifierSize: 1},
+			},
+			"1.3.6.1.2.1.1.5": {
+				"1.3.6.1.2.1.1.5.0": {Value: "leaf-1", Type: gosnmp.OctetString, IdentifierSize: 1},
+			},
+			"1.3.6.1.2.1.47.1.1.1.1.4": {
+				".1.3.6.1.2.1.47.1.1.1.1.4.1": {Value: 0, Type: gosnmp.Integer, IdentifierSize: 2},
+			},
+			"1.3.6.1.2.1.47.1.1.1.1.5": {
+				".1.3.6.1.2.1.47.1.1.1.1.5.1": {Value: 3, Type: gosnmp.Integer, IdentifierSize: 2},
+			},
+			"1.3.6.1.2.1.47.1.1.1.1.11": {
+				".1.3.6.1.2.1.47.1.1.1.1.11.1": {Value: "SN0001", Type: gosnmp.OctetString, IdentifierSize: 2},
+			},
+			"1.3.6.1.2.1.47.1.1.1.1.12": {
+				".1.3.6.1.2.1.47.1.1.1.1.12.1": {Value: mfgName, Type: gosnmp.OctetString, IdentifierSize: 2},
+			},
+			"1.3.6.1.2.1.47.1.1.1.1.13": {
+				".1.3.6.1.2.1.47.1.1.1.1.13.1": {Value: "MSN4600-VS2FC", Type: gosnmp.OctetString, IdentifierSize: 2},
+			},
+		},
+	}
+	factory := func(_ string, _ uint16, _ int, _ time.Duration, _ *config.Authentication, _ *slog.Logger) (snmp.Walker, error) {
+		return walker, nil
+	}
+	entries := chassisEntries()
+	entries[0].MappingEntries = append(entries[0].MappingEntries,
+		config.MappingEntry{OID: ".1.3.6.1.2.1.1.2.0", Entity: "device", Field: "platform"})
+	entries = append(entries, config.MappingEntry{
+		OID: "1.3.6.1.2.1.47.1.1.1.1.12", Entity: "chassis_inventory", Field: "mfgName", IdentifierSize: 2, Vendor: "cumulus",
+	})
+	runner := queryTargetRunner(factory, entries)
+	runner.manufacturers = mfrs
+	runner.deviceLookup = fixedLookup{}
+
+	entities, _, err := runner.queryTarget(context.Background(), 0, target)
+	require.NoError(t, err)
+	var devices []*diode.Device
+	for _, e := range entities {
+		if d, ok := e.(*diode.Device); ok {
+			devices = append(devices, d)
+		}
+	}
+	require.Len(t, devices, 1)
+	require.NotNil(t, devices[0].DeviceType)
+	require.NotNil(t, devices[0].Platform)
+	return devices[0]
+}
+
+// A Cumulus switch whose chassis row names Mellanox hardware is filed under
+// NVIDIA, its platform included.
+func TestRunWithMetadata_CumulusOnNVIDIAHardwareIsNVIDIA(t *testing.T) {
+	device := cumulusDevice(t, "Mellanox", cumulusManufacturers{name: "Cumulus Networks inc"}, standaloneTarget)
+	assert.Equal(t, "NVIDIA", device.DeviceType.GetManufacturer().GetName())
+	assert.Equal(t, "NVIDIA", device.Platform.GetName())
+	assert.Equal(t, "NVIDIA", device.Platform.GetManufacturer().GetName())
+}
+
+// On another maker's hardware the registry name stays.
+func TestRunWithMetadata_CumulusOnOtherHardwareKeepsRegistryName(t *testing.T) {
+	device := cumulusDevice(t, "Cumulus Networks", cumulusManufacturers{name: "Cumulus Networks inc"}, standaloneTarget)
+	assert.Equal(t, "Cumulus Networks inc", device.DeviceType.GetManufacturer().GetName())
+	assert.Equal(t, "Cumulus Networks inc", device.Platform.GetName())
+}
+
+// A manufacturer the operator named in lookup_extensions_dir wins.
+func TestRunWithMetadata_CumulusLookupOverrideWins(t *testing.T) {
+	device := cumulusDevice(t, "Mellanox", cumulusManufacturers{name: "Operator Cumulus", overridden: true}, standaloneTarget)
+	assert.Equal(t, "Operator Cumulus", device.DeviceType.GetManufacturer().GetName())
+	assert.Equal(t, "Operator Cumulus", device.Platform.GetName())
+}
+
+// So does one set in a target's override_defaults.
+func TestRunWithMetadata_CumulusManufacturerDefaultWins(t *testing.T) {
+	target := standaloneTarget
+	target.OverrideDefaults = &config.Defaults{Device: config.DeviceDefaults{Manufacturer: "VendorB"}}
+	device := cumulusDevice(t, "Mellanox", cumulusManufacturers{name: "Cumulus Networks inc"}, target)
+	assert.Equal(t, "VendorB", device.DeviceType.GetManufacturer().GetName())
+	assert.Equal(t, "VendorB", device.Platform.GetName())
+}
+
+// A platform the operator named keeps its name and takes NVIDIA as its
+// manufacturer.
+func TestRunWithMetadata_CumulusPinnedPlatformKeepsName(t *testing.T) {
+	target := standaloneTarget
+	target.OverrideDefaults = &config.Defaults{Device: config.DeviceDefaults{Platform: "cumulus-linux"}}
+	device := cumulusDevice(t, "Mellanox", cumulusManufacturers{name: "Cumulus Networks inc"}, target)
+	assert.Equal(t, "NVIDIA", device.DeviceType.GetManufacturer().GetName())
+	assert.Equal(t, "cumulus-linux", device.Platform.GetName())
+	assert.Equal(t, "NVIDIA", device.Platform.GetManufacturer().GetName())
+}
+
 // twoMemberStackWalker serves a 2-member stack named "3850-stack".
 // Two chassis rows: member 1 (parentRelPos=1) and member 2 (parentRelPos=2).
 // Two interfaces: Gi1/0/1 (ifIndex=1, routes to member 1) and
@@ -1700,6 +1812,63 @@ func TestRunWithMetadata_ModuleLookupNamesModuleType(t *testing.T) {
 		}
 	}
 	assert.Equal(t, []string{"Operator Module"}, models)
+}
+
+// The Cumulus rule runs before module translation, so a Cumulus switch on
+// NVIDIA hardware files its module types under NVIDIA too.
+func TestRunWithMetadata_CumulusModuleTypesFollowNVIDIA(t *testing.T) {
+	col := func(n string) string { return "1.3.6.1.2.1.47.1.1.1.1." + n }
+	row := func(n, idx string, v any, typ gosnmp.Asn1BER) map[string]snmp.PDU {
+		return map[string]snmp.PDU{"." + col(n) + "." + idx: {Value: v, Type: typ, IdentifierSize: 2}}
+	}
+	merge := func(ms ...map[string]snmp.PDU) map[string]snmp.PDU {
+		out := map[string]snmp.PDU{}
+		for _, m := range ms {
+			maps.Copy(out, m)
+		}
+		return out
+	}
+	walker := &staticWalker{pdus: map[string]map[string]snmp.PDU{
+		".1.3.6.1.2.1.1.2.0": {".1.3.6.1.2.1.1.2.0": {Value: ".1.3.6.1.4.1.40310", Type: gosnmp.ObjectIdentifier, IdentifierSize: 1}},
+		"1.3.6.1.2.1.1.5":    {"1.3.6.1.2.1.1.5.0": {Value: "leaf-1", Type: gosnmp.OctetString, IdentifierSize: 1}},
+		col("2"): merge(row("2", "1", "Example Chassis", gosnmp.OctetString), row("2", "100", "Slot 1", gosnmp.OctetString),
+			row("2", "101", "Example Module", gosnmp.OctetString)),
+		col("3"): merge(row("3", "101", ".1.3.6.1.4.1.99999.3.1.9.4.673", gosnmp.ObjectIdentifier)),
+		col("4"): merge(row("4", "1", 0, gosnmp.Integer), row("4", "100", 1, gosnmp.Integer), row("4", "101", 100, gosnmp.Integer)),
+		col("5"): merge(row("5", "1", 3, gosnmp.Integer), row("5", "100", 5, gosnmp.Integer), row("5", "101", 9, gosnmp.Integer)),
+		col("6"): merge(row("6", "1", 0, gosnmp.Integer), row("6", "100", 1, gosnmp.Integer), row("6", "101", 1, gosnmp.Integer)),
+		col("7"): merge(row("7", "1", "Chassis", gosnmp.OctetString), row("7", "100", "Slot 1", gosnmp.OctetString),
+			row("7", "101", "Board 1", gosnmp.OctetString)),
+		col("11"): merge(row("11", "1", "SN0001", gosnmp.OctetString), row("11", "101", "SN0101", gosnmp.OctetString)),
+		col("12"): merge(row("12", "1", "Mellanox", gosnmp.OctetString)),
+	}}
+	factory := func(_ string, _ uint16, _ int, _ time.Duration, _ *config.Authentication, _ *slog.Logger) (snmp.Walker, error) {
+		return walker, nil
+	}
+	entries := chassisEntries()
+	entries[0].MappingEntries = append(entries[0].MappingEntries,
+		config.MappingEntry{OID: ".1.3.6.1.2.1.1.2.0", Entity: "device", Field: "platform"})
+	entries[2].MappingEntries = append(entries[2].MappingEntries,
+		config.MappingEntry{OID: col("2"), Entity: "chassis_module", Field: "descr"},
+		config.MappingEntry{OID: col("3"), Entity: "chassis_module", Field: "vendor_type"})
+	entries = append(entries, config.MappingEntry{
+		OID: col("12"), Entity: "chassis_inventory", Field: "mfgName", IdentifierSize: 2, Vendor: "cumulus",
+	})
+	runner := queryTargetRunner(factory, entries)
+	runner.manufacturers = cumulusManufacturers{name: "Cumulus Networks inc"}
+	runner.deviceLookup = moduleNamingLookup{}
+	mode := config.DiscoverModulesLinecards
+	runner.config.Options.DiscoverModules = &mode
+
+	entities, _, err := runner.queryTarget(context.Background(), 0, config.Target{Host: "192.0.2.1", Port: 161})
+	require.NoError(t, err)
+	var makers []string
+	for _, e := range entities {
+		if m, ok := e.(*diode.Module); ok {
+			makers = append(makers, m.GetModuleType().GetManufacturer().GetName())
+		}
+	}
+	assert.Equal(t, []string{"NVIDIA"}, makers)
 }
 
 // capturingClient keeps the entities of the last ingest.

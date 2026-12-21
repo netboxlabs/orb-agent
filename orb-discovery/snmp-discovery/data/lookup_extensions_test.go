@@ -696,6 +696,28 @@ manufacturers:
 	assert.Equal(t, "Aruba", got)
 }
 
+func TestManufacturerResolver_UserOverridden(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "custom.yaml"), []byte(`
+manufacturers:
+  40310: Operator Cumulus
+  9: Cisco Systems
+`), 0o644))
+
+	builtin, err := NewManufacturerLookup()
+	require.NoError(t, err)
+	withUser, err := NewManufacturerResolver(builtin, dir, nil)
+	require.NoError(t, err)
+	bundledOnly, err := NewManufacturerResolver(builtin, "", nil)
+	require.NoError(t, err)
+
+	assert.True(t, withUser.UserOverridden("40310"), "a user file names the PEN")
+	assert.True(t, withUser.UserOverridden("9"), "a user entry counts even where a bundled file also names the PEN")
+	assert.False(t, withUser.UserOverridden("14823"), "a PEN only a bundled file names is not the user's choice")
+	assert.False(t, bundledOnly.UserOverridden("40310"), "without a user directory nothing is the user's choice")
+	assert.False(t, bundledOnly.UserOverridden("9"), "a bundled entry is not the user's choice")
+}
+
 func TestManufacturerResolver_FallsBackToBuiltin(t *testing.T) {
 	dir := t.TempDir()
 	builtin, err := NewManufacturerLookup()
@@ -800,6 +822,7 @@ func TestManufacturerResolver_CanonicalNDXOverrides(t *testing.T) {
 		"2":     "IBM",                // IBM
 		"31746": "Thales",             // Thales DIS (second PEN)
 		"3697":  "Quantum",            // Quantum Corporation (second PEN)
+		"33049": "NVIDIA",             // Mellanox Technologies
 	}
 	for pen, want := range cases {
 		got, err := resolver.GetManufacturer(pen)

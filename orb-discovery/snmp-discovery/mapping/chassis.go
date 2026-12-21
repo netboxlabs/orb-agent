@@ -82,6 +82,7 @@ const (
 	oidEntPhysicalParentRel   = ".1.3.6.1.2.1.47.1.1.1.1.6."
 	oidEntPhysicalName        = ".1.3.6.1.2.1.47.1.1.1.1.7."
 	oidEntPhysicalSerialNum   = ".1.3.6.1.2.1.47.1.1.1.1.11."
+	oidEntPhysicalMfgName     = ".1.3.6.1.2.1.47.1.1.1.1.12."
 	oidEntPhysicalModelName   = ".1.3.6.1.2.1.47.1.1.1.1.13."
 	oidEntPhysicalAssetID     = ".1.3.6.1.2.1.47.1.1.1.1.15."
 
@@ -518,7 +519,18 @@ func typeByChassis(master *diode.Device, oids ObjectIDValueMap, pin ModelPin) {
 // extractInventory would consider, when there is exactly one. It reads the row
 // whatever its serial, which the inventory needs and a model does not.
 func soleChassisModel(oids ObjectIDValueMap) (string, bool) {
-	model, rows := "", 0
+	idx, sole := soleChassisRow(oids)
+	if !sole {
+		return "", false
+	}
+	return trimSNMPString(oids[oidEntPhysicalModelName+idx].Value), true
+}
+
+// soleChassisRow returns the entPhysicalIndex of the one chassis row
+// extractInventory would consider, when there is exactly one, whatever its
+// serial.
+func soleChassisRow(oids ObjectIDValueMap) (string, bool) {
+	row, rows := "", 0
 	for oid, v := range oids {
 		if !strings.HasPrefix(oid, oidEntPhysicalClass) || strings.TrimSpace(v.Value) != entPhysicalClassChassis {
 			continue
@@ -529,9 +541,9 @@ func soleChassisModel(oids ObjectIDValueMap) (string, bool) {
 			continue
 		}
 		rows++
-		model = trimSNMPString(oids[oidEntPhysicalModelName+idx].Value)
+		row = idx
 	}
-	return model, rows == 1
+	return row, rows == 1
 }
 
 func sortByID(members []ChassisMember) []ChassisMember {
