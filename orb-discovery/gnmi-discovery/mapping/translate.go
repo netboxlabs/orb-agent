@@ -138,6 +138,23 @@ var ocInterfaceTypeToNetBox = map[string]string{
 // empty/whitespace. Used for the manufacturer/model precedence chains (policy
 // default overrides discovered, discovered overrides "Unknown"); trimming keeps
 // a whitespace-only leaf from winning and producing a Manufacturer/Model named " ".
+// nvidiaMakers are the chassis mfg-name prefixes, lower-cased, of hardware
+// NVIDIA built: Mellanox, which NVIDIA acquired, and NVIDIA itself.
+var nvidiaMakers = []string{"mellanox", "nvidia"}
+
+// catalogManufacturer folds a chassis mfg-name that names Mellanox or NVIDIA
+// to NVIDIA, the one manufacturer the device-type catalog files them under,
+// as the vendor token from Capabilities already is. Other names pass through.
+func catalogManufacturer(name string) string {
+	folded := strings.ToLower(strings.TrimSpace(name))
+	for _, maker := range nvidiaMakers {
+		if strings.HasPrefix(folded, maker) {
+			return "NVIDIA"
+		}
+	}
+	return name
+}
+
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if trimmed := strings.TrimSpace(v); trimmed != "" {
@@ -335,7 +352,7 @@ func translateDevice(profile *Profile, snap map[string]any, defaults *config.Def
 				continue
 			}
 			if mfgLeaf != "" {
-				chassisMfg = toStr(leaves[mfgLeaf])
+				chassisMfg = catalogManufacturer(toStr(leaves[mfgLeaf]))
 			}
 			if partLeaf != "" {
 				chassisPart = toStr(leaves[partLeaf])

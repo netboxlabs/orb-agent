@@ -14,7 +14,7 @@ Unlike SNMP/NAPALM-based polling, `gnmi-discovery` reacts to ON_CHANGE notificat
 ### Device enrichment
 
 - **Serial**: the device's own serial is taken from the `CHASSIS` component (`/components/component` with `state/type == CHASSIS`); its `state/serial-no` becomes `Device.Serial`. The chassis is not surfaced as a module — non-chassis inventory components become Modules instead.
-- **Manufacturer**: discovered, not just defaulted. NetBox requires a manufacturer on `DeviceType`, `Platform`, and `ModuleType`, so a `DeviceType` (with manufacturer and model) is always emitted. The device manufacturer is resolved as the first non-empty of: the operator's `manufacturer` default, the `CHASSIS` component's `state/mfg-name`, the gNMI Capabilities vendor, then `Unknown`. The same resolved manufacturer is attached to the `Platform`.
+- **Manufacturer**: discovered, not just defaulted. NetBox requires a manufacturer on `DeviceType`, `Platform`, and `ModuleType`, so a `DeviceType` (with manufacturer and model) is always emitted. The device manufacturer is resolved as the first non-empty of: the operator's `manufacturer` default, the `CHASSIS` component's `state/mfg-name`, the gNMI Capabilities vendor, then `Unknown`. A `mfg-name` starting with Mellanox or NVIDIA is sent as `NVIDIA`, the one manufacturer the device-type catalog uses for that hardware, and the Capabilities vendor is `NVIDIA` for NVIDIA, Cumulus and Mellanox organizations alike. The same resolved manufacturer is attached to the `Platform`.
 - **Device model** (`DeviceType.Model`): first non-empty of the operator's `model` default, the `CHASSIS` component's `state/part-no`, then `Unknown`.
 - **Module manufacturer** (`ModuleType.Manufacturer`): each module/transceiver may be a different vendor than the chassis, so it is the first non-empty of that component's own `state/mfg-name`, the resolved device manufacturer, then `Unknown`. The module model stays its `state/part-no` (else `Unknown`).
 - **Platform / software version**: the discovered software version (`/system/state/software-version`) is appended to the operator's `platform` default, which acts as the NOS-name prefix (e.g. platform `Arista EOS` + version `4.30.1F` → platform `Arista EOS 4.30.1F`). If only one is present, that value alone is used; if neither is present, no platform is set.
@@ -240,7 +240,7 @@ Profiles live in `mapping/gnmi-profiles/` and are compiled into the binary. Bund
 | `nokia_sros` | vendor = `Nokia` |
 | `nvidia_cumulus` | vendor = `nvidia`, `cumulus`, or `mellanox` (alias-matched) |
 
-`match.vendor` accepts a comma-separated alias list (matched any-of, most-specific alias wins); `nvidia_cumulus` uses this to cover the differing Organization strings NVIDIA Cumulus reports across releases. The `arista_eos`, `nokia_sros`, and `nvidia_cumulus` overlays are placeholders inheriting `_base` paths, pending real-device validation.
+`match.vendor` accepts a comma-separated alias list (matched any-of, most-specific alias wins); `nvidia_cumulus` lists the Organization strings NVIDIA Cumulus reports across releases, which all resolve to the vendor `NVIDIA`, so a profile of your own for these devices matches `nvidia`. The `arista_eos`, `nokia_sros`, and `nvidia_cumulus` overlays are placeholders inheriting `_base` paths, pending real-device validation.
 
 To add vendor-specific overrides without rebuilding, mount a directory and pass `-profiles-dir`:
 
