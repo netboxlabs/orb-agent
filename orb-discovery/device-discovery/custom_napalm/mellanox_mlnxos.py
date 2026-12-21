@@ -311,7 +311,7 @@ class MLNXOSDriver(_napalm_base.NetworkDriver):
 
         return {
             "uptime": ver_fields["uptime"],
-            "vendor": "Mellanox",
+            "vendor": "NVIDIA",
             "os_version": ver_fields["os_version"],
             "serial_number": ver_fields["serial_number"],
             # show version's "Product model" is a platform name (x86onie); the
