@@ -1761,3 +1761,89 @@ func TestMatchEach(t *testing.T) {
 	assert.NotEmpty(t, got[2].Stack)
 	assert.Equal(t, []ends{abBothEnds}, linksOf(got[3].Result))
 }
+
+// MatchEach gives each key what Match gives it alone, whatever the order of the
+// keys and after a key whose matching panicked. sw-e's row names the port of
+// sw-d that sw-c's row leads up to, so its matching reads sw-c's row again.
+func TestMatchEachGivesWhatMatchGivesEachKey(t *testing.T) {
+	parentOrPanic := func(name string) string {
+		if name == "Ethernet9.9" {
+			panic("parent of " + name)
+		}
+		return ""
+	}
+	s := NewStore(parentOrPanic, Options{})
+	s.Hold("t1", recordA(nil, hearsB))
+	s.Hold("t2", recordB(nil, hearsA))
+	s.Hold("t3", testRecord("dev-c", "sw-c", "Ethernet3", "00005e005333", nil, [2]string{"sw-d", "Ethernet9.9"}))
+	s.Hold("t4", testRecord("dev-d", "sw-d", "Ethernet9", "00005e005349", nil))
+	s.Hold("t5", testRecord("dev-e", "sw-e", "Ethernet5", "00005e005355", nil, [2]string{"sw-d", "Ethernet9"}))
+	type outcome struct {
+		links   []ends
+		reasons []string
+		panic   any
+	}
+	alone := func(key string) (o outcome) {
+		defer func() { o.panic = recover() }()
+		res := s.Match(key)
+		return outcome{links: linksOf(res), reasons: reasonsOf(res)}
+	}
+	keys := []string{"t3", "t5", "t1", "t2", "t4"}
+	want := map[string]outcome{}
+	for _, key := range keys {
+		want[key] = alone(key)
+	}
+	require.NotNil(t, want["t3"].panic, "sw-c's row panics")
+	for _, order := range [][]string{keys, {"t4", "t2", "t1", "t5", "t3"}, {"t1", "t3", "t2", "t5", "t4"}} {
+		for i, m := range s.MatchEach(order) {
+			key := order[i]
+			assert.Equal(t, want[key], outcome{links: linksOf(m.Result), reasons: reasonsOf(m.Result), panic: m.Panic}, "%s in %v", key, order)
+		}
+	}
+}
+
+// starStore holds a hub that hears n leaves, each on a port of its own, and the
+// n leaves, each hearing the hub; it returns the store and every key.
+func starStore(n int) (*Store, []string) {
+	s := NewStore(noParent, Options{})
+	hub := Record{Names: []string{"sw-hub"}, ChassisID: chassisOf("sw-hub"), LLDPRead: true}
+	keys := []string{"hub"}
+	for i := range n {
+		leaf, p, key := fmt.Sprintf("sw-l%04d", i), fmt.Sprintf("Ethernet%d", i+1), fmt.Sprintf("l%04d", i)
+		hub.Interfaces = append(hub.Interfaces, Interface{Device: "dev-hub", Name: p, Type: "1000base-t"})
+		hub.Neighbors = append(hub.Neighbors, Neighbor{
+			LocalPort: p, ChassisID: chassisOf(leaf), SystemName: leaf,
+			PortID: &ID{Subtype: PortSubtypeInterfaceName, Value: "Ethernet1"},
+		})
+		s.Hold(key, Record{
+			Names: []string{leaf}, ChassisID: chassisOf(leaf), LLDPRead: true,
+			Interfaces: []Interface{{Device: "dev-" + leaf, Name: "Ethernet1", Type: "1000base-t"}},
+			Neighbors: []Neighbor{{
+				LocalPort: "Ethernet1", ChassisID: chassisOf("sw-hub"), SystemName: "sw-hub",
+				PortID: &ID{Subtype: PortSubtypeInterfaceName, Value: p},
+			}},
+		})
+		keys = append(keys, key)
+	}
+	s.Hold("hub", hub)
+	return s, keys
+}
+
+// A pause matches its reads as one moment of the store, so a device heard by
+// many reads is read once for all of them: the pause's work grows with the
+// reads, not with their square.
+func TestMatchEachWorkGrowsWithTheReads(t *testing.T) {
+	examined := func(n int) int {
+		s, keys := starStore(n)
+		s.examined = 0
+		links := 0
+		for _, m := range s.MatchEach(keys) {
+			require.Nil(t, m.Panic)
+			links += len(m.Links)
+		}
+		require.Equal(t, 2*n, links, "each link goes out with the read of each end")
+		return s.examined
+	}
+	few, many := examined(64), examined(256)
+	assert.Less(t, many, 6*few, "a pause over 64 hearers read %d records, over 256 %d", few, many)
+}

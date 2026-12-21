@@ -85,6 +85,10 @@ func (s *Store) MatchEach(keys []string) []Matched {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]Matched, len(keys))
+	// One matcher serves every key: the store does not change under the lock,
+	// so what it learns of a record holds for each key. A panic can leave it
+	// half way, so the key after one starts a fresh matcher.
+	m := newMatcher(s)
 	for i, key := range keys {
 		if _, ok := s.records[key]; !ok {
 			continue
@@ -94,9 +98,10 @@ func (s *Store) MatchEach(keys []string) []Matched {
 			defer func() {
 				if p := recover(); p != nil {
 					out[i].Panic, out[i].Stack = p, debug.Stack()
+					m = newMatcher(s)
 				}
 			}()
-			out[i].Result = s.match(key)
+			out[i].Result = m.result(key)
 		}()
 	}
 	return out
