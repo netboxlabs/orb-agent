@@ -133,11 +133,6 @@ var ocInterfaceTypeToNetBox = map[string]string{
 	"TUNNEL":           "virtual",
 }
 
-// firstNonEmpty returns the first argument that is non-empty after trimming
-// surrounding whitespace, returning that trimmed value, or "" if all are
-// empty/whitespace. Used for the manufacturer/model precedence chains (policy
-// default overrides discovered, discovered overrides "Unknown"); trimming keeps
-// a whitespace-only leaf from winning and producing a Manufacturer/Model named " ".
 // nvidiaMakers are the chassis mfg-name prefixes, lower-cased, of hardware
 // NVIDIA built: Mellanox, which NVIDIA acquired, and NVIDIA itself.
 var nvidiaMakers = []string{"mellanox", "nvidia"}
@@ -155,6 +150,11 @@ func catalogManufacturer(name string) string {
 	return name
 }
 
+// firstNonEmpty returns the first argument that is non-empty after trimming
+// surrounding whitespace, returning that trimmed value, or "" if all are
+// empty/whitespace. Used for the manufacturer/model precedence chains (policy
+// default overrides discovered, discovered overrides "Unknown"); trimming keeps
+// a whitespace-only leaf from winning and producing a Manufacturer/Model named " ".
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if trimmed := strings.TrimSpace(v); trimmed != "" {
