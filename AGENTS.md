@@ -41,6 +41,12 @@ repo. Dependabot stays on for security alerts only.
 - golangci-lint gets its own `ci(repo)` PR. It will not lint a Go minor newer than
   the Go it was built with, so merge its PR before a Go minor bump.
 - A new release is held for 7 days before a PR opens. Security fixes skip that wait.
+- A minor of the Python image (`python:3.X-alpine`) gets its own PR and waits for
+  approval on the Dependency Dashboard. netutils, which napalm needs, excludes
+  Python 3.15, so pip there installs a netutils from 2025. Approve it once a
+  netutils release allows 3.15, and in the same PR add 3.15 to the Python
+  backends' test matrix (`_backend-test-python.yaml`), its row in
+  CONTRIBUTING.md and the backends' pyproject classifiers.
 - Nothing automerges. Review a Renovate PR like any other: it must pass the same
   checks, and its title already carries an allowlisted scope (`chore(deps)`,
   `chore(deps-dev)`, `ci(repo)`). `chore(deps)` cuts an agent patch release.

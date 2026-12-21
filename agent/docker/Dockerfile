@@ -126,9 +126,8 @@ FROM netboxlabs/pktvisor:${PKTVISOR_TAG} AS pktvisor
 ########################################################################
 FROM python:3.14-alpine AS python-builder
 
-# Install the Python backends from in-repo source (was: published PyPI packages
-# netboxlabs-device-discovery / netboxlabs-orb-worker). Console scripts
-# device-discovery and orb-worker land in /usr/local/bin.
+# Install the Python backends from in-repo source. Console scripts
+# device-discovery and orb-worker land in the final stage's /usr/local/bin.
 # Stamp backend versions into version.py (the release pipeline does this via sed;
 # mirror it so the from-source build reports real versions, not 0.0.0).
 ARG DEVICE_DISCOVERY_VERSION=0.0.0
@@ -143,13 +142,15 @@ RUN BUILD_COMMIT="${BUILD_COMMIT}" BUILD_TRACK="${BUILD_TRACK}" \
       python /tmp/stamp_version.py "${DEVICE_DISCOVERY_VERSION}" /src/device-discovery/device_discovery/version.py && \
     BUILD_COMMIT="${BUILD_COMMIT}" BUILD_TRACK="${BUILD_TRACK}" \
       python /tmp/stamp_version.py "${WORKER_VERSION}" /src/worker/worker/version.py
-# Uninstall pip once the packages are installed so the site-packages COPY into
-# the final stage carries application code only. Copying pip across stages
-# merges it file-by-file over the final stage's own pip — two versions with
-# different module layouts produce a broken chimera install (pip3 dies with
-# ImportError on every invocation).
-RUN pip3 install --no-cache-dir /src/device-discovery /src/worker && \
-    pip3 uninstall -y pip
+# Install the packages under /install, apart from this stage's Python and pip,
+# so the final stage copies application code and console scripts only. This
+# stage's Python names /install/lib/pythonX.Y and the scripts' interpreter, so
+# both stages' FROM must name the same Python. Copying pip across stages would
+# merge it file by file over the final stage's own pip: two versions with
+# different module layouts make a broken install (pip3 dies with ImportError
+# on every invocation).
+RUN pip3 install --no-cache-dir --no-warn-script-location --prefix=/install \
+      /src/device-discovery /src/worker
 
 ########################################################################
 # Stage name is referenced by no-cache-filters in the build workflows so
@@ -188,13 +189,17 @@ ENV BUNDLES_ROOT_PATH=/opt/orb/files
 # INSTALL_WORKERS_PATH features and what image scans see. Pinned to a recent release with fewer vulnerabilities;
 # pip's self-upgrade cleanly removes the base image's copy first.
 RUN python -m pip install --upgrade --no-cache-dir pip==26.3 && \
-    rm -rf /usr/local/lib/python3.14/ensurepip/_bundled/pip-*.whl
+    rm -rf /usr/local/lib/python3.*/ensurepip/_bundled/pip-*.whl
 
-# Copy Python site-packages and binaries from builder (application packages and
-# their console scripts; the builder uninstalled pip so it cannot leak into —
-# and version-clash with — this stage's pip above)
-COPY --from=python-builder /usr/local/lib/python3.14/site-packages /usr/local/lib/python3.14/site-packages
-COPY --from=python-builder /usr/local/bin /usr/local/bin
+# The application packages and their console scripts, merged into /usr/local
+# (lib/pythonX.Y/site-packages and bin). Running the scripts fails the build if
+# the stages' Pythons differ, which would leave the packages where this stage's
+# Python does not look; PYTHONDONTWRITEBYTECODE keeps the run from adding
+# bytecode to the image.
+COPY --from=python-builder /install /usr/local
+RUN { PYTHONDONTWRITEBYTECODE=1 device-discovery -V >/dev/null && \
+      PYTHONDONTWRITEBYTECODE=1 orb-worker -V >/dev/null; } || \
+    { echo "the Python backends do not start: do both stages' FROM name the same Python?" >&2; exit 1; }
 
 # Copy binaries from other stages
 COPY --from=pktvisor /usr/local/sbin/pktvisord /usr/local/bin/pktvisord
