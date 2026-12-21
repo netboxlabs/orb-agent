@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -522,8 +523,10 @@ func TestAskingReadsAboutWhatItsRecordsSay(t *testing.T) {
 // A walk that carries many MACs up a long chain ends with no more carried
 // steps than its bound, so a match that walks many records does not keep
 // every record's last walk at once.
-func TestWalkEndsWithinItsCarriedBound(t *testing.T) {
-	const chain, copies = 30, 30
+// longWalkRecord is a port under a chain of chain units, with a name listed
+// copies times at the bottom, each copy giving a MAC of its own: a row heard
+// on that name carries every MAC up the chain.
+func longWalkRecord(chain, copies int) *Record {
 	// The port gives no MAC, so every MAC carried up from below reaches it.
 	ifs := []Interface{{Device: "dev-a", Name: "Ethernet1", Type: "1000base-t"}}
 	parent := "Ethernet1"
@@ -532,11 +535,16 @@ func TestWalkEndsWithinItsCarriedBound(t *testing.T) {
 		ifs = append(ifs, Interface{Device: "dev-a", Name: name, Type: "virtual", Parent: parent})
 		parent = name
 	}
-	// One name listed once per MAC, each copy carrying its MAC up the chain.
 	for k := range copies {
 		ifs = append(ifs, Interface{Device: "dev-a", Name: "x", Type: "virtual", Parent: parent, MAC: fmt.Sprintf("0200000000%02x", k)})
 	}
-	rec := &Record{Interfaces: ifs}
+	return &Record{Interfaces: ifs}
+}
+
+func TestWalkEndsWithinItsCarriedBound(t *testing.T) {
+	const copies = 30
+	rec := longWalkRecord(30, copies)
+	ifs := rec.Interfaces
 	bound := 4*len(rec.Interfaces) + 64
 	w := newMatcher(NewStore(noParent, Options{})).unitWalk(rec)
 
@@ -551,4 +559,21 @@ func TestWalkEndsWithinItsCarriedBound(t *testing.T) {
 		require.Equal(t, 0, w.lead(i))
 	}
 	assert.LessOrEqual(t, len(w.carried), bound, "after every copy's own walk")
+}
+
+// A walk that ends far past its bound leaves its map, cleared, for the next
+// walk of the match that starts with none, so a match that walks many such
+// records reuses one map rather than growing a new one each time.
+func TestALongWalksMapIsReused(t *testing.T) {
+	m := newMatcher(NewStore(noParent, Options{}))
+	row := Neighbor{LocalDevice: "dev-a", LocalPort: "x"}
+	require.Equal(t, 0, m.unitWalk(longWalkRecord(30, 30)).heardAt(row).idx)
+	require.NotNil(t, m.spare, "the long map is kept")
+	assert.Empty(t, m.spare, "cleared")
+	kept := reflect.ValueOf(m.spare).UnsafePointer()
+
+	w := m.unitWalk(longWalkRecord(30, 30))
+	require.Equal(t, 0, w.heardAt(row).idx)
+	assert.Equal(t, kept, reflect.ValueOf(m.spare).UnsafePointer(), "the second long walk used the kept map")
+	assert.LessOrEqual(t, len(w.carried), 4*len(w.rec.Interfaces)+64)
 }
