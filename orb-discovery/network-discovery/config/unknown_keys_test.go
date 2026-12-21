@@ -61,7 +61,7 @@ policies:
 	assert.NotContains(t, out, "did_you_mean", "a key matching nothing must not get an invented suggestion")
 }
 
-// `fast mode: true` is a valid YAML mapping key, and yaml.v3 reports it with
+// `fast mode: true` is a valid YAML mapping key, and go-yaml reports it with
 // the space intact. Requiring a single non-whitespace token skipped the entry,
 // hiding the very mistake this warning exists to surface.
 func TestKeyContainingWhitespaceIsReported(t *testing.T) {

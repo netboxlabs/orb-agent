@@ -156,10 +156,14 @@ Nothing is masked in the error wording the agent recognises, whatever the
 length of the value:
 
 - the status code in front of an HTTP refusal;
-- the wording of a YAML decoding error: the `yaml: unmarshal errors:` heading,
-  the `yaml: line N: ` in front of a syntax error, and each `cannot unmarshal`
-  type error on a line of its own (`line 4: cannot unmarshal !!str ... into
-  int`), apart from the value it quotes;
+- the wording of a YAML decoding error: the `yaml: construct errors:`
+  heading, a `line N: ` or `<unknown position>: ` after it or after any
+  `; `, as each error in the list starts, the `yaml: line N: ` in front of a
+  syntax error, and each type error that ends the list or that the next error
+  follows (`line 4: cannot construct !!str ... into int`), apart from the
+  value it quotes. The OpenTelemetry Infinity backend's errors read as
+  go-yaml v3 writes them: the `yaml: unmarshal errors:` heading, with each
+  `cannot unmarshal` type error on a line of its own;
 - device-discovery's refusal of a field of the wrong type, a field missing or
   one not allowed: each of pydantic's messages for those, such as
   `Input should be a valid integer, unable to parse string as an integer`,
@@ -186,8 +190,7 @@ the error quotes, because the backend's error points at a line of the policy
 as the agent sent it, not at a field you wrote:
 
 ```text
-400 yaml: unmarshal errors:
-  line 4: cannot unmarshal !!str `********` into int (the error quotes the value of the secret reference at config.retries, masked as ********)
+400 yaml: construct errors: line 4: cannot construct !!str `********` into int (the error quotes the value of the secret reference at config.retries, masked as ********)
 ```
 
 When one secret reference fills several fields, the note names them all. When

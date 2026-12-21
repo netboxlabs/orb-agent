@@ -344,15 +344,15 @@ policies:
 	require.Equal(t, "/run/secrets/ca.pem", tgt.TLS.CAFile)
 }
 
-// yaml.v3 panicked on a merge key beside a mapping used as a key; the
-// maintained fork returns an error, so the request gets an answer.
+// A merge key beside a mapping used as a key is a parse error, so the request
+// gets an answer.
 func TestManager_ParsePolicies_MergeBesideComplexKeyIsAnError(t *testing.T) {
 	m := newTestManager(t)
 	var err error
 	require.NotPanics(t, func() {
 		_, err = m.ParsePolicies([]byte("policies:\n  ? {a: 1}\n  : x\n  <<: {k: v}\n"))
 	})
-	assert.ErrorContains(t, err, "unhashable")
+	assert.ErrorContains(t, err, "as a map key")
 }
 
 func TestParsePolicies_VrfTenantWrittenTwice(t *testing.T) {

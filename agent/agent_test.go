@@ -1305,7 +1305,7 @@ func fleetRewriteCase(t *testing.T, backends map[string]any) config.BackendCommo
 }
 
 func TestStart_FleetConfig_RewritesOTLPForDegenerateCommonBlocks(t *testing.T) {
-	// `common:` with no value is stored as nil by yaml.v3; `otlp:` with no
+	// `common:` with no value is stored as nil by go-yaml; `otlp:` with no
 	// value likewise. Neither may stop the bridge endpoints from being set,
 	// otherwise pktvisor starts without --otel and silently sends nothing.
 	cases := map[string]map[string]any{

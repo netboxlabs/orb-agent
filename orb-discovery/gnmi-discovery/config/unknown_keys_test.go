@@ -68,7 +68,7 @@ policies:
 	require.Contains(t, out, "nope_option")
 }
 
-// `capture config: true` is a valid YAML mapping key, and yaml.v3 reports it
+// `capture config: true` is a valid YAML mapping key, and go-yaml reports it
 // with the space intact. Requiring a single non-whitespace token skipped the
 // entry, hiding the very mistake this warning exists to surface.
 func TestKeyContainingWhitespaceIsReported(t *testing.T) {
@@ -225,7 +225,7 @@ func captureNullKeyWarnings(t *testing.T, doc string) string {
 	return buf.String()
 }
 
-// yaml.v3 gives `username:` and `username: null` the same nil pointer an omitted
+// go-yaml gives `username:` and `username: null` the same nil pointer an omitted
 // key produces, so a bare credential key reads as "no username" and silently
 // does the opposite: it inherits the scope's. Only an empty string is present.
 func TestBareCredentialKeysAreReported(t *testing.T) {
@@ -378,7 +378,7 @@ policies:
 	assert.NotContains(t, out, "10.9.9.9", "the winning p1 has nothing to warn about")
 }
 
-// A self-referential merge must not take the walker down with it. yaml.v3
+// A self-referential merge must not take the walker down with it. go-yaml
 // rejects most of these before this code runs, but the walker reads
 // operator-supplied input and should not be what overflows the stack.
 func TestASelfReferentialMergeTerminates(t *testing.T) {

@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/config"
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/data"
@@ -1638,8 +1638,8 @@ policies:
 	assert.Contains(t, err.Error(), "fulls")
 }
 
-// gopkg.in/yaml.v3 panicked on a merge key beside a mapping used as a key. In
-// a policy request that is a parse error, so the caller gets an answer.
+// A merge key beside a mapping used as a key is a parse error, so the request
+// gets an answer.
 func TestManager_ParsePolicies_MergeBesideComplexKeyIsAnError(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	manager, err := policy.NewManager(context.Background(), logger, nil, nil)
@@ -1648,7 +1648,7 @@ func TestManager_ParsePolicies_MergeBesideComplexKeyIsAnError(t *testing.T) {
 	require.NotPanics(t, func() {
 		_, err = manager.ParsePolicies([]byte("policies:\n  ? {a: 1}\n  : x\n  <<: {k: v}\n"))
 	})
-	assert.ErrorContains(t, err, "unhashable")
+	assert.ErrorContains(t, err, "as a map key")
 }
 
 // rackPolicy is a policy request with one target, its defaults and the
@@ -2077,7 +2077,7 @@ func TestManager_ParsePolicies_RackPlacementSameU(t *testing.T) {
 	}
 }
 
-// yaml.v3 refuses a bool for a number, and reads a scalar rack as its text.
+// go-yaml refuses a bool for a number, and reads a scalar rack as its text.
 func TestManager_ParsePolicies_RackPlacementScalarTypes(t *testing.T) {
 	manager, err := policy.NewManager(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil)
 	require.NoError(t, err)
@@ -2092,7 +2092,8 @@ func TestManager_ParsePolicies_RackPlacementScalarTypes(t *testing.T) {
 		_, err = manager.ParsePolicies(rackPolicy(t, "192.0.2.1", map[string]any{"rack": rack},
 			map[string]any{"position": 40, "face": "front"}))
 		require.Error(t, err, "rack %v", rack)
-		assert.Contains(t, err.Error(), `quote a numeric rack name, e.g. rack: "01"`)
+		// go-yaml names the line once, in front of the refusal.
+		assert.Regexp(t, `construct errors: line \d+: rack \S+ must be text; quote a numeric rack name, e\.g\. rack: "01"`, err.Error())
 	}
 
 	policies, err := manager.ParsePolicies(rackPolicy(t, "192.0.2.1", map[string]any{"rack": "01"},

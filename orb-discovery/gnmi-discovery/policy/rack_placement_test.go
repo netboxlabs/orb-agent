@@ -3,6 +3,7 @@ package policy
 import (
 	"context"
 	"log/slog"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -396,7 +397,7 @@ func TestRackPlacementYAMLTypes(t *testing.T) {
 		_, err := newTestManager(t).ParsePolicies(rackPolicy("        rack: R12",
 			"        - host: 192.0.2.10\n          override_defaults:\n            position: true\n            face: front"))
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "cannot unmarshal !!bool")
+		require.Contains(t, err.Error(), "cannot construct !!bool")
 	})
 
 	// The agent re-marshals a policy before posting it, so only a quoted
@@ -417,7 +418,9 @@ func TestRackPlacementYAMLTypes(t *testing.T) {
 			_, err := newTestManager(t).ParsePolicies(rackPolicy("        rack: "+rack,
 				"        - host: 192.0.2.10\n          override_defaults:\n            position: 40\n            face: front"))
 			require.Error(t, err)
-			require.Contains(t, err.Error(), `quote a numeric rack name, e.g. rack: "01"`)
+			// go-yaml names the line once, in front of the refusal.
+			require.Regexp(t, `construct errors: line \d+: rack `+regexp.QuoteMeta(rack)+
+				regexp.QuoteMeta(` must be text; quote a numeric rack name, e.g. rack: "01"`), err.Error())
 		})
 	}
 }

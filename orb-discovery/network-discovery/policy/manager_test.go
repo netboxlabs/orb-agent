@@ -178,15 +178,15 @@ func TestManagerGetPolicyStatuses(t *testing.T) {
 	// This depends on whether the runner actually ran and created runs
 }
 
-// yaml.v3 panicked on a merge key beside a mapping used as a key; the
-// maintained fork returns an error, so the request gets an answer.
+// A merge key beside a mapping used as a key is a parse error, so the request
+// gets an answer.
 func TestManager_ParsePolicies_MergeBesideComplexKeyIsAnError(t *testing.T) {
 	manager := policy.NewManager(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
 	var err error
 	require.NotPanics(t, func() {
 		_, err = manager.ParsePolicies([]byte("policies:\n  ? {a: 1}\n  : x\n  <<: {k: v}\n"))
 	})
-	assert.ErrorContains(t, err, "unhashable")
+	assert.ErrorContains(t, err, "as a map key")
 }
 
 // defaults.tenant goes through config.TenantParameters.UnmarshalYAML only when

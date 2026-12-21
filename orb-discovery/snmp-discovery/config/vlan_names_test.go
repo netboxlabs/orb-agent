@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 func parseVLANNames(t *testing.T, body string) (VLANNames, error) {
@@ -77,7 +77,12 @@ func TestVLANNames_Refused(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := parseVLANNames(t, tt.body)
 			require.Error(t, err)
-			assert.Equal(t, tt.wantErr, err.Error())
+			// go-yaml names the line the names start on.
+			line := "4"
+			if !strings.HasPrefix(tt.body, "\n") {
+				line = "3"
+			}
+			assert.Equal(t, "yaml: construct errors: line "+line+": "+tt.wantErr, err.Error())
 		})
 	}
 }

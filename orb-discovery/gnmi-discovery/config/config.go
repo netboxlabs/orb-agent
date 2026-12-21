@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // Delivery mode constants (spec §5).
@@ -383,8 +383,7 @@ type RackText string
 // reaches it: yaml leaves the field empty.
 func (r *RackText) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!str" {
-		return fmt.Errorf(`line %d: rack %s must be text; quote a numeric rack name, e.g. rack: "01"`,
-			node.Line, node.Value)
+		return fmt.Errorf(`rack %s must be text; quote a numeric rack name, e.g. rack: "01"`, node.Value)
 	}
 	*r = RackText(node.Value)
 	return nil

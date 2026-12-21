@@ -119,7 +119,7 @@ func TestValues(t *testing.T) {
 			want:   "400 yaml: unmarshal errors:\n  line 4: cannot unmarshal !!str `********` into int",
 		},
 		{
-			name:   "the first 7 bytes yaml.v3 quotes of a value over 10",
+			name:   "the first 7 bytes go-yaml quotes of a value over 10",
 			text:   "line 4: cannot unmarshal !!str `Pl41n-r...` into int",
 			values: []string{long},
 			want:   "line 4: cannot unmarshal !!str `********...` into int",
@@ -137,7 +137,7 @@ func TestValues(t *testing.T) {
 			want:   "a=******** b=******** c=********",
 		},
 		{
-			// yaml.v3 quotes the first 7 bytes, which end inside "€"; gin's
+			// go-yaml quotes the first 7 bytes, which end inside "€"; gin's
 			// JSON answer replaces each of its 2 bytes there with U+FFFD.
 			name:   "the first 7 bytes of a value, cut inside a character and sent as JSON",
 			text:   "line 4: cannot unmarshal !!str `" + jsonRoundTrip(t, "Hello€world123"[:7]) + "...` into int",
@@ -352,7 +352,7 @@ func TestValues(t *testing.T) {
 			want:   "400 core: invalid policy: policy-level: invalid security level ********",
 		},
 		{
-			// yaml.v3 quotes a value of up to 10 bytes whole, new lines and all.
+			// go-yaml quotes a value of up to 10 bytes whole, new lines and all.
 			name:   "a short value that is a word of a YAML type error quoting a value with a new line",
 			text:   "yaml: unmarshal errors:\n  line 4: cannot unmarshal !!str `a\nb` into int",
 			values: []string{"a\nb", "int"},
@@ -744,17 +744,18 @@ func TestValuesWorkGrowsWithTheTextAndTheValue(t *testing.T) {
 // at every byte of the text would take time in proportion to the text times
 // the value.
 func TestValuesWorkGrowsWithTheTextInTheErrorWording(t *testing.T) {
-	const w = "yaml: unmarshal errors:"
-	text, v := strings.Repeat(w, 20000), strings.Repeat(w, 4000)
-	done := make(chan string, 1)
-	go func() { done <- Values(text, []string{v}) }()
-	select {
-	case got := <-done:
-		if got != text {
-			t.Errorf("the error's own wording is masked: %.80q", got)
+	for _, w := range []string{"yaml: unmarshal errors:", "yaml: construct errors:"} {
+		text, v := strings.Repeat(w, 20000), strings.Repeat(w, 4000)
+		done := make(chan string, 1)
+		go func() { done <- Values(text, []string{v}) }()
+		select {
+		case got := <-done:
+			if got != text {
+				t.Errorf("the error's own wording is masked: %.80q", got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("masking a %d KiB value of %q in %d KiB of it took more than 5 s", len(v)>>10, w, len(text)>>10)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("masking a 92 KiB value of the error's wording in 460 KiB of it took more than 5 s")
 	}
 }
 
@@ -768,6 +769,7 @@ func TestRunStartsFollowTheirDefinition(t *testing.T) {
 	// Pieces of the wording errorWording knows, so values meet it.
 	wording := []string{
 		"400 ", "yaml: unmarshal errors:\n  ", "line 4: cannot unmarshal !!str `", "` into int", "yaml: line 4: ",
+		"yaml: construct errors: ", "line 4: cannot construct !!str `", "; line 5: ",
 		"map[error:Input should be a valid boolean field:p.a type:bool_type]",
 	}
 	word := func(alphabet []rune, n int) string {
@@ -958,7 +960,7 @@ func TestErrorWording(t *testing.T) {
 			wording: "                                                 ",
 		},
 		{
-			// yaml.v3 quotes a value of up to 10 bytes whole, new lines and
+			// go-yaml quotes a value of up to 10 bytes whole, new lines and
 			// all.
 			text:    "  line 4: cannot unmarshal !!str `a\nb` into int",
 			wording: "  " + strings.Repeat("^", 32) + "   " + strings.Repeat("^", 10),
@@ -981,6 +983,51 @@ func TestErrorWording(t *testing.T) {
 		{
 			text:    "  line 4: cannot unmarshal !!str `a` into int\n  line 5: cannot unmarshal !!str `b` into int",
 			wording: "  " + strings.Repeat("^", 32) + " " + strings.Repeat("^", 10) + "   " + strings.Repeat("^", 32) + " " + strings.Repeat("^", 10),
+		},
+		{
+			// go-yaml v4 lists its errors on one line.
+			text:    "400 yaml: construct errors: line 4: cannot construct !!str `int` into int",
+			wording: "    " + strings.Repeat("^", 23) + " " + strings.Repeat("^", 32) + "   " + strings.Repeat("^", 10),
+		},
+		{
+			text:    "yaml: construct errors: line 1: cannot construct !!str `a` into int; line 2: cannot construct !!map into []string",
+			wording: strings.Repeat("^", 23) + " " + strings.Repeat("^", 32) + " " + strings.Repeat("^", 10) + "  " + strings.Repeat("^", 44),
+		},
+		{
+			// An error of the backend's own in the list: only the line it
+			// starts with is go-yaml's.
+			text:    "yaml: construct errors: line 1: cannot construct !!str `a` into int; line 2: vrf has no \"x\" key; <unknown position>: y",
+			wording: strings.Repeat("^", 23) + " " + strings.Repeat("^", 32) + " " + strings.Repeat("^", 10) + "  " + strings.Repeat("^", 8) + strings.Repeat(" ", 20) + strings.Repeat("^", 20) + " ",
+		},
+		{
+			// A type error that text other than the next error follows is not
+			// go-yaml's, as in a JSON body kept whole; the line it starts
+			// with still is.
+			text:    "yaml: construct errors: line 1: cannot construct !!str `a` into int; more",
+			wording: strings.Repeat("^", 23) + " " + strings.Repeat("^", 8) + strings.Repeat(" ", 41),
+		},
+		{
+			text:    "{\"detail\":\"yaml: construct errors: line 1: cannot construct !!str `a` into int\"}",
+			wording: strings.Repeat(" ", 11) + strings.Repeat("^", 23) + " " + strings.Repeat("^", 8) + strings.Repeat(" ", 37),
+		},
+		{
+			// Nor one that does not start the list or follow an error in it.
+			text:    "Invalid: line 1: cannot construct !!str `a` into int",
+			wording: strings.Repeat(" ", 52),
+		},
+		{
+			text:    "yaml: construct errors: line 4: cannot construct !!str `a\nbcdef...` into map[string]interface {}",
+			wording: strings.Repeat("^", 23) + " " + strings.Repeat("^", 32) + strings.Repeat(" ", 10) + strings.Repeat("^", 30),
+		},
+		{
+			// A value that reads as the start of an error in the list is still
+			// the value.
+			text:    "yaml: construct errors: line 1: cannot construct !!str `; line 4: ` into int",
+			wording: strings.Repeat("^", 23) + " " + strings.Repeat("^", 32) + strings.Repeat(" ", 10) + strings.Repeat("^", 10),
+		},
+		{
+			text:    "yaml: construct errors: line 4: cannot construct !!str `012345678\na` into int",
+			wording: strings.Repeat("^", 23) + " " + strings.Repeat("^", 8) + strings.Repeat(" ", 45),
 		},
 	} {
 		var got strings.Builder
@@ -1056,7 +1103,7 @@ func lineValues(m *Masker) []string {
 }
 
 // TestCutMasksWhatTheWholeTextMasks cuts texts that quote values whole,
-// truncated as pydantic and yaml.v3 quote them, by a tail alone, run into
+// truncated as pydantic and go-yaml quote them, by a tail alone, run into
 // another value or into the error's wording, at every kind of place: every
 // byte before the cut that masking the whole text masks, MaskCut masks too.
 // Values are also drawn from the wording, so a run of it meets the cut.
@@ -1064,10 +1111,11 @@ func TestCutMasksWhatTheWholeTextMasks(t *testing.T) {
 	r := rand.New(rand.NewSource(909))
 	wording := []string{
 		"yaml: unmarshal errors:\n  ", "line 4: cannot unmarshal !!str `", "` into int\n", "yaml: line 4: ",
+		"yaml: construct errors: ", "line 4: cannot construct !!str `", "` into int", "; line 5: ",
 		"map[error:Input should be a valid boolean field:p.a type:bool_type]",
 		"[map[error:Field required field:policies.p1.scope.0.hostname type:missing] ",
 	}
-	alphabets := []string{"abcdefghijklmnopqrstuvwxyz0123456789-", "ab", "aab-", "ab密é", "aab\n ", "int marshal"}
+	alphabets := []string{"abcdefghijklmnopqrstuvwxyz0123456789-", "ab", "aab-", "ab密é", "aab\n ", "int marshal", "line; `a"}
 	lengths := []int{3, 6, 7, 8, 24, 25, 49, 50, 300}
 	value := func(alphabet string, n int) string {
 		var b strings.Builder

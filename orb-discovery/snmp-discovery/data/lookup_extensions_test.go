@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 func TestNewManufacturerLookup(t *testing.T) {
@@ -1540,19 +1540,20 @@ modules:
 	assert.Error(t, files[0].ModulesErr)
 }
 
-// A root merge can trip yaml's alias limit for the modules decode and not the
-// devices one, so the modules error must not be folded into a nil Err.
+// A merge under modules: can trip go-yaml's alias limit for the modules decode
+// and not the devices one, so the modules error must not be folded into a nil
+// Err.
 func TestDeviceLookup_ModulesAliasLimitIsReportedBesideReadableDevices(t *testing.T) {
 	keys := make([]string, 1500)
 	for i := range keys {
 		keys[i] = fmt.Sprintf("k%d: v", i)
 	}
 	var b strings.Builder
-	b.WriteString("base: &b {" + strings.Join(keys, ", ") + "}\n<<: *b\ndevices:\n")
+	b.WriteString("base: &b {" + strings.Join(keys, ", ") + "}\ndevices:\n")
 	for i := range 10 {
 		fmt.Fprintf(&b, "  \".1.3.6.1.4.1.99999.1.%d\": Model %d\n", i, i)
 	}
-	b.WriteString("modules:\n  \".1.3.6.1.4.1.99999.3.1.9.4.673\": PN-MPU-A\n")
+	b.WriteString("modules:\n  <<: *b\n  \".1.3.6.1.4.1.99999.3.1.9.4.673\": PN-MPU-A\n")
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "merged.yaml"), []byte(b.String()), 0o644))
 	lookup, err := LoadDeviceLookupExtensions(dir)
@@ -1562,7 +1563,7 @@ func TestDeviceLookup_ModulesAliasLimitIsReportedBesideReadableDevices(t *testin
 	require.Len(t, files, 1)
 	require.NoError(t, files[0].Err)
 	assert.Equal(t, 10, files[0].Entries)
-	assert.Error(t, files[0].ModulesErr)
+	assert.ErrorContains(t, files[0].ModulesErr, "excessive aliasing")
 }
 
 // A merge key beside a complex key inside modules: is a modules error, not a
@@ -1634,7 +1635,7 @@ func TestDeviceLookup_BrokenModulesSectionAppliesNoEntry(t *testing.T) {
 }
 
 // mergeBesideComplexKey is a merge key next to a mapping used as a key, which
-// gopkg.in/yaml.v3 panicked on.
+// go-yaml refuses.
 const mergeBesideComplexKey = "? {a: 1}\n: x\n<<: {k: v}\n"
 
 // indented nests a block under a section key.

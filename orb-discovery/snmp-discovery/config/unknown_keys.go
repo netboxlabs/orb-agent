@@ -3,22 +3,24 @@ package config
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"regexp"
 	"strings"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
-// yaml.v3 ignores unrecognized keys, so a key written at the wrong nesting
+// go-yaml ignores unrecognized keys, so a key written at the wrong nesting
 // level decodes without complaint and is then dropped: the setting silently
 // never takes effect, and nothing downstream can tell that apart from the
 // option being absent. WarnUnknownPolicyKeys keeps the permissive decode and
 // reports those keys instead.
 
-// unknownFieldRe pulls the key and the type out of a yaml.TypeError entry,
-// which reads: `line 5: field discover_modules not found in type config.Options`.
+// unknownFieldRe pulls the key and the type out of a strict decode's entry
+// (see strictEntries), which reads:
+// `line 5: field discover_modules not found in type config.Options`.
 // The key capture allows whitespace: `discover modules: full` is a valid YAML
 // mapping key, and skipping it would hide the very mistake this warning exists
 // to surface.
@@ -46,13 +48,13 @@ func WarnUnknownPolicyKeys(data []byte, logger *slog.Logger) {
 	var throwaway Policies
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
-	var typeErr *yaml.TypeError
-	if err := dec.Decode(&throwaway); err == nil || !errors.As(err, &typeErr) {
+	entries := strictEntries(dec.Decode(&throwaway))
+	if entries == nil {
 		// No unknown fields, or a syntax error the permissive decode reports.
 		return
 	}
 	optionKeys := yamlFieldNames(reflect.TypeFor[Options]())
-	for _, entry := range typeErr.Errors {
+	for _, entry := range entries {
 		match := unknownFieldRe.FindStringSubmatch(entry)
 		if match == nil || !narrowedTypes[match[2]] {
 			continue
@@ -65,6 +67,20 @@ func WarnUnknownPolicyKeys(data []byte, logger *slog.Logger) {
 		}
 		logger.Warn("ignoring unrecognized policy key", "key", key, "detail", entry)
 	}
+}
+
+// strictEntries returns each entry of a strict decode's error as
+// `line N: message`, or nil when err holds none, as a syntax error does not.
+func strictEntries(err error) []string {
+	var loadErrs *yaml.LoadErrors
+	if !errors.As(err, &loadErrs) {
+		return nil
+	}
+	entries := make([]string, 0, len(loadErrs.Errors))
+	for _, e := range loadErrs.Errors {
+		entries = append(entries, fmt.Sprintf("line %d: %s", e.Mark.Line, e.Message))
+	}
+	return entries
 }
 
 // yamlFieldNames returns the yaml key each field of a struct accepts.
