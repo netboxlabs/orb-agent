@@ -3,6 +3,7 @@ package neighbors
 import (
 	"cmp"
 	"iter"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -796,6 +797,9 @@ type unitWalk struct {
 	// carried holds the steps that carry a MAC given below, up to a bound
 	// (fresh): kept for every row they would grow with names times MACs.
 	carried map[unitStep]reach
+	// borrowed says carried is the match's spare, taken by start for this
+	// walk: fresh gives it back.
+	borrowed bool
 }
 
 // unitGroup is the interfaces under one name, sorted by where they lead.
@@ -849,7 +853,7 @@ func (m *matcher) unitWalk(rec *Record) *unitWalk {
 // whose room a long walk left.
 func (w *unitWalk) start() {
 	if len(w.carried) == 0 && w.m.spare != nil {
-		w.carried, w.m.spare = w.m.spare, nil
+		w.carried, w.m.spare, w.borrowed = w.m.spare, nil, true
 	}
 }
 
@@ -857,13 +861,25 @@ func (w *unitWalk) start() {
 // walks while they are few, and dropped when they grow past a bound: names
 // times MACs would not fit. Far past it the map, cleared, becomes the match's
 // spare, so a match that walks many records keeps one long map, not one each.
+// A walk that took the spare gives it back, cleared: a short one keeps its
+// few steps in a map of its own size.
 func (w *unitWalk) fresh() {
+	borrowed := w.borrowed
+	w.borrowed = false
 	switch bound := 4*len(w.rec.Interfaces) + 64; {
 	case len(w.carried) > 2*bound:
 		clear(w.carried)
 		w.m.spare, w.carried = w.carried, map[unitStep]reach{}
 	case len(w.carried) > bound:
 		clear(w.carried)
+		if borrowed {
+			w.m.spare, w.carried = w.carried, map[unitStep]reach{}
+		}
+	case borrowed:
+		own := make(map[unitStep]reach, len(w.carried))
+		maps.Copy(own, w.carried)
+		clear(w.carried)
+		w.m.spare, w.carried = w.carried, own
 	}
 }
 
@@ -1282,8 +1298,14 @@ func isLane(name, parent string) bool {
 // nameGroups is steps 1 and 2 of the name procedure: the first group of
 // interfaces a text names, among the ports or else among the others.
 func (m *matcher) nameGroups(rec *Record, text string) []int {
+	return m.nameGroupsOn(rec, text, nil)
+}
+
+// nameGroupsOn is nameGroups among the interfaces of the devices in on, or of
+// every device when on is nil.
+func (m *matcher) nameGroupsOn(rec *Record, text string, on map[string]bool) []int {
 	for _, ports := range [...]bool{true, false} {
-		if found := m.nameGroup(rec, text, ports); len(found) > 0 {
+		if found := m.nameGroup(rec, text, ports, on); len(found) > 0 {
 			return found
 		}
 	}
@@ -1294,7 +1316,7 @@ func (m *matcher) nameGroups(rec *Record, text string) []int {
 // ports or among the others: those named text exactly, those all of whose
 // names match it by the port name rule, and those one of whose names does.
 // Each has a name with the same nameRest as text.
-func (m *matcher) nameGroup(rec *Record, text string, ports bool) []int {
+func (m *matcher) nameGroup(rec *Record, text string, ports bool, on map[string]bool) []int {
 	tests := [...]func(Interface) bool{
 		func(f Interface) bool { return equalFoldASCII(strings.TrimSpace(f.Name), text) },
 		func(f Interface) bool {
@@ -1308,7 +1330,9 @@ func (m *matcher) nameGroup(rec *Record, text string, ports bool) []int {
 	}
 	byRest := []ifLookup{{kind: ifNameRest, text: nameRest(text)}}
 	for _, test := range tests {
-		if found := m.interfaces(rec, byRest, func(f Interface) bool { return CanCable(f.Type) == ports && test(f) }); len(found) > 0 {
+		if found := m.interfaces(rec, byRest, func(f Interface) bool {
+			return CanCable(f.Type) == ports && (on == nil || on[f.Device]) && test(f)
+		}); len(found) > 0 {
 			return found
 		}
 	}
@@ -1794,12 +1818,23 @@ func (m *matcher) holdPorts(rec *Record, pid ID) []int {
 // up to, or, when it finds none or they all lead nowhere, those of the nearest
 // parent name above it, never through a lane of its parent. A unit the far
 // device sent names the port above it when its way there breaks: a parent it
-// did not send, or a MAC of its own that its parent does not give. A way that
-// splits between ports stops the climb.
+// did not send, or a MAC of its own that its parent does not give. Once a name
+// finds interfaces, the climb keeps to their devices: in a stack's read, a
+// unit one member sent is on no port of another. A way that splits between
+// ports stops the climb.
 func (m *matcher) holdUp(rec *Record, text string) []int {
+	var on map[string]bool
 	for text = strings.TrimSpace(text); text != ""; {
-		if found := m.nameGroups(rec, text); len(found) > 0 && !m.unitWalk(rec).leadsNowhere(found) {
-			return m.leadUp(rec, found)
+		if found := m.nameGroupsOn(rec, text, on); len(found) > 0 {
+			if !m.unitWalk(rec).leadsNowhere(found) {
+				return m.leadUp(rec, found)
+			}
+			if on == nil {
+				on = map[string]bool{}
+				for _, i := range found {
+					on[rec.Interfaces[i].Device] = true
+				}
+			}
 		}
 		parent := m.s.parentName(text)
 		if parent == "" || isLane(text, parent) {
