@@ -532,6 +532,30 @@ type userDefinedModels interface {
 // The production lookup must keep answering, or a lookup pin silently lapses.
 var _ userDefinedModels = (*data.DeviceLookup)(nil)
 
+// manufacturerOverrides is implemented by the production manufacturer
+// resolver, which knows whether lookup_extensions_dir names a PEN.
+type manufacturerOverrides interface {
+	Overridden(id string) bool
+}
+
+// The production resolver must keep answering, or a user's Cumulus override
+// would lose to the chassis row.
+var _ manufacturerOverrides = (*data.ManufacturerResolver)(nil)
+
+// cumulusNamePins reports which of a Cumulus Linux switch's names the operator
+// set: the manufacturer, in its defaults or in a lookup_extensions_dir entry
+// for the Cumulus enterprise number, and the platform, in its defaults.
+func (r *Runner) cumulusNamePins(defaults *config.Defaults) mapping.NamePins {
+	pins := mapping.NamePins{
+		Manufacturer: defaults.Device.Manufacturer != "",
+		Platform:     defaults.Device.Platform != "",
+	}
+	if overrides, ok := r.manufacturers.(manufacturerOverrides); ok && overrides.Overridden(mapping.CumulusEnterprise) {
+		pins.Manufacturer = true
+	}
+	return pins
+}
+
 // modelPin reports whether the operator named this target's device model: in
 // its defaults, which pins every device of the target, or in a
 // lookup_extensions_dir entry for its sysObjectID, which pins a standalone
@@ -1091,6 +1115,8 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 	entitiesForTarget = mapping.TranslateAsStack(entitiesForTarget, oids, ifIndexByIface,
 		r.assetTagClaimer(fmt.Sprintf("%s:%d", targetHost, target.Port), log),
 		targetDefaults.StackMemberNameTemplate, r.modelPin(targetDefaults, sysOID), log)
+	// Before module translation, so module types carry the same manufacturer.
+	mapping.CumulusHardwareManufacturer(mapping.CurrentDeviceFrom(entitiesForTarget), oids, r.cumulusNamePins(targetDefaults))
 	// After the stack split, so interfaces that share a name on different
 	// members are not reported.
 	mapping.ReportMergedInterfaces(entitiesForTarget, log)
