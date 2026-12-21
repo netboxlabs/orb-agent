@@ -831,6 +831,37 @@ func TestManufacturerResolver_CanonicalNDXOverrides(t *testing.T) {
 	}
 }
 
+// MLNX-OS and Onyx report a MELLANOX-PRODUCTS-MIB product OID. Products the
+// community device-type library has as exactly one model take its spelling;
+// the rest keep the MIB object name, so no family is given one variant's name.
+func TestBundledMellanoxProductModels(t *testing.T) {
+	deviceLookup, err := LoadDeviceLookupExtensions("")
+	require.NoError(t, err)
+
+	const p = ".1.3.6.1.4.1.33049.1.1.1."
+	cases := map[string]string{
+		p + "2010": "SN2010", p + "2100": "SN2100", p + "2700": "SN2700", p + "3420": "SN3420",
+		p + "3700": "SN3700", p + "370013": "SN3700C", p + "4600": "SN4600", p + "460013": "SN4600C",
+		p + "4700": "SN4700", p + "7800": "SB7800", p + "6036": "SX6036",
+		p + "2410": "sn2410", p + "1024": "sx1024", p + "6012": "sx6012", p + "8700": "mqm8700",
+		".1.3.6.1.4.1.33049.1.1.2.1": "ufmAppliance",
+		".1.3.6.1.4.1.33049.1.1.1":   "switchXFamily",
+	}
+	for oid, want := range cases {
+		got, err := deviceLookup.GetDeviceModel(oid, map[string]string{})
+		require.NoErrorf(t, err, "OID %s", oid)
+		assert.Equalf(t, want, got, "OID %s", oid)
+	}
+
+	data, err := lookupExtensionsData.ReadFile("lookup_extensions/mellanox.yaml")
+	require.NoError(t, err)
+	var file struct {
+		Devices map[string]string `yaml:"devices"`
+	}
+	require.NoError(t, yaml.Unmarshal(data, &file))
+	assert.Len(t, file.Devices, 61, "the four family nodes plus the MIB's 57 objects")
+}
+
 func TestDeviceLookup_GetDeviceModel_Static(t *testing.T) {
 	deviceLookup, err := LoadDeviceLookupExtensions("")
 	require.NoError(t, err)
