@@ -3,11 +3,12 @@ devices:
   .1.3.6.1.4.1.33049.1.1: mellanoxProductsMib
   .1.3.6.1.4.1.33049.1.1.3: neo
   .1.3.6.1.4.1.33049.1.1.2: ufm
-  # MELLANOX-PRODUCTS-MIB product OIDs, reported as sysObjectID by MLNX-OS and
-  # Onyx. A product the community device-type library holds as exactly one
-  # model takes that model's spelling; every other keeps its MIB object name,
-  # so a family the library splits into ordering variants (SX1024, SX6012) is
-  # never given one variant's name.
+  # MELLANOX-PRODUCTS-MIB product OIDs (revision 2021-11-17), reported as
+  # sysObjectID by MLNX-OS and Onyx. A product whose MIB object name is a
+  # community device-type library model, ignoring case, takes that model's
+  # spelling; every other keeps its MIB object name, so a family the library
+  # splits into ordering variants (SX1024, SX6012) is never given one
+  # variant's name.
   .1.3.6.1.4.1.33049.1.1.1.1012: sx1012
   .1.3.6.1.4.1.33049.1.1.1.10121: sx1012x
   .1.3.6.1.4.1.33049.1.1.1.1016: sx1016
@@ -62,6 +63,7 @@ devices:
   .1.3.6.1.4.1.33049.1.1.1.8200: mtq8200
   .1.3.6.1.4.1.33049.1.1.1.8500: cs8500
   .1.3.6.1.4.1.33049.1.1.1.8700: mqm8700
+  .1.3.6.1.4.1.33049.1.1.1.9700: mqm9700
   .1.3.6.1.4.1.33049.1.1.2.1: ufmAppliance
   .1.3.6.1.4.1.33049.1.1.2.2: ufmServer
   .1.3.6.1.4.1.33049.1.1.3.1: neoAppliance
