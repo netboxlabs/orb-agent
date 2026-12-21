@@ -365,6 +365,13 @@ Header names in `fail_if_header_matches` and `fail_if_header_not_matches` are
 matched case insensitively, and the pattern is an unanchored search, so `MISS`
 also matches `MISS-FROM-EDGE`. Anchor it with `^` and `$` for an exact match.
 
+From the first release after 2.18.0, `expected_body_regex`, `body_not_matches_regex`
+and the header patterns use [RE2 syntax](https://github.com/google/re2/wiki/Syntax),
+matched against the body or header value byte by byte. RE2 has no backreferences
+such as `\1`, no lookaround such as `(?=...)` or `(?<=...)`, and no repetition count
+above 1000, and a policy whose pattern uses one is refused. `(?i)` folds ASCII
+letters only. Earlier releases use ECMAScript syntax.
+
 Order of evaluation: `failure_status` is matched first and a match always
 fails. Otherwise `expected_status` decides if it is set, and the 200 to 399
 range decides if it is not. Body, JSON and header assertions run only once the
