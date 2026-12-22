@@ -1,5 +1,10 @@
 package neighbors
 
+import (
+	"slices"
+	"strings"
+)
+
 // LocalInterface is an interface this read mapped, by its ifIndex: the type
 // it was given and whether the read sends it.
 type LocalInterface struct {
@@ -19,6 +24,7 @@ func PlaceLocalPorts(d SNMPData, mapped []LocalInterface, numberIsIfIndex bool) 
 			byIndex[l.IfIndex] = l
 		}
 	}
+	walked := indexWalked(d)
 
 	numbers := map[int]struct{}{}
 	for n := range d.LocPorts {
@@ -42,9 +48,9 @@ func PlaceLocalPorts(d SNMPData, mapped []LocalInterface, numberIsIfIndex bool) 
 		var settled bool
 		switch id.Subtype {
 		case PortSubtypeInterfaceName, PortSubtypeLocal:
-			settled = placeByName(n, id, d, byIndex, placed, tied)
+			settled = placeByName(n, id, d, walked, byIndex, placed, tied)
 		case PortSubtypeMAC:
-			settled = placeByMAC(n, id, d, byIndex, placed, tied)
+			settled = placeByMAC(n, id, walked, byIndex, placed, tied)
 		}
 		if !settled {
 			byValue = append(byValue, n)
@@ -63,10 +69,38 @@ func PlaceLocalPorts(d SNMPData, mapped []LocalInterface, numberIsIfIndex bool) 
 	return dropShared(placed)
 }
 
-// placeByName is step 1. It reports whether the port ID settled the number.
-func placeByName(n int, id ID, d SNMPData, mapped map[int]LocalInterface, placed, tied map[int]int) bool {
-	var both, one []int
+// walkedIndex files the walked interfaces once per read, so each port ID looks
+// only at those its name or MAC can match.
+type walkedIndex struct {
+	byName map[string][]int // by the nameKey of ifDescr and of ifName
+	byMAC  map[string][]int
+}
+
+func indexWalked(d SNMPData) walkedIndex {
+	ix := walkedIndex{byName: map[string][]int{}, byMAC: map[string][]int{}}
 	for ifIndex, w := range d.Interfaces {
+		var filed []string
+		for _, name := range []string{w.Descr, w.Name} {
+			if strings.TrimSpace(name) == "" {
+				continue
+			}
+			if key := nameKey(name); !slices.Contains(filed, key) {
+				filed = append(filed, key)
+				ix.byName[key] = append(ix.byName[key], ifIndex)
+			}
+		}
+		if w.MAC != "" {
+			ix.byMAC[w.MAC] = append(ix.byMAC[w.MAC], ifIndex)
+		}
+	}
+	return ix
+}
+
+// placeByName is step 1. It reports whether the port ID settled the number.
+func placeByName(n int, id ID, d SNMPData, walked walkedIndex, mapped map[int]LocalInterface, placed, tied map[int]int) bool {
+	var both, one []int
+	for _, ifIndex := range walked.byName[nameKey(id.Value)] {
+		w := d.Interfaces[ifIndex]
 		descr := PortNamesMatch(id.Value, w.Descr)
 		name := PortNamesMatch(id.Value, w.Name)
 		switch {
@@ -96,18 +130,15 @@ func placeByName(n int, id ID, d SNMPData, mapped map[int]LocalInterface, placed
 // Every walked interface with the address is a candidate, sent or not, unless
 // it was mapped to a type that carries no cable: a port the read does not
 // send may be the one the ID names.
-func placeByMAC(n int, id ID, d SNMPData, mapped map[int]LocalInterface, placed, tied map[int]int) bool {
+func placeByMAC(n int, id ID, walked walkedIndex, mapped map[int]LocalInterface, placed, tied map[int]int) bool {
 	mac, ok := id.MAC(PortSubtypeMAC)
 	if !ok || mac == zeroMACText {
 		// No address to look for: the ID points nowhere, so the number goes by value.
 		return false
 	}
-	var holders, ports []int
-	for ifIndex, w := range d.Interfaces {
-		if w.MAC != mac {
-			continue
-		}
-		holders = append(holders, ifIndex)
+	holders := walked.byMAC[mac]
+	var ports []int
+	for _, ifIndex := range holders {
 		if CanCable(mapped[ifIndex].Type) {
 			ports = append(ports, ifIndex)
 		}

@@ -1,6 +1,7 @@
 package neighbors
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -60,19 +61,28 @@ func TestPortNamesMatch(t *testing.T) {
 	}
 }
 
-// Two names the port name rule calls the same have the same nameRest, which
-// the matcher files interfaces under to look a name up.
-func TestPortNamesThatMatchHaveOneNameRest(t *testing.T) {
+// Two names the port name rule calls the same have the same nameKey, which
+// the matcher and port placement file interfaces under to look a name up. A
+// name of letters only matches only itself, and shares its key with no other.
+func TestPortNamesThatMatchHaveOneNameKey(t *testing.T) {
 	names := append([]string{
 		"TenGigE0/0/0/1", "Te0/0/0/1", "te0/0/0/1", "TE0/0/0/1 ", "GigabitEthernet", "Gi", "1", "ETH1", "eth 1",
 		"Ethernet1/1", "ethernet1/1", "Eth1/1", "e1/1", "xe-0/0/1", "XE-0/0/1", "ge-0/0/1", "1/1/49:1",
+		"mgmt", "MGMT", " mgmt ", "bond", "Eth", "Ethernet",
 	}, lookupNames...)
+	lettersOnly := func(name string) bool {
+		letters, rest := splitLetters(foldASCII(strings.TrimSpace(name)))
+		return letters != "" && rest == ""
+	}
 	matches := 0
 	for _, a := range names {
 		for _, b := range names {
-			if PortNamesMatch(a, b) {
+			switch {
+			case PortNamesMatch(a, b):
 				matches++
-				assert.Equal(t, nameRest(a), nameRest(b), "%q %q", a, b)
+				assert.Equal(t, nameKey(a), nameKey(b), "%q %q", a, b)
+			case lettersOnly(a):
+				assert.NotEqual(t, nameKey(a), nameKey(b), "%q %q", a, b)
 			}
 		}
 	}

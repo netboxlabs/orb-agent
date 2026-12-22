@@ -1,9 +1,14 @@
 package neighbors
 
 import (
+	"encoding/hex"
+	"fmt"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func sentPort(ifIndex int) LocalInterface {
@@ -317,6 +322,78 @@ func TestBothNumberingsProvenAndDisagreeing(t *testing.T) {
 			}
 			sent := []LocalInterface{sentPort(5), sentPort(6), sentPort(7), sentPort(8)}
 			assert.Equal(t, tt.want, PlaceLocalPorts(d, sent, false))
+		})
+	}
+}
+
+// timedPlacements times n placements of a device of ports ports back to back,
+// each device built before the clock starts.
+func timedPlacements(place func(ports int) func() map[int]int, ports, n int) time.Duration {
+	runs := make([]func() map[int]int, n)
+	for i := range runs {
+		runs[i] = place(ports)
+	}
+	runtime.GC()
+	start := time.Now()
+	for _, run := range runs {
+		run()
+	}
+	return time.Since(start)
+}
+
+// Placing a device's port numbers grows with its ports as the ports do, not
+// as their square: 64 placements of a 64th of the ports take about as long as
+// one of them all. Both sides span the same time, so a loaded host slows both
+// alike.
+func TestPlaceLocalPortsWorkGrowsWithThePorts(t *testing.T) {
+	const many, runs, bound = 4096, 64, 5.0
+	rawMAC := func(i int) string { return string([]byte{0x02, 0, 0, byte(i >> 16), byte(i >> 8), byte(i)}) }
+	numbered := func(i int) string { return fmt.Sprintf("Ethernet%d", i) }
+	// A name of letters only matches only itself.
+	lettered := func(i int) string {
+		name := []byte("port")
+		for ; i > 0; i /= 26 {
+			name = append(name, byte('a'+i%26))
+		}
+		return string(name)
+	}
+	shapes := []struct {
+		name string
+		port func(i int) string
+		id   func(i int, port string) ID
+	}{
+		{"port ids by name", numbered, func(_ int, port string) ID { return ID{Subtype: PortSubtypeInterfaceName, Value: port} }},
+		{"port ids by mac", numbered, func(i int, _ string) ID { return ID{Subtype: PortSubtypeMAC, Value: rawMAC(i)} }},
+		{"names of letters only", lettered, func(_ int, port string) ID { return ID{Subtype: PortSubtypeInterfaceName, Value: port} }},
+	}
+	for _, shape := range shapes {
+		t.Run(shape.name, func(t *testing.T) {
+			place := func(ports int) func() map[int]int {
+				d := SNMPData{Interfaces: map[int]WalkedInterface{}, LocPorts: map[int]ID{}}
+				mapped := make([]LocalInterface, 0, ports)
+				for i := 1; i <= ports; i++ {
+					port := shape.port(i)
+					d.Interfaces[100+i] = WalkedInterface{Descr: port, Name: port, MAC: hex.EncodeToString([]byte(rawMAC(i)))}
+					d.LocPorts[i] = shape.id(i, port)
+					mapped = append(mapped, sentPort(100+i))
+				}
+				return func() map[int]int { return PlaceLocalPorts(d, mapped, false) }
+			}
+			require.Len(t, place(many)(), many, "each number placed by its port ID")
+
+			few := many / runs
+			var small, large time.Duration
+			ratio := bound
+			// A loaded host can skew one measure, while a scan is over the bound every time.
+			for try := 0; try < 3 && ratio >= bound; try++ {
+				small, large = timedPlacements(place, few, runs), timedPlacements(place, many, 1)
+				for range 2 {
+					small = min(small, timedPlacements(place, few, runs))
+					large = min(large, timedPlacements(place, many, 1))
+				}
+				ratio = float64(large) / float64(small)
+			}
+			assert.Less(t, ratio, bound, "one placement of %d ports took %v, %d of %d took %v", many, large, runs, few, small)
 		})
 	}
 }
