@@ -1646,6 +1646,36 @@ func TestCablePanicKeepsTheDevice(t *testing.T) {
 	assert.Empty(t, lab.r.neighborStore.Match(lab.key(0)))
 }
 
+// A read of a target stored while the pause is sending cables keeps its record,
+// though the target's earlier read panicked the matching at that pause.
+func TestAReadStoredWhileThePauseSendsKeepsItsRecord(t *testing.T) {
+	lab := newCableLab(t, cablePolicy("", threeTargets), map[string]map[string]snmp.PDU{
+		hostA: swA(),
+		hostB: swB(),
+		hostC: swC(heard("sw-b", chassisB, "Ethernet9.1")),
+	})
+	lab.r.neighborStore = neighbors.NewStore(func(name string) string {
+		if name == "Ethernet9.1" {
+			panic("parent name failure")
+		}
+		return ""
+	}, neighbors.Options{})
+	var once sync.Once
+	lab.r.client = &answeringClient{answer: func(entities []diode.Entity) (*diodepb.IngestResponse, error) {
+		if len(cablesIn(entities)) > 0 {
+			once.Do(func() { lab.r.neighborStore.Hold(lab.key(2), neighbors.Record{Names: []string{"sw-c"}}) })
+		}
+		return &diodepb.IngestResponse{}, nil
+	}}
+	for i := range 3 {
+		lab.read(i)
+	}
+	lab.pause()
+
+	require.Len(t, recordsWithMessage(t, lab.logs, cableStepFailed), 1)
+	assert.True(t, lab.r.neighborStore.MatchEach([]string{lab.key(2)})[0].Stored, "sw-c's record stored while the pause sent sw-a's cables")
+}
+
 const (
 	hostC    = "192.0.2.3"
 	chassisC = "00:00:5e:00:53:03"
