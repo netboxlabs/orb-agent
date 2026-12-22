@@ -1185,7 +1185,7 @@ func cumulusDevice(t *testing.T, mfgName string, mfrs cumulusManufacturers, targ
 	runner.manufacturers = mfrs
 	runner.deviceLookup = fixedLookup{}
 
-	entities, _, err := runner.queryTarget(context.Background(), 0, target)
+	entities, _, _, err := runner.queryTarget(context.Background(), 0, target)
 	require.NoError(t, err)
 	var devices []*diode.Device
 	for _, e := range entities {
@@ -1860,7 +1860,7 @@ func TestRunWithMetadata_CumulusModuleTypesFollowNVIDIA(t *testing.T) {
 	mode := config.DiscoverModulesLinecards
 	runner.config.Options.DiscoverModules = &mode
 
-	entities, _, err := runner.queryTarget(context.Background(), 0, config.Target{Host: "192.0.2.1", Port: 161})
+	entities, _, _, err := runner.queryTarget(context.Background(), 0, config.Target{Host: "192.0.2.1", Port: 161})
 	require.NoError(t, err)
 	var makers []string
 	for _, e := range entities {
