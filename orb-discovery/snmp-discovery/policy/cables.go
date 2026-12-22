@@ -341,6 +341,7 @@ type cableRound struct {
 	underWay int                    // scans and crawls running
 	pending  map[string]pendingRead // reads stored since the last pause, by store key
 	timer    *time.Timer            // the pause's end, while the reads pause
+	pause    uint64                 // the pause the timer ends
 	stopped  bool
 	sending  sync.WaitGroup // a pause's cables being sent
 }
@@ -371,19 +372,24 @@ func (r *Runner) readEnded() {
 	if c.underWay > 0 || c.stopped || len(c.pending) == 0 {
 		return
 	}
-	if c.timer == nil {
-		c.timer = time.AfterFunc(cablePause, r.paused)
-		return
+	// A timer of its own for each pause: one that already fired may still be
+	// waiting for the lock, and must not end this pause (paused).
+	if c.timer != nil {
+		c.timer.Stop()
 	}
-	c.timer.Reset(cablePause)
+	c.pause++
+	pause := c.pause
+	c.timer = time.AfterFunc(cablePause, func() { r.paused(pause) })
 }
 
-// paused sends the cables of the reads since the last pause, unless a read
-// started meanwhile or the policy stopped.
-func (r *Runner) paused() {
+// paused ends pause: it sends the cables of the reads since the last pause,
+// unless a read started meanwhile or the policy stopped. A timer can fire just
+// before a read starts and run this only after that read ended, when a later
+// pause is under way; it then sends nothing and leaves the cables to that one.
+func (r *Runner) paused(pause uint64) {
 	c := &r.cables
 	c.mu.Lock()
-	if c.underWay > 0 || c.stopped {
+	if c.underWay > 0 || c.stopped || pause != c.pause {
 		c.mu.Unlock()
 		return
 	}

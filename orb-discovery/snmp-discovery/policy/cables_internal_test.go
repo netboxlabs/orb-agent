@@ -1884,6 +1884,22 @@ func TestAReadUnderWayHoldsTheCablesBack(t *testing.T) {
 	assert.Eventually(t, func() bool { return len(cablesIn(lab.client.recorded()...)) == 2 }, 5*time.Second, cablePause)
 }
 
+// The end of a pause whose timer fired before a read started, and ran only
+// after that read ended, sends nothing: the reads pause again from that read's
+// end.
+func TestAPauseEndOvertakenByAReadSendsNothing(t *testing.T) {
+	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
+	lab.r.runWithMetadata(0, lab.r.scope.Targets[0], "")
+	overtaken := lab.r.cables.pause
+	lab.r.runWithMetadata(1, lab.r.scope.Targets[1], "")
+
+	lab.r.paused(overtaken)
+	assert.Empty(t, cablesIn(lab.client.recorded()...))
+
+	lab.r.paused(lab.r.cables.pause)
+	assert.Len(t, cablesIn(lab.client.recorded()...), 2)
+}
+
 // A policy stopped before its reads pause sends none of their cables.
 func TestStopBeforeThePauseSendsNoCable(t *testing.T) {
 	withCablePause(t, 20*time.Millisecond)
