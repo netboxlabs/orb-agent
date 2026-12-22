@@ -4,11 +4,13 @@ devices:
   .1.3.6.1.4.1.33049.1.1.3: neo
   .1.3.6.1.4.1.33049.1.1.2: ufm
   # MELLANOX-PRODUCTS-MIB product OIDs (revision 2021-11-17), reported as
-  # sysObjectID by MLNX-OS and Onyx. A product NDX catalogs unambiguously, by
-  # this OID or by its MIB object name ignoring case and a leading part-number
-  # M (mqm9700 is the QM9700), takes the NDX model; every other keeps its MIB
-  # object name, so a family NDX holds only as ordering variants (SX1024,
-  # SX6012) is never given one variant's name.
+  # sysObjectID by MLNX-OS and Onyx. Each takes the model of the NDX device type
+  # that records this OID (for the SN2100 and SN2700, the Onyx records
+  # MSN2100-CB2F and MSN2700-CS2F; the records named SN2100 and SN2700 are for
+  # Cumulus Linux), else of the one NDX type named like its MIB object, ignoring
+  # case and a leading part-number M (mqm9700 is the QM9700). Every other keeps
+  # its MIB object name, so a family NDX holds only as ordering variants
+  # (SX1024, SX6012) is never given one variant's name.
   .1.3.6.1.4.1.33049.1.1.1.1012: sx1012
   .1.3.6.1.4.1.33049.1.1.1.10121: sx1012x
   .1.3.6.1.4.1.33049.1.1.1.1016: sx1016
@@ -20,10 +22,10 @@ devices:
   .1.3.6.1.4.1.33049.1.1.1.1700: sx1700
   .1.3.6.1.4.1.33049.1.1.1.1710: sx1710
   .1.3.6.1.4.1.33049.1.1.1.2010: SN2010
-  .1.3.6.1.4.1.33049.1.1.1.2100: SN2100
+  .1.3.6.1.4.1.33049.1.1.1.2100: MSN2100-CB2F
   .1.3.6.1.4.1.33049.1.1.1.2101: sn2100b
   .1.3.6.1.4.1.33049.1.1.1.2410: SN2410
-  .1.3.6.1.4.1.33049.1.1.1.2700: SN2700
+  .1.3.6.1.4.1.33049.1.1.1.2700: MSN2700-CS2F
   .1.3.6.1.4.1.33049.1.1.1.27002: sn27002
   .1.3.6.1.4.1.33049.1.1.1.2701: sn2700b
   .1.3.6.1.4.1.33049.1.1.1.2740: sn2740
