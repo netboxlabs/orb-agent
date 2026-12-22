@@ -257,6 +257,26 @@ class TestPolicyLoadFailureRuns:
         [status] = manager.get_policy_statuses()
         assert [r.status for r in status.runs] == [RunStatus.FAILED, RunStatus.FAILED]
 
+    def test_resend_adds_no_run_when_a_status_poll_overlaps_the_delete(self, manager):
+        """A delete that lands in the middle of a status poll does not lose the failure."""
+        policy = _policy("0 0 1 1 *", package="nbl_missing")
+        read_runs = manager.run_store.get_all_policies_with_runs
+
+        def delete_then_read_runs() -> dict:
+            # The poll has already listed p1 as failed; the agent's delete lands now.
+            with pytest.raises(ValueError, match="not found"):
+                manager.delete_policy("p1")
+            return read_runs()
+
+        with _import_fails():
+            _start_failing(manager, "p1", policy)
+            with patch.object(manager.run_store, "get_all_policies_with_runs", side_effect=delete_then_read_runs):
+                manager.get_policy_statuses()
+            _start_failing(manager, "p1", policy)
+
+        [status] = manager.get_policy_statuses()
+        assert len(status.runs) == 1
+
     def test_same_policy_added_after_its_runs_are_forgotten_adds_a_run(self, manager):
         """Once a removed policy's runs are gone, adding it again is a fresh start."""
         now = [1000.0]

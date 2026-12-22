@@ -234,8 +234,11 @@ class PolicyManager:
                 if name not in removed:
                     del self._removed_since[name]
             for name in list(self._failed_setup_content):
-                if name not in removed and name not in self._setup_failed:
-                    # Removed, and its runs are already gone (or it had none).
+                # Forget a removed policy's failure only once its runs are
+                # gone. The run store is asked directly: ``removed`` was read
+                # before this lock was taken, so a delete that landed since
+                # leaves a policy with runs out of it.
+                if name not in self._setup_failed and not self.run_store.get_runs_for_policy(name):
                     del self._failed_setup_content[name]
             for name, runs in removed.items():
                 if name in self.runners or name in self._setup_failed:
