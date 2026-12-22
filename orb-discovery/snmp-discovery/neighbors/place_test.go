@@ -6,8 +6,8 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func sentPort(ifIndex int) SentInterface {
-	return SentInterface{IfIndex: ifIndex, Type: "1000base-t"}
+func sentPort(ifIndex int) LocalInterface {
+	return LocalInterface{IfIndex: ifIndex, Type: "1000base-t", Sent: true}
 }
 
 func named(name string) WalkedInterface { return WalkedInterface{Descr: name, Name: name} }
@@ -21,7 +21,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Interfaces: map[int]WalkedInterface{40: named("GigabitEthernet0/16/0/0")},
 			LocPorts:   map[int]ID{3: {Subtype: 5, Value: "Gi0/16/0/0"}},
 		}
-		assert.Equal(t, map[int]int{3: 40}, PlaceLocalPorts(d, []SentInterface{sentPort(40)}, false))
+		assert.Equal(t, map[int]int{3: 40}, PlaceLocalPorts(d, []LocalInterface{sentPort(40)}, false))
 	})
 
 	t.Run("both names beat one", func(t *testing.T) {
@@ -32,7 +32,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			},
 			LocPorts: map[int]ID{8: {Subtype: 5, Value: "Te1/4"}},
 		}
-		assert.Equal(t, map[int]int{8: 10}, PlaceLocalPorts(d, []SentInterface{sentPort(10), sentPort(11)}, false))
+		assert.Equal(t, map[int]int{8: 10}, PlaceLocalPorts(d, []LocalInterface{sentPort(10), sentPort(11)}, false))
 	})
 
 	t.Run("interface not sent", func(t *testing.T) {
@@ -57,7 +57,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			},
 			Rem: []RemRow{{PortNum: 6, HasPortNum: true}},
 		}
-		sent := []SentInterface{sentPort(3), sentPort(5), sentPort(6)}
+		sent := []LocalInterface{sentPort(3), sentPort(5), sentPort(6)}
 		assert.Equal(t, map[int]int{5: 5}, PlaceLocalPorts(d, sent, false))
 		assert.Equal(t, map[int]int{5: 5, 6: 6}, PlaceLocalPorts(d, sent, true))
 	})
@@ -67,7 +67,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Interfaces: map[int]WalkedInterface{2: {MAC: mac}},
 			LocPorts:   map[int]ID{4: macID},
 		}
-		sent := []SentInterface{{IfIndex: 2, Type: "1000base-t", MAC: mac}}
+		sent := []LocalInterface{{IfIndex: 2, Type: "1000base-t", Sent: true}}
 		assert.Equal(t, map[int]int{4: 2}, PlaceLocalPorts(d, sent, false))
 	})
 
@@ -76,9 +76,9 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Interfaces: map[int]WalkedInterface{2: {MAC: mac}, 9: {MAC: mac}},
 			LocPorts:   map[int]ID{4: macID},
 		}
-		sent := []SentInterface{
-			{IfIndex: 2, Type: "1000base-t", MAC: mac},
-			{IfIndex: 9, Type: "virtual", MAC: mac},
+		sent := []LocalInterface{
+			{IfIndex: 2, Type: "1000base-t", Sent: true},
+			{IfIndex: 9, Type: "virtual", Sent: true},
 		}
 		assert.Equal(t, map[int]int{4: 2}, PlaceLocalPorts(d, sent, false))
 	})
@@ -88,11 +88,65 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Interfaces: map[int]WalkedInterface{2: {MAC: mac}, 3: {MAC: mac}},
 			LocPorts:   map[int]ID{4: macID},
 		}
-		sent := []SentInterface{
-			{IfIndex: 2, Type: "1000base-t", MAC: mac},
-			{IfIndex: 3, Type: "1000base-t", MAC: mac},
+		sent := []LocalInterface{
+			{IfIndex: 2, Type: "1000base-t", Sent: true},
+			{IfIndex: 3, Type: "1000base-t", Sent: true},
 		}
 		assert.Empty(t, PlaceLocalPorts(d, sent, false))
+	})
+
+	t.Run("mac shared with a port that is not sent", func(t *testing.T) {
+		d := SNMPData{
+			Interfaces: map[int]WalkedInterface{2: {MAC: mac}, 3: {MAC: mac}},
+			LocPorts:   map[int]ID{4: macID},
+		}
+		mapped := []LocalInterface{sentPort(2), {IfIndex: 3, Type: "1000base-t"}}
+		assert.Empty(t, PlaceLocalPorts(d, mapped, false))
+	})
+
+	t.Run("mac shared with a vlan interface that is not sent", func(t *testing.T) {
+		d := SNMPData{
+			Interfaces: map[int]WalkedInterface{2: {MAC: mac}, 9: {MAC: mac}},
+			LocPorts:   map[int]ID{4: macID},
+		}
+		mapped := []LocalInterface{sentPort(2), {IfIndex: 9, Type: "virtual"}}
+		assert.Equal(t, map[int]int{4: 2}, PlaceLocalPorts(d, mapped, false))
+	})
+
+	t.Run("mac shared with an interface of no known type", func(t *testing.T) {
+		d := SNMPData{
+			Interfaces: map[int]WalkedInterface{2: {MAC: mac}, 9: {MAC: mac}},
+			LocPorts:   map[int]ID{4: macID},
+		}
+		assert.Empty(t, PlaceLocalPorts(d, []LocalInterface{sentPort(2)}, false))
+	})
+
+	t.Run("mac of a port that is not sent ties the number", func(t *testing.T) {
+		d := SNMPData{
+			Interfaces: map[int]WalkedInterface{2: {MAC: mac}, 6: named("Ethernet6"), 9: {MAC: mac}},
+			LocPorts:   map[int]ID{2: macID},
+			Rem:        []RemRow{{PortNum: 6, HasPortNum: true}},
+		}
+		mapped := []LocalInterface{{IfIndex: 2, Type: "1000base-t"}, sentPort(6), {IfIndex: 9, Type: "virtual"}}
+		assert.Equal(t, map[int]int{6: 6}, PlaceLocalPorts(d, mapped, false))
+	})
+
+	t.Run("mac of a vlan interface alone ties the number", func(t *testing.T) {
+		d := SNMPData{
+			Interfaces: map[int]WalkedInterface{5: {MAC: mac}, 6: named("Ethernet6")},
+			LocPorts:   map[int]ID{5: macID},
+			Rem:        []RemRow{{PortNum: 6, HasPortNum: true}},
+		}
+		mapped := []LocalInterface{{IfIndex: 5, Type: "virtual", Sent: true}, sentPort(6)}
+		assert.Equal(t, map[int]int{6: 6}, PlaceLocalPorts(d, mapped, false))
+	})
+
+	t.Run("number of an interface that is not sent", func(t *testing.T) {
+		d := SNMPData{
+			Interfaces: map[int]WalkedInterface{9: named("Ethernet9")},
+			Rem:        []RemRow{{PortNum: 9, HasPortNum: true}},
+		}
+		assert.Empty(t, PlaceLocalPorts(d, []LocalInterface{{IfIndex: 9, Type: "1000base-t"}}, true))
 	})
 
 	t.Run("mac of an interface that is not sent", func(t *testing.T) {
@@ -100,7 +154,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Interfaces: map[int]WalkedInterface{7: {MAC: mac}},
 			LocPorts:   map[int]ID{3: macID},
 		}
-		assert.Empty(t, PlaceLocalPorts(d, []SentInterface{sentPort(3)}, true))
+		assert.Empty(t, PlaceLocalPorts(d, []LocalInterface{sentPort(3)}, true))
 	})
 
 	t.Run("number is the ifIndex by vendor", func(t *testing.T) {
@@ -111,7 +165,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 				518: {Subtype: 7, Value: "518"},
 			},
 		}
-		sent := []SentInterface{sentPort(513), sentPort(518)}
+		sent := []LocalInterface{sentPort(513), sentPort(518)}
 		assert.Equal(t, map[int]int{513: 513, 518: 518}, PlaceLocalPorts(d, sent, true))
 		assert.Empty(t, PlaceLocalPorts(d, sent, false))
 	})
@@ -122,7 +176,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			LocPorts:   map[int]ID{5: {Subtype: 5, Value: "Ethernet5"}},
 			Rem:        []RemRow{{PortNum: 6, HasPortNum: true}},
 		}
-		sent := []SentInterface{sentPort(5), sentPort(6)}
+		sent := []LocalInterface{sentPort(5), sentPort(6)}
 		assert.Equal(t, map[int]int{5: 5, 6: 6}, PlaceLocalPorts(d, sent, false))
 	})
 
@@ -133,7 +187,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			LocPorts:   map[int]ID{1: {Subtype: 5, Value: "Ethernet1"}},
 			Rem:        []RemRow{{PortNum: 2, HasPortNum: true}},
 		}
-		sent := []SentInterface{sentPort(101), sentPort(102)}
+		sent := []LocalInterface{sentPort(101), sentPort(102)}
 		assert.Equal(t, map[int]int{1: 101, 2: 102}, PlaceLocalPorts(d, sent, false))
 	})
 
@@ -142,7 +196,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Interfaces: map[int]WalkedInterface{6: named("Ethernet6")},
 			Rem:        []RemRow{{PortNum: 6, HasPortNum: true}},
 		}
-		assert.Empty(t, PlaceLocalPorts(d, []SentInterface{sentPort(6)}, false))
+		assert.Empty(t, PlaceLocalPorts(d, []LocalInterface{sentPort(6)}, false))
 	})
 
 	t.Run("proof broken by one port", func(t *testing.T) {
@@ -156,7 +210,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			},
 			Rem: []RemRow{{PortNum: 6, HasPortNum: true}},
 		}
-		sent := []SentInterface{sentPort(5), sentPort(6), sentPort(9)}
+		sent := []LocalInterface{sentPort(5), sentPort(6), sentPort(9)}
 		assert.Equal(t, map[int]int{5: 5, 7: 9}, PlaceLocalPorts(d, sent, false))
 	})
 
@@ -172,7 +226,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			},
 			Rem: []RemRow{{PortNum: 2, HasPortNum: true}},
 		}
-		sent := []SentInterface{sentPort(101), sentPort(102), sentPort(109)}
+		sent := []LocalInterface{sentPort(101), sentPort(102), sentPort(109)}
 		assert.Equal(t, map[int]int{1: 101, 7: 109}, PlaceLocalPorts(d, sent, false))
 	})
 
@@ -181,7 +235,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Interfaces: map[int]WalkedInterface{2: {MAC: mac}},
 			LocPorts:   map[int]ID{3: macID, 4: macID},
 		}
-		sent := []SentInterface{{IfIndex: 2, Type: "1000base-t", MAC: mac}}
+		sent := []LocalInterface{{IfIndex: 2, Type: "1000base-t", Sent: true}}
 		assert.Empty(t, PlaceLocalPorts(d, sent, false))
 	})
 
@@ -191,7 +245,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			LocPorts:   map[int]ID{5: {Subtype: 5, Value: "Ethernet5"}},
 			Rem:        []RemRow{{PortNum: 6, HasPortNum: false}},
 		}
-		sent := []SentInterface{sentPort(5), sentPort(6)}
+		sent := []LocalInterface{sentPort(5), sentPort(6)}
 		assert.Equal(t, map[int]int{5: 5}, PlaceLocalPorts(d, sent, false))
 	})
 
@@ -203,7 +257,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 				6: {Subtype: PortSubtypeMAC, Value: "not-a-mac"},
 			},
 		}
-		sent := []SentInterface{sentPort(5), sentPort(6)}
+		sent := []LocalInterface{sentPort(5), sentPort(6)}
 		assert.Equal(t, map[int]int{5: 5, 6: 6}, PlaceLocalPorts(d, sent, false))
 		delete(d.LocPorts, 5)
 		assert.Empty(t, PlaceLocalPorts(d, sent, false))
@@ -217,7 +271,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 				6: {Subtype: PortSubtypeMAC, Value: "\x00\x00\x00\x00\x00\x00"},
 			},
 		}
-		sent := []SentInterface{sentPort(5), sentPort(6)}
+		sent := []LocalInterface{sentPort(5), sentPort(6)}
 		assert.Equal(t, map[int]int{5: 5, 6: 6}, PlaceLocalPorts(d, sent, false))
 		delete(d.LocPorts, 5)
 		assert.Empty(t, PlaceLocalPorts(d, sent, false))
@@ -234,7 +288,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			},
 			Rem: []RemRow{{PortNum: 6, HasPortNum: true}},
 		}
-		sent := []SentInterface{sentPort(5), sentPort(6)}
+		sent := []LocalInterface{sentPort(5), sentPort(6)}
 		assert.Equal(t, map[int]int{5: 5}, PlaceLocalPorts(d, sent, false))
 	})
 }
@@ -261,7 +315,7 @@ func TestBothNumberingsProvenAndDisagreeing(t *testing.T) {
 				LocPorts:  map[int]ID{5: {Subtype: 5, Value: "Ethernet5"}},
 				Rem:       []RemRow{{PortNum: 6, HasPortNum: true}, {PortNum: 8, HasPortNum: true}},
 			}
-			sent := []SentInterface{sentPort(5), sentPort(6), sentPort(7), sentPort(8)}
+			sent := []LocalInterface{sentPort(5), sentPort(6), sentPort(7), sentPort(8)}
 			assert.Equal(t, tt.want, PlaceLocalPorts(d, sent, false))
 		})
 	}

@@ -1,23 +1,22 @@
 package neighbors
 
-import "slices"
-
-// SentInterface is an interface this read sends, by its ifIndex.
-type SentInterface struct {
+// LocalInterface is an interface this read mapped, by its ifIndex: the type
+// it was given and whether the read sends it.
+type LocalInterface struct {
 	IfIndex int
 	Type    string
-	MAC     string
+	Sent    bool
 }
 
 // PlaceLocalPorts gives, for each LLDP local port number it can place, the
 // ifIndex of the interface this read sends for it. numberIsIfIndex says the
 // device is of a vendor whose LLDP port number is documented to be the ifIndex.
 // A number the device's own data does not settle is left out.
-func PlaceLocalPorts(d SNMPData, sent []SentInterface, numberIsIfIndex bool) map[int]int {
-	sentByIndex := make(map[int]SentInterface, len(sent))
-	for _, s := range sent {
-		if _, dup := sentByIndex[s.IfIndex]; !dup {
-			sentByIndex[s.IfIndex] = s
+func PlaceLocalPorts(d SNMPData, mapped []LocalInterface, numberIsIfIndex bool) map[int]int {
+	byIndex := make(map[int]LocalInterface, len(mapped))
+	for _, l := range mapped {
+		if _, dup := byIndex[l.IfIndex]; !dup {
+			byIndex[l.IfIndex] = l
 		}
 	}
 
@@ -43,9 +42,9 @@ func PlaceLocalPorts(d SNMPData, sent []SentInterface, numberIsIfIndex bool) map
 		var settled bool
 		switch id.Subtype {
 		case PortSubtypeInterfaceName, PortSubtypeLocal:
-			settled = placeByName(n, id, d, sentByIndex, placed, tied)
+			settled = placeByName(n, id, d, byIndex, placed, tied)
 		case PortSubtypeMAC:
-			settled = placeByMAC(n, id, d, sent, placed, tied)
+			settled = placeByMAC(n, id, d, byIndex, placed, tied)
 		}
 		if !settled {
 			byValue = append(byValue, n)
@@ -55,7 +54,7 @@ func PlaceLocalPorts(d SNMPData, sent []SentInterface, numberIsIfIndex bool) map
 	byValueRule := valueRule(d, tied, numberIsIfIndex)
 	for _, n := range byValue {
 		if ifIndex, ok := byValueRule(n); ok {
-			if _, isSent := sentByIndex[ifIndex]; isSent {
+			if byIndex[ifIndex].Sent {
 				placed[n] = ifIndex
 			}
 		}
@@ -65,7 +64,7 @@ func PlaceLocalPorts(d SNMPData, sent []SentInterface, numberIsIfIndex bool) map
 }
 
 // placeByName is step 1. It reports whether the port ID settled the number.
-func placeByName(n int, id ID, d SNMPData, sent map[int]SentInterface, placed, tied map[int]int) bool {
+func placeByName(n int, id ID, d SNMPData, mapped map[int]LocalInterface, placed, tied map[int]int) bool {
 	var both, one []int
 	for ifIndex, w := range d.Interfaces {
 		descr := PortNamesMatch(id.Value, w.Descr)
@@ -86,7 +85,7 @@ func placeByName(n int, id ID, d SNMPData, sent map[int]SentInterface, placed, t
 		return false
 	case 1:
 		tied[n] = found[0]
-		if _, ok := sent[found[0]]; ok {
+		if mapped[found[0]].Sent {
 			placed[n] = found[0]
 		}
 	}
@@ -94,36 +93,35 @@ func placeByName(n int, id ID, d SNMPData, sent map[int]SentInterface, placed, t
 }
 
 // placeByMAC is step 2. It reports whether the port ID settled the number.
-func placeByMAC(n int, id ID, d SNMPData, sent []SentInterface, placed, tied map[int]int) bool {
+// Every walked interface with the address is a candidate, sent or not, unless
+// it was mapped to a type that carries no cable: a port the read does not
+// send may be the one the ID names.
+func placeByMAC(n int, id ID, d SNMPData, mapped map[int]LocalInterface, placed, tied map[int]int) bool {
 	mac, ok := id.MAC(PortSubtypeMAC)
 	if !ok || mac == zeroMACText {
 		// No address to look for: the ID points nowhere, so the number goes by value.
 		return false
 	}
-	var hits []int
-	for _, s := range sent {
-		if s.MAC == mac && CanCable(s.Type) && !slices.Contains(hits, s.IfIndex) {
-			hits = append(hits, s.IfIndex)
+	var holders, ports []int
+	for ifIndex, w := range d.Interfaces {
+		if w.MAC != mac {
+			continue
+		}
+		holders = append(holders, ifIndex)
+		if CanCable(mapped[ifIndex].Type) {
+			ports = append(ports, ifIndex)
 		}
 	}
-	switch len(hits) {
-	case 0:
-		var walked []int
-		for ifIndex, w := range d.Interfaces {
-			if w.MAC == mac {
-				walked = append(walked, ifIndex)
-			}
+	switch {
+	case len(holders) == 0:
+		return false
+	case len(ports) == 1:
+		tied[n] = ports[0]
+		if mapped[ports[0]].Sent {
+			placed[n] = ports[0]
 		}
-		if len(walked) == 0 {
-			return false
-		}
-		if len(walked) == 1 {
-			tied[n] = walked[0]
-		}
-		return true
-	case 1:
-		tied[n] = hits[0]
-		placed[n] = hits[0]
+	case len(ports) == 0 && len(holders) == 1:
+		tied[n] = holders[0]
 	}
 	return true
 }

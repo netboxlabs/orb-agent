@@ -1676,6 +1676,66 @@ func TestAReadStoredWhileThePauseSendsKeepsItsRecord(t *testing.T) {
 	assert.True(t, lab.r.neighborStore.MatchEach([]string{lab.key(2)})[0].Stored, "sw-c's record stored while the pause sent sw-a's cables")
 }
 
+// cablePolicyExcluding is cablePolicy over both targets, excluding the
+// interfaces pattern matches.
+func cablePolicyExcluding(t *testing.T, pattern string) string {
+	t.Helper()
+	const tags = "        tags: [lab-cables]\n"
+	p := cablePolicy("", bothTargets)
+	require.Contains(t, p, tags)
+	return strings.Replace(p, tags, tags+"        interface_exclude_patterns: ['"+pattern+"']\n", 1)
+}
+
+// sharedMAC is the one MAC of the interfaces swAOnlyEthernet2RunsLLDP gives.
+const sharedMAC = "00:00:5e:00:53:11"
+
+// swAOnlyEthernet2RunsLLDP is sw-a with Ethernet2 giving its MAC as its LLDP
+// port ID and hearing sw-b's Ethernet7, and with other, which holds the same
+// MAC and runs no LLDP.
+func swAOnlyEthernet2RunsLLDP(other lldpPort) map[string]snmp.PDU {
+	byMAC := lldpID{subtype: neighbors.PortSubtypeMAC, value: rawMAC(sharedMAC)}
+	other.mac = sharedMAC
+	rows := swA(
+		lldpPort{ifIndex: 2, name: "Ethernet2", mac: sharedMAC, portID: byMAC, hears: []lldpHeard{hearsSwB}},
+		other,
+	)
+	n := strconv.Itoa(other.ifIndex)
+	delete(rows, oidLLDPLocal+"7.1.2."+n)
+	delete(rows, oidLLDPLocal+"7.1.3."+n)
+	return rows
+}
+
+// An excluded port that shares its MAC with a sent port keeps its neighbor off
+// the sent port when its LLDP port ID is that MAC.
+func TestAnExcludedPortSharingAMACKeepsItsNeighborOffTheSentPort(t *testing.T) {
+	lab := newCableLab(t, cablePolicyExcluding(t, "^Ethernet2$"), map[string]map[string]snmp.PDU{
+		hostA: swAOnlyEthernet2RunsLLDP(lldpPort{ifIndex: 1, name: "Ethernet1"}),
+		hostB: silentSwB(),
+	})
+	lab.readAlone(1)
+	lab.readAlone(0)
+
+	assert.Empty(t, cablesIn(lab.client.recorded()...))
+	assert.Equal(t, map[string]string{hostA + "/": "local_port_not_sent"}, noCableReasons(t, lab.logs))
+}
+
+// An excluded interface that cannot hold a cable does not stop a port that
+// shares its MAC from being placed by it.
+func TestAnExcludedVirtualInterfaceSharingAMACLeavesThePortPlaced(t *testing.T) {
+	rows := swAOnlyEthernet2RunsLLDP(lldpPort{ifIndex: 3, name: "Vlan1"})
+	rows[".1.3.6.1.2.1.2.2.1.3.3"] = snmp.PDU{Type: gosnmp.Integer, Value: 135} // l2vlan
+	lab := newCableLab(t, cablePolicyExcluding(t, "^Vlan1$"), map[string]map[string]snmp.PDU{
+		hostA: rows,
+		hostB: silentSwB(),
+	})
+	lab.readAlone(1)
+	lab.readAlone(0)
+
+	cables := cablesIn(lab.client.recorded()...)
+	require.Len(t, cables, 1)
+	assert.ElementsMatch(t, []string{"sw-a/Ethernet2", "sw-b/Ethernet7"}, endNames(t, cables[0]))
+}
+
 const (
 	hostC    = "192.0.2.3"
 	chassisC = "00:00:5e:00:53:03"
