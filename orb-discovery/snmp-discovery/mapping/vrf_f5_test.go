@@ -1,10 +1,13 @@
 package mapping
 
 import (
+	"bytes"
+	"encoding/json"
 	"log/slog"
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/netboxlabs/diode-sdk-go/diode"
@@ -341,4 +344,61 @@ func TestTranslateF5RouteDomains_SkipsMappedAndUnspecifiedIPv6(t *testing.T) {
 	entities, vrfByIP := TranslateF5RouteDomains(oids, nil, sendAll, nil, slog.Default())
 	assert.Nil(t, entities)
 	assert.Nil(t, vrfByIP)
+}
+
+// Two interfaces carrying the VLAN's name leave the self IP unassigned, but
+// when an exclude pattern removed both, the self IP goes with them.
+func TestTranslateF5RouteDomains_SharedNameAllExcludedDropsSelfIP(t *testing.T) {
+	oids := joinOids(
+		ifRows(testIfName, map[int]string{10: "/Common/vlan_a", 11: "/Common/vlan_b", 12: "/Common/vlan_b"}),
+		f5Row("/PartA/self_a", f5TypeIPv4z, zoned("192.0.2.10", 10), v4mask(24), false, "/Common/vlan_a"),
+		f5Row("/PartB/self_b", f5TypeIPv4z, zoned("198.51.100.10", 20), v4mask(24), false, "/Common/vlan_b"),
+	)
+	byIface, byIdx := f5Interfaces(10, 11, 12)
+	inRun := func(iface *diode.Interface) (bool, bool) {
+		excluded := iface == byIdx[11] || iface == byIdx[12]
+		return !excluded, excluded
+	}
+	entities, vrfByIP := TranslateF5RouteDomains(oids, byIface, inRun, nil, slog.Default())
+	ips, vrfs := f5View(t, entities, vrfByIP)
+
+	assert.Equal(t, []f5IPView{{"192.0.2.10/24", "rd10", "if10"}}, ips)
+	require.Len(t, vrfs, 1)
+	assert.Equal(t, "rd10", *vrfs[0].Name)
+}
+
+// A row whose floating flag never came back may be a floating self IP that
+// both units of an HA pair report, so it is not sent.
+func TestTranslateF5RouteDomains_MissingFloatingFlagSkipsRow(t *testing.T) {
+	oids := f5Row("/PartA/self_a", f5TypeIPv4z, zoned("192.0.2.10", 10), v4mask(24), false, "/Common/vlan_a")
+	for oid := range oids {
+		if strings.HasPrefix(oid, oidF5SelfIPIsFloating+".") {
+			delete(oids, oid)
+		}
+	}
+	entities, vrfByIP := TranslateF5RouteDomains(oids, nil, sendAll, nil, slog.Default())
+	assert.Nil(t, entities)
+	assert.Nil(t, vrfByIP)
+}
+
+// Route domain 0 rows are routine and malformed rows are not: the debug log
+// tells them apart.
+func TestTranslateF5RouteDomains_LogsMalformedRowsApartFromRouteDomainZero(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	oids := joinOids(
+		f5Row("/Common/plain", f5TypeIPv4, plain("198.51.100.5"), v4mask(24), false, "/Common/vlan_a"),
+		f5Row("/PartB/zone0", f5TypeIPv4z, zoned("198.51.100.7", 0), v4mask(24), false, "/Common/vlan_a"),
+		f5Row("/PartB/short", f5TypeIPv4z, []byte{198, 51, 100, 8, 0, 20}, v4mask(24), false, "/Common/vlan_a"),
+	)
+	TranslateF5RouteDomains(oids, nil, sendAll, nil, logger)
+
+	messages := map[string]int{}
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var rec struct{ Msg string }
+		require.NoError(t, json.Unmarshal([]byte(line), &rec))
+		messages[rec.Msg]++
+	}
+	assert.Equal(t, 1, messages["f5: skipping malformed self IP"])
+	assert.Equal(t, 2, messages["f5: route domain 0 self IP left to IP-MIB"])
 }

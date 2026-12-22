@@ -640,8 +640,9 @@ A tier that exposes VRF names but no membership (split-arc agents) merges member
 **F5 BIG-IP route domains.** BIG-IP lists only route domain 0 addresses in the standard IP-MIB tables, so self IPs in other route domains never appear there. On F5 devices with `discover_vrfs` enabled, snmp-discovery also reads F5's self IP table (`sysSelfIpTable`), whose addresses carry their route domain number:
 
 - Each self IP in route domain N is emitted in a VRF named `rd<N>`, for example `rd10`, on the interface whose name matches the self IP's VLAN. When no walked interface, or more than one, carries that name, the address is sent unassigned. Its derived prefix carries the same VRF.
+- A self IP on an interface removed by `interface_exclude_patterns` is left out with it, as the interface's IP-MIB addresses are.
 - The same address in two route domains is sent as two addresses, one in each VRF.
-- Floating self IPs are not sent: both units of an HA pair report them.
+- Floating self IPs are not sent: both units of an HA pair report them. Nor is a self IP whose floating flag the device did not return.
 - Route domain 0 addresses still come from the standard tables, as before.
 - SNMP reports the route domain number but not its name, so the same number on two unrelated BIG-IP systems lands in the same VRF.
 - Virtual addresses (VIPs) are not discovered.

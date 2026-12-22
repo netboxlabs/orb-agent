@@ -24,19 +24,21 @@ const (
 	oidF5SelfIPVlanName   = "1.3.6.1.4.1.3375.2.1.2.8.1.2.1.7"
 )
 
-// InetAddressType values that carry a zone, which BIG-IP uses for the
-// route domain id.
+// InetAddressType values. The zoned ones carry the route domain id.
 const (
+	inetAddressIPv4  = 1
+	inetAddressIPv6  = 2
 	inetAddressIPv4z = 3
 	inetAddressIPv6z = 4
 )
 
 type f5SelfIPRow struct {
-	addrType int
-	addr     []byte
-	mask     []byte
-	floating bool
-	vlan     string
+	addrType      int
+	addr          []byte
+	mask          []byte
+	floating      bool
+	floatingKnown bool
+	vlan          string
 }
 
 // TranslateF5RouteDomains emits the F5 self IPs that sit in a non-zero route
@@ -65,7 +67,7 @@ func TranslateF5RouteDomains(
 	}
 	sort.Strings(indexes)
 
-	ifaceByName := f5InterfacesByName(oids, ifIndexByIface)
+	ifacesByName := f5InterfacesByName(oids, ifIndexByIface)
 	ipMapper := NewIPAddressMapper(logger)
 	vrfByRouteDomain := make(map[uint32]*diode.VRF)
 	vrfByIP := make(map[*diode.IPAddress]*diode.VRF)
@@ -74,13 +76,19 @@ func TranslateF5RouteDomains(
 
 	for _, idx := range indexes {
 		row := rows[idx]
-		if row.floating {
-			logger.Debug("f5: skipping floating self IP", "index", idx)
+		// A row whose flag did not come back may be floating, and both
+		// units of an HA pair report a floating self IP.
+		if row.floating || !row.floatingKnown {
+			logger.Debug("f5: skipping floating self IP, or one whose floating flag did not come back", "index", idx)
 			continue
 		}
 		ip, routeDomain, ok := decodeZonedAddress(row.addrType, row.addr)
 		if !ok {
-			logger.Debug("f5: skipping self IP outside a non-zero route domain or malformed", "index", idx)
+			logger.Debug("f5: skipping malformed self IP", "index", idx)
+			continue
+		}
+		if routeDomain == 0 {
+			logger.Debug("f5: route domain 0 self IP left to IP-MIB", "index", idx)
 			continue
 		}
 		hostBits := 8 * len(ip)
@@ -101,17 +109,14 @@ func TranslateF5RouteDomains(
 		}
 		seen[key] = true
 
-		iface := ifaceByName[row.vlan]
-		if iface == nil {
-			logger.Debug("f5: no single interface named like the self IP's VLAN; leaving it unassigned",
-				"address", address, "vlan", row.vlan)
-		} else if sent, excluded := inRun(iface); excluded {
+		iface, excluded := f5SelfIPInterface(ifacesByName[row.vlan], inRun)
+		if excluded {
 			logger.Debug("f5: skipping self IP on an excluded interface", "address", address, "vlan", row.vlan)
 			continue
-		} else if !sent {
-			logger.Debug("f5: the self IP's interface is left out of this run; leaving it unassigned",
+		}
+		if iface == nil {
+			logger.Debug("f5: no single sent interface is named like the self IP's VLAN; leaving it unassigned",
 				"address", address, "vlan", row.vlan)
-			iface = nil
 		}
 
 		vrf := vrfByRouteDomain[routeDomain]
@@ -165,7 +170,12 @@ func collectF5SelfIPRows(oids ObjectIDValueMap) map[string]*f5SelfIPRow {
 		} else if idx, ok := oidSuffix(oid, oidF5SelfIPNetmask); ok {
 			row(idx).mask = []byte(value.Value)
 		} else if idx, ok := oidSuffix(oid, oidF5SelfIPIsFloating); ok {
-			row(idx).floating = value.Value == "1"
+			switch value.Value {
+			case "1":
+				row(idx).floating, row(idx).floatingKnown = true, true
+			case "0":
+				row(idx).floatingKnown = true
+			}
 		} else if idx, ok := oidSuffix(oid, oidF5SelfIPVlanName); ok {
 			row(idx).vlan = TrimSNMPString(value.Value)
 		}
@@ -174,10 +184,13 @@ func collectF5SelfIPRows(oids ObjectIDValueMap) map[string]*f5SelfIPRow {
 }
 
 // decodeZonedAddress splits an ipv4z / ipv6z address into the address and
-// its zone, the route domain id. Unzoned types and zone 0 are route domain 0.
+// its zone, the route domain id. Unzoned types and zone 0 are route domain 0,
+// returned as zone 0 with no address; ok is false for a malformed row.
 func decodeZonedAddress(addrType int, raw []byte) (net.IP, uint32, bool) {
 	var size int
 	switch addrType {
+	case inetAddressIPv4, inetAddressIPv6:
+		return nil, 0, true
 	case inetAddressIPv4z:
 		size = net.IPv4len
 	case inetAddressIPv6z:
@@ -190,7 +203,7 @@ func decodeZonedAddress(addrType int, raw []byte) (net.IP, uint32, bool) {
 	}
 	zone := binary.BigEndian.Uint32(raw[size:])
 	if zone == 0 {
-		return nil, 0, false
+		return nil, 0, true
 	}
 	ip := net.IP(append([]byte(nil), raw[:size]...))
 	// An IPv4-mapped address in an ipv6z row would print as IPv4 beside an
@@ -201,9 +214,10 @@ func decodeZonedAddress(addrType int, raw []byte) (net.IP, uint32, bool) {
 	return ip, zone, true
 }
 
-// f5InterfacesByName maps each interface name (ifName, else ifDescr) that
-// exactly one walked interface carries to that interface.
-func f5InterfacesByName(oids ObjectIDValueMap, ifIndexByIface map[*diode.Interface]int) map[string]*diode.Interface {
+// f5InterfacesByName maps each interface name (ifName, else ifDescr) to the
+// walked interfaces that carry it, with nil for an ifIndex the mapper has no
+// interface for, so a name is ambiguous whenever two rows carry it.
+func f5InterfacesByName(oids ObjectIDValueMap, ifIndexByIface map[*diode.Interface]int) map[string][]*diode.Interface {
 	ifaceByIndex := make(map[int]*diode.Interface, len(ifIndexByIface))
 	for iface, idx := range ifIndexByIface {
 		ifaceByIndex[idx] = iface
@@ -226,30 +240,47 @@ func f5InterfacesByName(oids ObjectIDValueMap, ifIndexByIface map[*diode.Interfa
 			names[idx] = descr
 		}
 	}
-	count := make(map[string]int)
-	for _, name := range names {
-		count[name]++
-	}
-	out := make(map[string]*diode.Interface)
+	out := make(map[string][]*diode.Interface)
 	for idx, name := range names {
-		if name == "" || count[name] != 1 {
-			continue
-		}
-		if iface := ifaceByIndex[idx]; iface != nil {
-			out[name] = iface
+		if name != "" {
+			out[name] = append(out[name], ifaceByIndex[idx])
 		}
 	}
 	return out
 }
 
-func f5RouteDomainVrf(routeDomain uint32, defaults *config.Defaults) *diode.VRF {
-	name := "rd" + strconv.FormatUint(uint64(routeDomain), 10)
-	vrf := &diode.VRF{Name: &name}
-	if defaults != nil {
-		for _, t := range defaults.Tags {
-			tagName := t
-			vrf.Tags = append(vrf.Tags, &diode.Tag{Name: &tagName})
+// f5SelfIPInterface picks the interface for a self IP among those named like
+// its VLAN: the only one, when the run sends it. excluded is true when an
+// exclude pattern removed every one of them, which takes the self IP out too,
+// as it does an interface's IP-MIB addresses.
+func f5SelfIPInterface(
+	candidates []*diode.Interface, inRun func(*diode.Interface) (sent, excluded bool),
+) (*diode.Interface, bool) {
+	allExcluded := len(candidates) > 0
+	var sent *diode.Interface
+	for _, iface := range candidates {
+		if iface == nil {
+			allExcluded = false
+			continue
+		}
+		isSent, isExcluded := inRun(iface)
+		if !isExcluded {
+			allExcluded = false
+		}
+		if isSent {
+			sent = iface
 		}
 	}
-	return vrf
+	if allExcluded {
+		return nil, true
+	}
+	if len(candidates) != 1 {
+		return nil, false
+	}
+	return sent, false
+}
+
+func f5RouteDomainVrf(routeDomain uint32, defaults *config.Defaults) *diode.VRF {
+	name := "rd" + strconv.FormatUint(uint64(routeDomain), 10)
+	return &diode.VRF{Name: &name, Tags: vrfDefaultTags(defaults)}
 }
