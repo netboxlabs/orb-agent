@@ -109,9 +109,31 @@ jobs:
     outputs:
       digest: ${{ steps.digest.outputs.digest }}
 
+  resolve-pktvisor:
+    name: Resolve pktvisor latest-alpine
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: get-next-version
+    if: needs.get-next-version.outputs.new-release-published == 'true'
+    steps:
+      # A release ships the latest pktvisor release, not the Dockerfile's default
+      # develop-alpine. Resolved once, like otlpinf above.
+      - name: Resolve the latest-alpine tag to a digest
+        id: digest
+        run: |
+          digest=$(docker buildx imagetools inspect docker.io/netboxlabs/pktvisor:latest-alpine --format '{{.Manifest.Digest}}')
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::could not resolve netboxlabs/pktvisor:latest-alpine to a digest, got '$digest'"
+            exit 1
+          fi
+          echo "pktvisor:latest-alpine is $digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+    outputs:
+      digest: ${{ steps.digest.outputs.digest }}
+
   build:
     name: Build (${{ matrix.platform }})
-    needs: [get-next-version, resolve-otel]
+    needs: [get-next-version, resolve-otel, resolve-pktvisor]
     runs-on: ${{ matrix.runner }}
     if: needs.get-next-version.outputs.new-release-published == 'true'
     permissions:
@@ -162,6 +184,7 @@ jobs:
             BUILD_COMMIT=${{ env.BUILD_COMMIT }}
             BUILD_TRACK=release
             OTEL_TAG=latest@${{ needs.resolve-otel.outputs.digest }}
+            PKTVISOR_TAG=latest-alpine@${{ needs.resolve-pktvisor.outputs.digest }}
             NETWORK_DISCOVERY_VERSION=${{ inputs.network-version }}
             SNMP_DISCOVERY_VERSION=${{ inputs.snmp-version }}
             GNMI_DISCOVERY_VERSION=${{ inputs.gnmi-version }}
