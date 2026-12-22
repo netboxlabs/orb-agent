@@ -822,15 +822,19 @@ type unitStep struct {
 
 // reach is where interfaces lead: a port, whether they lead to ports of
 // several names, and whether a name on the way gives several interfaces.
+// portSplit says the way splits at a name the record lists as a port and as
+// an interface that leads to another port.
 type reach struct {
-	idx   int
-	split bool
-	twice bool
+	idx       int
+	split     bool
+	twice     bool
+	portSplit bool
 }
 
 func (r *reach) add(rec *Record, o reach) {
 	r.split = r.split || o.split
 	r.twice = r.twice || o.twice
+	r.portSplit = r.portSplit || o.portSplit
 	switch {
 	case o.idx == unresolved:
 	case r.idx == unresolved:
@@ -894,17 +898,17 @@ func (w *unitWalk) lead(i int) int {
 	return unresolved
 }
 
-// leadsNowhere reports whether the way of every interface in found reaches no
-// port. A way that splits between ports reaches them.
-func (w *unitWalk) leadsNowhere(found []int) bool {
+// splitsApart reports whether the way of an interface in found splits between
+// ports other than at a name listed as a port.
+func (w *unitWalk) splitsApart(found []int) bool {
 	w.start()
 	defer w.fresh()
 	for _, i := range found {
-		if w.from(i, "").idx != unresolved {
-			return false
+		if r := w.from(i, ""); r.split && !r.portSplit {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // heardAt returns the port a row was heard on: the port the interface it
@@ -979,6 +983,7 @@ func (w *unitWalk) step(s unitStep, carried bool) reach {
 		for _, p := range g.carry {
 			r.add(w.rec, w.step(unitStep{parent: p, mac: s.mac}, s.mac != ""))
 		}
+		r.portSplit = r.portSplit || r.split && len(g.ports) > 0
 	}
 	memo[s] = r
 	return r
@@ -1815,19 +1820,24 @@ func (m *matcher) holdPorts(rec *Record, pid ID) []int {
 }
 
 // holdUp returns the ports a name names: those the interfaces it finds lead
-// up to, or, when it finds none or they all lead nowhere, those of the nearest
-// parent name above it, never through a lane of its parent. A unit the far
-// device sent names the port above it when its way there breaks: a parent it
-// did not send, or a MAC of its own that its parent does not give. Once a name
-// finds interfaces, the climb keeps to their devices: in a stack's read, a
-// unit one member sent is on no port of another. A way that splits between
-// ports stops the climb.
+// up to, or, when it finds none or none of them leads up to a port, those of
+// the nearest parent name above it, never through a lane of its parent. A
+// unit the far device sent names the port above it when its way there breaks
+// or splits at a port: a parent it did not send, a MAC of its own that its
+// parent does not give, or a parent name the far device lists both as a port
+// and as a unit of another port. A way that splits between units of two ports,
+// which only a hand-built parent gives, ends the climb. Once a name finds
+// interfaces, the climb keeps to their devices: in a stack's read, a unit one
+// member sent is on no port of another.
 func (m *matcher) holdUp(rec *Record, text string) []int {
 	var on map[string]bool
 	for text = strings.TrimSpace(text); text != ""; {
 		if found := m.nameGroupsOn(rec, text, on); len(found) > 0 {
-			if !m.unitWalk(rec).leadsNowhere(found) {
-				return m.leadUp(rec, found)
+			if ports := m.leadUp(rec, found); len(ports) > 0 {
+				return ports
+			}
+			if m.unitWalk(rec).splitsApart(found) {
+				return nil
 			}
 			if on == nil {
 				on = map[string]bool{}
