@@ -37,12 +37,17 @@ func PortNamesMatch(a, b string) bool {
 	return strings.HasPrefix(al, bl) || strings.HasPrefix(bl, al)
 }
 
-// nameRest is what follows the leading letters of a port name, without the
-// space around it and with A to Z as a to z. Two names PortNamesMatch calls
-// the same have the same nameRest.
-func nameRest(name string) string {
-	_, rest := splitLetters(foldASCII(strings.TrimSpace(name)))
-	return rest
+// nameKey is what an index files a port name under: what follows its leading
+// letters, without the space around the name and with A to Z as a to z. Two
+// names PortNamesMatch calls the same have the same key. A name with nothing
+// after its leading letters matches only itself, so it is filed under itself
+// rather than beside every other such name.
+func nameKey(name string) string {
+	folded := foldASCII(strings.TrimSpace(name))
+	if _, rest := splitLetters(folded); rest != "" {
+		return rest
+	}
+	return "\x00" + folded
 }
 
 // splitLetters splits s into its leading ASCII letters and the rest.

@@ -1158,7 +1158,7 @@ type ifLookup struct {
 type ifKind uint8
 
 const (
-	ifNameRest  ifKind = iota // its name or an alias, by what follows the leading letters (nameRest)
+	ifNameKey   ifKind = iota // its name or an alias, by nameKey
 	ifMAC                     // its MAC
 	ifPortID                  // the port ID its device gave, by value
 	ifPortIDMAC               // the port ID its device gave, as a MAC
@@ -1197,9 +1197,9 @@ func fileInterfaces(rec *Record) map[ifLookup][]int {
 	}
 	for i, f := range rec.Interfaces {
 		file(ifLookup{kind: ifPort, text: f.Device, name: f.Name}, i)
-		file(ifLookup{kind: ifNameRest, text: nameRest(f.Name)}, i)
+		file(ifLookup{kind: ifNameKey, text: nameKey(f.Name)}, i)
 		for _, alt := range f.AltNames {
-			file(ifLookup{kind: ifNameRest, text: nameRest(alt)}, i)
+			file(ifLookup{kind: ifNameKey, text: nameKey(alt)}, i)
 		}
 		if mac := macOf(f); mac != "" {
 			file(ifLookup{kind: ifMAC, text: mac}, i)
@@ -1320,7 +1320,7 @@ func (m *matcher) nameGroupsOn(rec *Record, text string, on map[string]bool) []i
 // nameGroup returns the first group of interfaces that is not empty, among the
 // ports or among the others: those named text exactly, those all of whose
 // names match it by the port name rule, and those one of whose names does.
-// Each has a name with the same nameRest as text.
+// Each has a name with the same nameKey as text.
 func (m *matcher) nameGroup(rec *Record, text string, ports bool, on map[string]bool) []int {
 	tests := [...]func(Interface) bool{
 		func(f Interface) bool { return equalFoldASCII(strings.TrimSpace(f.Name), text) },
@@ -1333,9 +1333,9 @@ func (m *matcher) nameGroup(rec *Record, text string, ports bool, on map[string]
 				slices.ContainsFunc(f.AltNames, func(n string) bool { return PortNamesMatch(n, text) })
 		},
 	}
-	byRest := []ifLookup{{kind: ifNameRest, text: nameRest(text)}}
+	byKey := []ifLookup{{kind: ifNameKey, text: nameKey(text)}}
 	for _, test := range tests {
-		if found := m.interfaces(rec, byRest, func(f Interface) bool {
+		if found := m.interfaces(rec, byKey, func(f Interface) bool {
 			return CanCable(f.Type) == ports && (on == nil || on[f.Device]) && test(f)
 		}); len(found) > 0 {
 			return found

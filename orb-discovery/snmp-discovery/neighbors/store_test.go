@@ -1111,6 +1111,37 @@ func TestPutWorkGrowsWithTheRows(t *testing.T) {
 				assert.Equal(t, []ends{abBothEnds}, linksOf(res))
 			},
 		},
+		{
+			// A name of letters only matches only itself: each row names one
+			// port of sw-b, whose ports all have such names.
+			name: "rows naming far ports whose names are letters only",
+			put: func(rows int) func() Result {
+				lettered := func(i int) string {
+					name := []byte("port")
+					for ; i > 0; i /= 26 {
+						name = append(name, byte('a'+i%26))
+					}
+					return string(name)
+				}
+				s := NewStore(noParent, Options{})
+				far := Record{Names: []string{"sw-b"}, ChassisID: chassisOf("sw-b"), LLDPRead: true}
+				near := Record{Names: []string{"sw-a"}, ChassisID: chassisOf("sw-a"), LLDPRead: true}
+				for i := 1; i <= rows; i++ {
+					far.Interfaces = append(far.Interfaces, Interface{Device: "dev-b", Name: lettered(i), Type: "1000base-t"})
+					p := fmt.Sprintf("Ethernet%d", i)
+					near.Interfaces = append(near.Interfaces, Interface{Device: "dev-a", Name: p, Type: "1000base-t"})
+					near.Neighbors = append(near.Neighbors, Neighbor{
+						LocalPort: p, ChassisID: chassisOf("sw-b"), SystemName: "sw-b",
+						PortID: &ID{Subtype: PortSubtypeInterfaceName, Value: lettered(i)},
+					})
+				}
+				s.Put("t2", far)
+				return func() Result { return s.Put("t1", near) }
+			},
+			check: func(t *testing.T, res Result, rows int) {
+				assert.Len(t, res.Links, rows)
+			},
+		},
 	}
 	for _, sh := range shapes {
 		t.Run(sh.name, func(t *testing.T) {
