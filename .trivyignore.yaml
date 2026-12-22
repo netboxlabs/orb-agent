@@ -12,7 +12,7 @@
 #      reads this file; _vendor/vendor.txt lists the same pins but is not read.
 #   2. Is the vulnerable code actually shipped, or is the SBOM the only trace?
 #        docker run --rm --entrypoint sh netboxlabs/orb-agent:<tag> -c \
-#          "ls /usr/local/lib/python3.14/site-packages/pip/_vendor/"
+#          "ls /usr/local/lib/python3.*/site-packages/pip/_vendor/"
 #   If either answer changed, fix it rather than extending the entry.
 
 vulnerabilities:

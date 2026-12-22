@@ -129,6 +129,14 @@
       groupSlug: 'non-major-docker',
     },
     {
+      description: "A Python image minor waits for approval on the Dependency Dashboard, in a PR of its own so it holds no other Docker update. netutils, which napalm needs to name interfaces, caps Python below 3.15, so on 3.15 pip installs netutils 1.15.1 from 2025. Approve the update once a netutils release allows 3.15, and in its PR add 3.15 to the Python backends' test matrix, its row in CONTRIBUTING.md and the pyproject classifiers",
+      matchManagers: ['dockerfile'],
+      matchPackageNames: ['python'],
+      matchUpdateTypes: ['minor'],
+      groupName: null,
+      dependencyDashboardApproval: true,
+    },
+    {
       description: 'Release tooling only: semantic-release packages are not shipped, so they do not release',
       matchManagers: ['npm'],
       groupName: 'semantic-release tooling',
