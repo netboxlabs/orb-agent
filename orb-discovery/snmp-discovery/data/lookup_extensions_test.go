@@ -831,17 +831,21 @@ func TestManufacturerResolver_CanonicalNDXOverrides(t *testing.T) {
 	}
 }
 
-// MLNX-OS and Onyx report a MELLANOX-PRODUCTS-MIB product OID. A product NDX
-// catalogs unambiguously, by that OID or by its MIB object name ignoring case
-// and a leading part-number M, takes the NDX model; the rest keep the MIB
-// object name, so no family is given one ordering variant's name.
+// MLNX-OS and Onyx report a MELLANOX-PRODUCTS-MIB product OID. It takes the
+// model of the NDX type that records that OID, else of the one NDX type named
+// like its MIB object (ignoring case and a leading part-number M); the rest
+// keep the MIB object name, so no family is given one ordering variant's name.
 func TestBundledMellanoxProductModels(t *testing.T) {
 	deviceLookup, err := LoadDeviceLookupExtensions("")
 	require.NoError(t, err)
 
 	const p = ".1.3.6.1.4.1.33049.1.1.1."
 	cases := map[string]string{
-		p + "2010": "SN2010", p + "2100": "SN2100", p + "2700": "SN2700", p + "3420": "SN3420",
+		p + "2010": "SN2010", p + "3420": "SN3420",
+		// NDX models SN2100 and SN2700 twice, one record per NOS, and records
+		// the MLNX-OS sysObjectID on the Onyx one; SN2100 and SN2700 are the
+		// Cumulus records.
+		p + "2100": "MSN2100-CB2F", p + "2700": "MSN2700-CS2F",
 		p + "3700": "SN3700", p + "370013": "SN3700C", p + "4600": "SN4600", p + "460013": "SN4600C",
 		p + "4700": "SN4700", p + "7800": "SB7800", p + "6036": "SX6036",
 		p + "7700": "SB7700", p + "7780": "SB7780", p + "7880": "SB7880", p + "2410": "SN2410",
