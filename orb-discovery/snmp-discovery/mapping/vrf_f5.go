@@ -96,6 +96,7 @@ func TranslateF5RouteDomains(
 		}
 		key := address + "%" + strconv.FormatUint(uint64(routeDomain), 10)
 		if seen[key] {
+			logger.Debug("f5: skipping duplicate self IP", "address", address, "route_domain", routeDomain)
 			continue
 		}
 		seen[key] = true
@@ -191,7 +192,13 @@ func decodeZonedAddress(addrType int, raw []byte) (net.IP, uint32, bool) {
 	if zone == 0 {
 		return nil, 0, false
 	}
-	return net.IP(append([]byte(nil), raw[:size]...)), zone, true
+	ip := net.IP(append([]byte(nil), raw[:size]...))
+	// An IPv4-mapped address in an ipv6z row would print as IPv4 beside an
+	// IPv6 length; neither it nor the unspecified address is a self IP.
+	if ip.IsUnspecified() || (addrType == inetAddressIPv6z && ip.To4() != nil) {
+		return nil, 0, false
+	}
+	return ip, zone, true
 }
 
 // f5InterfacesByName maps each interface name (ifName, else ifDescr) that

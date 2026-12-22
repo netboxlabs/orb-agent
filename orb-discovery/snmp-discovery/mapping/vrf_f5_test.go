@@ -329,3 +329,16 @@ func TestTranslateF5RouteDomains_InterfaceLeftOutLeavesSelfIPUnassigned(t *testi
 
 	assert.Equal(t, []f5IPView{{"192.0.2.10/24", "rd10", ""}}, ips)
 }
+
+// An ipv6z row holding an IPv4-mapped address would print as IPv4 beside an
+// IPv6 length, and the unspecified address is no self IP: neither is sent.
+func TestTranslateF5RouteDomains_SkipsMappedAndUnspecifiedIPv6(t *testing.T) {
+	mapped := append([]byte(net.ParseIP("::ffff:192.0.2.30").To16()), 0, 0, 0, 10)
+	oids := joinOids(
+		f5Row("/PartA/mapped", f5TypeIPv6z, mapped, v6mask(120), false, "/Common/vlan_a"),
+		f5Row("/PartA/unspecified", f5TypeIPv6z, zoned("::", 10), v6mask(64), false, "/Common/vlan_a"),
+	)
+	entities, vrfByIP := TranslateF5RouteDomains(oids, nil, sendAll, nil, slog.Default())
+	assert.Nil(t, entities)
+	assert.Nil(t, vrfByIP)
+}
