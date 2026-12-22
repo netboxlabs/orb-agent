@@ -212,15 +212,19 @@ func buildNeighborRecord(entities []diode.Entity, read *neighborRead) (rec neigh
 	placed := map[int]int{} // LLDP local port number -> ifIndex
 	portOn := map[int]int{} // ifIndex -> LLDP local port number
 	if read.lldpRead {
-		described := make([]neighbors.SentInterface, 0, len(ifIndexes))
+		// Interfaces the read mapped but does not send, such as those an
+		// exclude pattern drops, still hold names and addresses a port ID
+		// may name.
+		mapped := make([]neighbors.LocalInterface, 0, len(read.ifIndexByIface))
 		for _, ifIndex := range ifIndexes {
-			described = append(described, neighbors.SentInterface{
-				IfIndex: ifIndex,
-				Type:    sent[ifIndex].GetType(),
-				MAC:     read.data.Interfaces[ifIndex].MAC,
-			})
+			mapped = append(mapped, neighbors.LocalInterface{IfIndex: ifIndex, Type: sent[ifIndex].GetType(), Sent: true})
 		}
-		placed = neighbors.PlaceLocalPorts(read.data, described, read.numberIsIfIndex)
+		for iface, ifIndex := range read.ifIndexByIface {
+			if _, isSent := sent[ifIndex]; !isSent {
+				mapped = append(mapped, neighbors.LocalInterface{IfIndex: ifIndex, Type: iface.GetType()})
+			}
+		}
+		placed = neighbors.PlaceLocalPorts(read.data, mapped, read.numberIsIfIndex)
 		for n, ifIndex := range placed {
 			portOn[ifIndex] = n
 		}
