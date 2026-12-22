@@ -866,16 +866,19 @@ func TestRefusedPolicyLeavesNoScheduler(t *testing.T) {
 	t.Cleanup(func() { newScheduler = previous })
 
 	badSchedule := "not a schedule"
+	negative, aboveCap := -1, 11
 	target := config.Scope{Targets: []config.Target{{Host: "192.0.2.1", Port: 161}}}
 	for name, p := range map[string]config.Policy{
 		"timeout not above snmp_timeout": {Config: config.PolicyConfig{Timeout: 5, SNMPTimeout: 5}, Scope: target},
+		"negative retries":               {Config: config.PolicyConfig{Retries: &negative}, Scope: target},
+		"retries above the cap":          {Config: config.PolicyConfig{Retries: &aboveCap}, Scope: target},
 		"a job the scheduler refuses":    {Config: config.PolicyConfig{Schedule: &badSchedule}, Scope: target},
 	} {
 		_, err := NewRunner(context.Background(), discardLogger(), "p1", p, nil, newFakeAgents(time.Second).dial,
 			&config.Mapping{}, nil, nil, NewRunStore())
 		require.Error(t, err, name)
 	}
-	require.Len(t, made, 2)
+	require.Len(t, made, 4)
 	for _, s := range made {
 		assert.EqualValues(t, 1, s.shutdowns.Load())
 	}

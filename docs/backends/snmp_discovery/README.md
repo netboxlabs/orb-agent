@@ -70,9 +70,9 @@ SNMP discovery policies are broken down into two subsections: `config` and `scop
 |:---------:|:----:|:--------:|:-----------:|
 | schedule | cron format | no | Cron expression for scheduling (e.g., "*/5 * * * *"). A host a subnet or range scan finds is crawled right after that scan, then on the schedule. |
 | timeout | integer | no | Timeout for whole policy in seconds (defaults to 120). It also bounds each subnet or range scan, which probes 256 addresses at a time and waits up to `snmp_probe_timeout` for each. A scan that runs out of time still crawls the hosts it found, but the tail of a large range may never be probed, and the scan run is still reported as failed, with how many addresses it started probing. The agent warns when the policy is loaded if a range may not fit. |
-| snmp_timeout | integer | no | Timeout for SNMP operations in seconds for SNMP operations (defaults to 5) |
+| snmp_timeout | integer | no | Seconds to wait for each answer before a request is sent again or fails (defaults to 5). See [Walking the device](#walking-the-device). |
 | snmp_probe_timeout | integer | no | Timeout for SNMP probe operations in seconds (defaults to 1) |
-| retries | integer | no | Number of retries for SNMP operations (defaults to 0) |
+| retries | integer | no | How many times a request that gets no usable answer is sent again, from 0 to 10 (defaults to 3). Subnet and range probes always send once. See [Walking the device](#walking-the-device). |
 | lookup_extensions_dir | string | no | Directory containing device model lookup files |
 | defaults | map | no | Default values for entities (description, comments, tags, etc.) |
 | options | map | no | Per-policy behavior toggles (see [Options Parameters](#options-parameters)) |
@@ -713,6 +713,20 @@ silent or answering with something other than SNMP, fails the target, as it
 always did. An SNMP error status ends a table without failing it. The policy's
 `timeout` bounds the whole walk: once it expires, the walk stops at the next
 row and the target fails.
+
+A request that gets no usable answer, either none within `snmp_timeout` or
+one that cannot be decoded or authenticated, is sent again, up to `retries`
+times, so one lost datagram does not fail the target. A device that never
+answers fails after `snmp_timeout` × (`retries` + 1), or when the policy's
+`timeout` expires if that comes first. With a wrong community, or a wrong
+SNMPv3 user or key at `authNoPriv` or `authPriv`, the first request that
+carries the credentials is sent `retries` + 1 times before the target fails,
+and the device rejects each one. If a target fails with `request timeout`
+while `snmpwalk` with the policy's credentials works against it, raise
+`retries` rather than `snmp_timeout`: `snmpwalk` resends after 1 second, up to
+5 times, and a longer timeout only makes each lost request take longer. If
+`snmp_timeout` was raised to work around lost requests, lower it again, so
+that `snmp_timeout` × (`retries` + 1) stays well under `timeout`.
 
 ## Device Model Lookup
 
