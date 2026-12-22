@@ -442,7 +442,8 @@ func (r *Runner) storeNeighbors(log *slog.Logger, key, runID string, entities []
 
 // settleCables matches the reads stored since the last pause, all against the
 // store as it stands at one moment, and sends each read's cables in a request
-// of its own. A read whose matching panicked leaves the store.
+// of its own. A read whose matching panicked has left the store in MatchEach,
+// so a read of its target stored while cables are being sent stays.
 func (r *Runner) settleCables() {
 	if r.neighborStore == nil {
 		return
@@ -462,7 +463,6 @@ func (r *Runner) settleCables() {
 		case m.Panic != nil:
 			p := &panicError{value: m.Panic, stack: m.Stack}
 			read.log.Warn(cableStepFailedMsg, "error", p, "stack", string(p.stack))
-			r.neighborStore.Remove(keys[i])
 		case m.Stored:
 			r.sendLinks(read.log, read.runID, m.Result)
 		}
