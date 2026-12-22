@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/netboxlabs/diode-sdk-go/diode"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/prototext"
 
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/config"
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/snmp"
@@ -104,6 +106,43 @@ func TestQueryTargetEmitsF5RouteDomainSelfIPs(t *testing.T) {
 	assert.ElementsMatch(t, []string{"rd10 /Common/vlan_a", "rd20 /Common/vlan_b"}, ips)
 	assert.ElementsMatch(t, []string{"rd10", "rd20"}, vrfs)
 	assert.ElementsMatch(t, []string{"rd10", "rd20"}, prefixes)
+}
+
+// An interface removed by interface_exclude_patterns takes its addresses with
+// it, so a self IP on it, and the route domain only it carried, stay out of
+// the payload whether or not addresses are sent.
+func TestRunLeavesOutF5SelfIPsOnExcludedInterfaces(t *testing.T) {
+	for _, emitIPs := range []bool{true, false} {
+		t.Run("emit_ip_addresses="+strconv.FormatBool(emitIPs), func(t *testing.T) {
+			client := &recordingClient{}
+			r, _ := newPolicyRunner(t, f5Policy(`
+        interface_exclude_patterns: ["vlan_b"]
+      options:
+        discover_vrfs: true
+        emit_ip_addresses: `+strconv.FormatBool(emitIPs)), f5Agent(), client, discardLogger())
+			r.run(0, config.Target{Host: "192.0.2.7", Port: 161})
+			require.Len(t, client.batches, 1)
+
+			var payload strings.Builder
+			var ips []string
+			for _, e := range client.batches[0] {
+				payload.WriteString(prototext.Format(e.ConvertToProtoEntity()))
+				if ip, ok := e.(*diode.IPAddress); ok && ip.GetAddress() == "192.0.2.10/24" {
+					iface, _ := ip.AssignedObject.(*diode.Interface)
+					require.NotNil(t, iface)
+					ips = append(ips, ip.GetVrf().GetName()+" "+iface.GetName())
+				}
+			}
+			assert.NotContains(t, payload.String(), "vlan_b")
+			assert.NotContains(t, payload.String(), "rd20")
+			assert.Contains(t, payload.String(), "rd10")
+			if emitIPs {
+				assert.Equal(t, []string{"rd10 /Common/vlan_a"}, ips)
+			} else {
+				assert.Empty(t, ips)
+			}
+		})
+	}
 }
 
 func TestQueryTargetSkipsF5RouteDomainsWithoutVrfDiscovery(t *testing.T) {

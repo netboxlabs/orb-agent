@@ -467,6 +467,20 @@ func (m *ObjectIDMapper) RateTypes() map[*diode.Interface]string {
 	return m.registry.rateTypes
 }
 
+// InterfaceInRun reports whether the run sends an interface it walked, and
+// whether interface_exclude_patterns removed it, which keeps its addresses out
+// too. An interface left out for another reason, such as a VLAN interface
+// whose new name collides, is not sent but its addresses are, unassigned.
+func (m *ObjectIDMapper) InterfaceInRun(iface *diode.Interface) (sent, excluded bool) {
+	if iface == nil || iface.Name == nil {
+		return false, false
+	}
+	if m.registry.IsInterfaceExcluded(*iface.Name) {
+		return false, true
+	}
+	return m.registry.IsInterfaceVerified(iface), false
+}
+
 // InterfacesByIfIndex returns a map keyed by *diode.Interface entity
 // pointer with the ifIndex the registry recorded for it. Used by
 // TranslateAsStack to drive entAliasMappingTable-based stack-member

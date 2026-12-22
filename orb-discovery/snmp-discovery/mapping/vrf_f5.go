@@ -44,9 +44,14 @@ type f5SelfIPRow struct {
 // interface named like its VLAN. Route domain 0 rows are left to IP-MIB, and
 // floating self IPs are skipped: both units of an HA pair report them. It
 // returns the IP addresses followed by the VRFs, and each address's VRF.
+//
+// inRun tells whether the run sends an interface. A self IP on an interface
+// an exclude pattern removed is left out with it, like its IP-MIB addresses;
+// one on an interface left out for another reason is sent unassigned.
 func TranslateF5RouteDomains(
 	oids ObjectIDValueMap,
 	ifIndexByIface map[*diode.Interface]int,
+	inRun func(iface *diode.Interface) (sent, excluded bool),
 	defaults *config.Defaults,
 	logger *slog.Logger,
 ) ([]diode.Entity, map[*diode.IPAddress]*diode.VRF) {
@@ -95,17 +100,27 @@ func TranslateF5RouteDomains(
 		}
 		seen[key] = true
 
+		iface := ifaceByName[row.vlan]
+		if iface == nil {
+			logger.Debug("f5: no single interface named like the self IP's VLAN; leaving it unassigned",
+				"address", address, "vlan", row.vlan)
+		} else if sent, excluded := inRun(iface); excluded {
+			logger.Debug("f5: skipping self IP on an excluded interface", "address", address, "vlan", row.vlan)
+			continue
+		} else if !sent {
+			logger.Debug("f5: the self IP's interface is left out of this run; leaving it unassigned",
+				"address", address, "vlan", row.vlan)
+			iface = nil
+		}
+
 		vrf := vrfByRouteDomain[routeDomain]
 		if vrf == nil {
 			vrf = f5RouteDomainVrf(routeDomain, defaults)
 			vrfByRouteDomain[routeDomain] = vrf
 		}
 		entity := &diode.IPAddress{Address: &address, Vrf: vrf}
-		if iface := ifaceByName[row.vlan]; iface != nil {
+		if iface != nil {
 			entity.AssignedObject = iface
-		} else {
-			logger.Debug("f5: no single interface named like the self IP's VLAN; leaving it unassigned",
-				"address", address, "vlan", row.vlan)
 		}
 		ipMapper.applyDefaults(entity, defaults)
 		ips = append(ips, entity)

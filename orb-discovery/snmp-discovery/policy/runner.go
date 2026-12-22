@@ -1211,7 +1211,9 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 		// BIG-IP lists only route domain 0 in IP-MIB; its self IP table
 		// carries the other route domains.
 		var f5Entities []diode.Entity
-		f5Entities, vrfByIP = mapping.TranslateF5RouteDomains(oids, ifIndexByIface, targetDefaults, log)
+		f5Entities, vrfByIP = mapping.TranslateF5RouteDomains(
+			oids, ifIndexByIface, mapper.InterfaceInRun, targetDefaults, log,
+		)
 		entitiesForTarget = append(entitiesForTarget, f5Entities...)
 	}
 

@@ -141,6 +141,9 @@ func f5MainFixture() ObjectIDValueMap {
 	)
 }
 
+// sendAll reports every interface as sent by the run.
+func sendAll(*diode.Interface) (sent, excluded bool) { return true, false }
+
 type f5IPView struct {
 	address, vrf, iface string
 }
@@ -171,7 +174,7 @@ func f5View(t *testing.T, entities []diode.Entity, vrfByIP map[*diode.IPAddress]
 
 func TestTranslateF5RouteDomains_EmitsNonDefaultRouteDomainSelfIPs(t *testing.T) {
 	byIface, _ := f5Interfaces(10, 11)
-	entities, vrfByIP := TranslateF5RouteDomains(f5MainFixture(), byIface, nil, slog.Default())
+	entities, vrfByIP := TranslateF5RouteDomains(f5MainFixture(), byIface, sendAll, nil, slog.Default())
 	ips, vrfs := f5View(t, entities, vrfByIP)
 
 	assert.ElementsMatch(t, []f5IPView{
@@ -205,7 +208,7 @@ func TestTranslateF5RouteDomains_LeadingDotKeys(t *testing.T) {
 		dotted["."+k] = v
 	}
 	byIface, _ := f5Interfaces(10, 11)
-	entities, vrfByIP := TranslateF5RouteDomains(dotted, byIface, nil, slog.Default())
+	entities, vrfByIP := TranslateF5RouteDomains(dotted, byIface, sendAll, nil, slog.Default())
 	ips, _ := f5View(t, entities, vrfByIP)
 	var addrs []string
 	for _, ip := range ips {
@@ -225,7 +228,7 @@ func TestTranslateF5RouteDomains_FallsBackToIfDescr(t *testing.T) {
 		f5Row("/PartA/self_a", f5TypeIPv4z, zoned("192.0.2.10", 10), v4mask(24), false, "/Common/vlan_a"),
 	)
 	byIface, byIdx := f5Interfaces(10)
-	entities, _ := TranslateF5RouteDomains(oids, byIface, nil, slog.Default())
+	entities, _ := TranslateF5RouteDomains(oids, byIface, sendAll, nil, slog.Default())
 	require.Len(t, entities, 2)
 	ip := entities[0].(*diode.IPAddress)
 	assert.Same(t, byIdx[10], ip.AssignedObject)
@@ -237,7 +240,7 @@ func TestTranslateF5RouteDomains_AmbiguousVlanNameLeavesUnassigned(t *testing.T)
 		f5Row("/PartA/self_a", f5TypeIPv4z, zoned("192.0.2.10", 10), v4mask(24), false, "/Common/vlan_a"),
 	)
 	byIface, _ := f5Interfaces(10, 12)
-	entities, _ := TranslateF5RouteDomains(oids, byIface, nil, slog.Default())
+	entities, _ := TranslateF5RouteDomains(oids, byIface, sendAll, nil, slog.Default())
 	require.Len(t, entities, 2)
 	ip := entities[0].(*diode.IPAddress)
 	assert.Equal(t, "192.0.2.10/24", *ip.Address)
@@ -250,7 +253,7 @@ func TestTranslateF5RouteDomains_BadMaskFallsBackToHostLength(t *testing.T) {
 		f5Row("/PartA/zeromask", f5TypeIPv4z, zoned("192.0.2.21", 10), []byte{0, 0, 0, 0}, false, "/Common/vlan_a"),
 		f5Row("/PartA/v6short", f5TypeIPv6z, zoned("2001:db8::20", 10), v4mask(24), false, "/Common/vlan_a"),
 	)
-	entities, vrfByIP := TranslateF5RouteDomains(oids, nil, nil, slog.Default())
+	entities, vrfByIP := TranslateF5RouteDomains(oids, nil, sendAll, nil, slog.Default())
 	ips, _ := f5View(t, entities, vrfByIP)
 	var addrs []string
 	for _, ip := range ips {
@@ -269,7 +272,7 @@ func TestTranslateF5RouteDomains_DiscoveredVrfWinsOverDefaults(t *testing.T) {
 		},
 	}
 	oids := f5Row("/PartA/self_a", f5TypeIPv4z, zoned("192.0.2.10", 10), v4mask(24), false, "/Common/vlan_a")
-	entities, _ := TranslateF5RouteDomains(oids, nil, defaults, slog.Default())
+	entities, _ := TranslateF5RouteDomains(oids, nil, sendAll, defaults, slog.Default())
 	require.Len(t, entities, 2)
 	ip := entities[0].(*diode.IPAddress)
 	assert.Equal(t, "rd10", *ip.Vrf.Name)
@@ -287,13 +290,42 @@ func TestTranslateF5RouteDomains_DiscoveredVrfWinsOverDefaults(t *testing.T) {
 
 func TestTranslateF5RouteDomains_SkipsIPv6LinkLocal(t *testing.T) {
 	oids := f5Row("/PartA/ll", f5TypeIPv6z, zoned("fe80::1", 10), v6mask(64), false, "/Common/vlan_a")
-	entities, vrfByIP := TranslateF5RouteDomains(oids, nil, nil, slog.Default())
+	entities, vrfByIP := TranslateF5RouteDomains(oids, nil, sendAll, nil, slog.Default())
 	assert.Nil(t, entities)
 	assert.Nil(t, vrfByIP)
 }
 
 func TestTranslateF5RouteDomains_NoRows(t *testing.T) {
-	entities, vrfByIP := TranslateF5RouteDomains(ObjectIDValueMap{}, nil, nil, slog.Default())
+	entities, vrfByIP := TranslateF5RouteDomains(ObjectIDValueMap{}, nil, sendAll, nil, slog.Default())
 	assert.Nil(t, entities)
 	assert.Nil(t, vrfByIP)
+}
+
+func TestTranslateF5RouteDomains_ExcludedInterfaceDropsItsSelfIPs(t *testing.T) {
+	oids := joinOids(
+		ifRows(testIfName, map[int]string{10: "/Common/vlan_a", 11: "/Common/vlan_b"}),
+		f5Row("/PartA/self_a", f5TypeIPv4z, zoned("192.0.2.10", 10), v4mask(24), false, "/Common/vlan_a"),
+		f5Row("/PartB/self_b", f5TypeIPv4z, zoned("192.0.2.10", 20), v4mask(24), false, "/Common/vlan_b"),
+	)
+	byIface, byIdx := f5Interfaces(10, 11)
+	inRun := func(iface *diode.Interface) (bool, bool) { return iface != byIdx[11], iface == byIdx[11] }
+	entities, vrfByIP := TranslateF5RouteDomains(oids, byIface, inRun, nil, slog.Default())
+	ips, vrfs := f5View(t, entities, vrfByIP)
+
+	assert.Equal(t, []f5IPView{{"192.0.2.10/24", "rd10", "if10"}}, ips)
+	require.Len(t, vrfs, 1, "a route domain only the excluded interface carried sends no VRF")
+	assert.Equal(t, "rd10", *vrfs[0].Name)
+}
+
+func TestTranslateF5RouteDomains_InterfaceLeftOutLeavesSelfIPUnassigned(t *testing.T) {
+	oids := joinOids(
+		ifRows(testIfName, map[int]string{10: "/Common/vlan_a"}),
+		f5Row("/PartA/self_a", f5TypeIPv4z, zoned("192.0.2.10", 10), v4mask(24), false, "/Common/vlan_a"),
+	)
+	byIface, _ := f5Interfaces(10)
+	notSent := func(*diode.Interface) (bool, bool) { return false, false }
+	entities, vrfByIP := TranslateF5RouteDomains(oids, byIface, notSent, nil, slog.Default())
+	ips, _ := f5View(t, entities, vrfByIP)
+
+	assert.Equal(t, []f5IPView{{"192.0.2.10/24", "rd10", ""}}, ips)
 }

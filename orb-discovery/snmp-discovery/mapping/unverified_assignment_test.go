@@ -310,3 +310,70 @@ func derefStr(s *string) string {
 	}
 	return *s
 }
+
+// TestInterfaceInRun_TellsSentExcludedAndLeftOut covers the three outcomes a
+// walked interface can have: sent, removed by an exclude pattern, or left out
+// unverified, here the placeholder an address's dangling ifIndex creates.
+func TestInterfaceInRun_TellsSentExcludedAndLeftOut(t *testing.T) {
+	mappingEntries := []config.MappingEntry{
+		{
+			OID:            ".1.3.6.1.2.1.2.2.1",
+			Entity:         "interface",
+			Field:          "_id",
+			IdentifierSize: 1,
+			MappingEntries: []config.MappingEntry{
+				{OID: ".1.3.6.1.2.1.2.2.1.2", Entity: "interface", Field: "name"},
+			},
+		},
+		{
+			OID:            ".1.3.6.1.2.1.4.20.1",
+			Entity:         "ipAddress",
+			Field:          "_id",
+			IdentifierSize: 4,
+			MappingEntries: []config.MappingEntry{
+				{OID: ".1.3.6.1.2.1.4.20.1.1", Entity: "ipAddress", Field: "address"},
+				{OID: ".1.3.6.1.2.1.4.20.1.3", Entity: "ipAddress", Field: "addressPrefixSize"},
+				{
+					OID:          ".1.3.6.1.2.1.4.20.1.2",
+					Entity:       "ipAddress",
+					Field:        "assignedObject",
+					Relationship: config.Relationship{Type: "interface", Field: "_id"},
+				},
+			},
+		},
+	}
+	objectIDs := mapping.ObjectIDValueMap{
+		".1.3.6.1.2.1.2.2.1.2.1": mapping.Value{Value: "vlan_a", Type: mapping.Asn1BER(mapping.OctetString), IdentifierSize: 1},
+		".1.3.6.1.2.1.2.2.1.2.2": mapping.Value{Value: "vlan_b", Type: mapping.Asn1BER(mapping.OctetString), IdentifierSize: 1},
+
+		".1.3.6.1.2.1.4.20.1.1.192.0.2.10": mapping.Value{Value: "192.0.2.10", Type: mapping.Asn1BER(mapping.IPAddress), IdentifierSize: 4},
+		".1.3.6.1.2.1.4.20.1.3.192.0.2.10": mapping.Value{Value: "255.255.255.0", Type: mapping.Asn1BER(mapping.IPAddress), IdentifierSize: 4},
+		".1.3.6.1.2.1.4.20.1.2.192.0.2.10": mapping.Value{Value: "65000", Type: mapping.Asn1BER(mapping.Integer), IdentifierSize: 4},
+	}
+	mappingConfig, err := mapping.NewConfig(mappingEntries, slog.Default(), &FakeManufacturers{}, &FakeDeviceLookup{}, nil, config.Options{})
+	require.NoError(t, err)
+	defaults := &config.Defaults{
+		Interface:                config.InterfaceDefaults{Type: "other"},
+		InterfaceExcludePatterns: []string{"^vlan_b$"},
+	}
+	mapper := mapping.NewObjectIDMapper(mappingConfig, slog.Default(), defaults, "")
+	mapper.MapObjectIDsToEntity(objectIDs)
+
+	byIndex := map[int]*diode.Interface{}
+	for iface, idx := range mapper.InterfacesByIfIndex() {
+		byIndex[idx] = iface
+	}
+	require.Len(t, byIndex, 3)
+
+	sent, excluded := mapper.InterfaceInRun(byIndex[1])
+	assert.True(t, sent)
+	assert.False(t, excluded)
+
+	sent, excluded = mapper.InterfaceInRun(byIndex[2])
+	assert.False(t, sent)
+	assert.True(t, excluded)
+
+	sent, excluded = mapper.InterfaceInRun(byIndex[65000])
+	assert.False(t, sent, "a placeholder the walk never verified is not sent")
+	assert.False(t, excluded)
+}
