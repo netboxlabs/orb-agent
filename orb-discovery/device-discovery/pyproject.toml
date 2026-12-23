@@ -27,7 +27,7 @@ classifiers = [
 
 dependencies = [
     "APScheduler~=3.11",
-    "croniter~=7.0",
+    "croniter~=8.0",
     "fastapi~=0.168",
     "httpx~=0.29",
     "napalm~=5.2",
