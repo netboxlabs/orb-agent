@@ -25,6 +25,7 @@ func PlaceLocalPorts(d SNMPData, mapped []LocalInterface, numberIsIfIndex bool) 
 		}
 	}
 	walked := indexWalked(d)
+	finds := portFinds{byName: map[string][]int{}, byMAC: map[string]macFind{}}
 
 	numbers := map[int]struct{}{}
 	for n := range d.LocPorts {
@@ -48,9 +49,9 @@ func PlaceLocalPorts(d SNMPData, mapped []LocalInterface, numberIsIfIndex bool) 
 		var settled bool
 		switch id.Subtype {
 		case PortSubtypeInterfaceName, PortSubtypeLocal:
-			settled = placeByName(n, id, d, walked, byIndex, placed, tied)
+			settled = placeByName(n, id, d, walked, finds, byIndex, placed, tied)
 		case PortSubtypeMAC:
-			settled = placeByMAC(n, id, walked, byIndex, placed, tied)
+			settled = placeByMAC(n, id, walked, finds, byIndex, placed, tied)
 		}
 		if !settled {
 			byValue = append(byValue, n)
@@ -76,6 +77,19 @@ type walkedIndex struct {
 	byMAC  map[string][]int
 }
 
+// portFinds keeps what each port ID value found, so numbers that give the same
+// value look it up once.
+type portFinds struct {
+	byName map[string][]int
+	byMAC  map[string]macFind
+}
+
+type macFind struct {
+	holders int   // walked interfaces with the address
+	ports   []int // those of them that can carry a cable
+	first   int   // the first holder
+}
+
 func indexWalked(d SNMPData) walkedIndex {
 	ix := walkedIndex{byName: map[string][]int{}, byMAC: map[string][]int{}}
 	for ifIndex, w := range d.Interfaces {
@@ -97,22 +111,11 @@ func indexWalked(d SNMPData) walkedIndex {
 }
 
 // placeByName is step 1. It reports whether the port ID settled the number.
-func placeByName(n int, id ID, d SNMPData, walked walkedIndex, mapped map[int]LocalInterface, placed, tied map[int]int) bool {
-	var both, one []int
-	for _, ifIndex := range walked.byName[nameKey(id.Value)] {
-		w := d.Interfaces[ifIndex]
-		descr := PortNamesMatch(id.Value, w.Descr)
-		name := PortNamesMatch(id.Value, w.Name)
-		switch {
-		case descr && name:
-			both = append(both, ifIndex)
-		case descr || name:
-			one = append(one, ifIndex)
-		}
-	}
-	found := both
-	if len(found) == 0 {
-		found = one
+func placeByName(n int, id ID, d SNMPData, walked walkedIndex, finds portFinds, mapped map[int]LocalInterface, placed, tied map[int]int) bool {
+	found, seen := finds.byName[id.Value]
+	if !seen {
+		found = findByName(id.Value, d, walked)
+		finds.byName[id.Value] = found
 	}
 	switch len(found) {
 	case 0:
@@ -126,35 +129,68 @@ func placeByName(n int, id ID, d SNMPData, walked walkedIndex, mapped map[int]Lo
 	return true
 }
 
+// findByName gives the walked interfaces whose ifDescr and ifName both match
+// the name or, when there are none, those whose one of them does.
+func findByName(value string, d SNMPData, walked walkedIndex) []int {
+	var both, one []int
+	for _, ifIndex := range walked.byName[nameKey(value)] {
+		w := d.Interfaces[ifIndex]
+		descr := PortNamesMatch(value, w.Descr)
+		name := PortNamesMatch(value, w.Name)
+		switch {
+		case descr && name:
+			both = append(both, ifIndex)
+		case descr || name:
+			one = append(one, ifIndex)
+		}
+	}
+	if len(both) > 0 {
+		return both
+	}
+	return one
+}
+
 // placeByMAC is step 2. It reports whether the port ID settled the number.
 // Every walked interface with the address is a candidate, sent or not, unless
 // it was mapped to a type that carries no cable: a port the read does not
 // send may be the one the ID names.
-func placeByMAC(n int, id ID, walked walkedIndex, mapped map[int]LocalInterface, placed, tied map[int]int) bool {
+func placeByMAC(n int, id ID, walked walkedIndex, finds portFinds, mapped map[int]LocalInterface, placed, tied map[int]int) bool {
 	mac, ok := id.MAC(PortSubtypeMAC)
 	if !ok || mac == zeroMACText {
 		// No address to look for: the ID points nowhere, so the number goes by value.
 		return false
 	}
-	holders := walked.byMAC[mac]
-	var ports []int
-	for _, ifIndex := range holders {
-		if CanCable(mapped[ifIndex].Type) {
-			ports = append(ports, ifIndex)
-		}
+	found, seen := finds.byMAC[mac]
+	if !seen {
+		found = findByMAC(mac, walked, mapped)
+		finds.byMAC[mac] = found
 	}
 	switch {
-	case len(holders) == 0:
+	case found.holders == 0:
 		return false
-	case len(ports) == 1:
-		tied[n] = ports[0]
-		if mapped[ports[0]].Sent {
-			placed[n] = ports[0]
+	case len(found.ports) == 1:
+		tied[n] = found.ports[0]
+		if mapped[found.ports[0]].Sent {
+			placed[n] = found.ports[0]
 		}
-	case len(ports) == 0 && len(holders) == 1:
-		tied[n] = holders[0]
+	case len(found.ports) == 0 && found.holders == 1:
+		tied[n] = found.first
 	}
 	return true
+}
+
+func findByMAC(mac string, walked walkedIndex, mapped map[int]LocalInterface) macFind {
+	holders := walked.byMAC[mac]
+	found := macFind{holders: len(holders)}
+	if len(holders) > 0 {
+		found.first = holders[0]
+	}
+	for _, ifIndex := range holders {
+		if CanCable(mapped[ifIndex].Type) {
+			found.ports = append(found.ports, ifIndex)
+		}
+	}
+	return found
 }
 
 // valueRule is step 3: how a number with no port ID of its own is read. For a
