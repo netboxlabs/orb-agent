@@ -68,6 +68,10 @@ type TargetStatus struct {
 	LastSync    time.Time `json:"last_sync"`
 	LastError   string    `json:"last_error,omitempty"`
 	LastErrorAt time.Time `json:"last_error_at,omitzero"`
+	// Reason is why the last attempt failed, as target_up's reason carries
+	// it (failureReason), while the target is down; empty while it is up and
+	// before its first attempt has ended.
+	Reason string `json:"reason,omitempty"`
 }
 
 type loopKey struct{ policy, host string }
@@ -88,25 +92,28 @@ type loop struct {
 	upSent   upSample
 	interval time.Duration
 	// attrs are the target's own attributes, which target_up carries beside
-	// its device_ip and mode. Fixed for the loop's life.
-	attrs  []attribute.KeyValue
-	mu     sync.Mutex
-	status TargetStatus
+	// its device_ip and mode, and netboxID its NetBox id, "" when it names
+	// none. Fixed for the loop's life.
+	attrs    []attribute.KeyValue
+	netboxID string
+	mu       sync.Mutex
+	status   TargetStatus
 }
 
 // upSample is one exported target_up point. The zero value is none yet.
 type upSample struct {
-	at    time.Time
-	value int64
-	mode  string
+	at     time.Time
+	value  int64
+	mode   string
+	reason string
 }
 
-// upDue reports whether target_up's point, value under mode, is due for
-// export at now: never exported, changed since, or last exported an interval
-// ago.
-func (l *loop) upDue(value int64, mode string, now time.Time) bool {
+// upDue reports whether target_up's point, value under mode with reason, is
+// due for export at now: never exported, changed since, or last exported an
+// interval ago.
+func (l *loop) upDue(value int64, mode, reason string, now time.Time) bool {
 	last := l.upSent
-	return last.at.IsZero() || last.value != value || last.mode != mode || now.Sub(last.at) >= l.interval
+	return last.at.IsZero() || last.value != value || last.mode != mode || last.reason != reason || now.Sub(last.at) >= l.interval
 }
 
 func (l *loop) update(fn func(*TargetStatus)) {
@@ -234,19 +241,25 @@ func (c *Collector) ensureTargetUp(policyName string) {
 			}
 			l.upSlot = true
 			s := l.snapshot()
-			v := int64(0)
+			v, reason := int64(0), s.Reason
 			if s.Up {
-				v = 1
+				v, reason = 1, ""
 			}
 			now := time.Now()
-			if !l.upDue(v, s.Mode, now) {
+			if !l.upDue(v, s.Mode, reason, now) {
 				continue
 			}
-			attrs := make([]attribute.KeyValue, 0, len(l.attrs)+2)
+			attrs := make([]attribute.KeyValue, 0, len(l.attrs)+4)
 			attrs = append(attrs, l.attrs...)
 			attrs = append(attrs, attribute.String("device_ip", k.host), attribute.String(targetUpModeAttr, s.Mode))
+			if l.netboxID != "" {
+				attrs = append(attrs, attribute.String("netbox_id", l.netboxID))
+			}
+			if reason != "" {
+				attrs = append(attrs, attribute.String(targetUpReasonAttr, reason))
+			}
 			o.ObserveInt64(inst, v, metric.WithAttributes(attrs...))
-			l.upSent = upSample{at: now, value: v, mode: s.Mode}
+			l.upSent = upSample{at: now, value: v, mode: s.Mode, reason: reason}
 		}
 		return nil
 	}, inst)
@@ -294,7 +307,7 @@ func (c *Collector) CollectTarget(ctx context.Context, target config.Target, opt
 	loopCtx, cancel := context.WithCancel(ctx)
 	l := &loop{
 		cancel: cancel, done: make(chan struct{}), status: TargetStatus{Host: target.Host}, interval: opts.MetricsInterval,
-		attrs: target.Attributes.KeyValues(),
+		attrs: target.Attributes.KeyValues(), netboxID: target.ID,
 	}
 	c.loopsMu.Lock()
 	if c.closed {
@@ -365,7 +378,8 @@ func (c *Collector) run(ctx context.Context, target config.Target, opts Options,
 		}
 		if err != nil {
 			c.logger.Warn("gnmi target loop error", "policy", opts.PolicyName, "host", target.Host, "error", err)
-			l.update(func(s *TargetStatus) { s.LastError = err.Error(); s.LastErrorAt = time.Now() })
+			reason := failureReason(ctx, err)
+			l.update(func(s *TargetStatus) { s.LastError = err.Error(); s.LastErrorAt = time.Now(); s.Reason = reason })
 		}
 		select {
 		case <-time.After(backoff):
@@ -444,7 +458,7 @@ func (c *Collector) runOnce(ctx context.Context, target config.Target, opts Opti
 			c.logger.Info("gnmi subscribe refused, trying the next mode", "host", target.Host, "mode", rung, "error", err)
 			continue
 		}
-		l.update(func(s *TargetStatus) { s.Mode = rung; s.Up = true })
+		l.update(func(s *TargetStatus) { s.Mode = rung; s.Up = true; s.Reason = "" })
 		err = c.consume(ctx, notes, errs, rung, target, opts, profile, subscriptionPaths(subs), l)
 		// A target that accepts the RPC and then rejects on the stream has
 		// refused this rung as surely as one that refuses the RPC, so it walks
@@ -460,7 +474,7 @@ func (c *Collector) runOnce(ctx context.Context, target config.Target, opts Opti
 	}
 	// Reaching here means every rung counted the step that left it, the last of
 	// them the step to Get, so the ladder is already fully accounted for.
-	l.update(func(s *TargetStatus) { s.Mode = "get"; s.Up = true })
+	l.update(func(s *TargetStatus) { s.Mode = "get"; s.Up = true; s.Reason = "" })
 	// A target that rejected the subscription on the stream rather than on the
 	// RPC leaves a producer behind that retries its gRPC stream for the life of
 	// the poll loop; tearing it down keeps the connection to the poll alone.
@@ -945,9 +959,9 @@ const targetUpModeAttr = "mode"
 
 // ReservedAttributeName reports whether a policy attribute of this name would
 // take the key of a dimension the collector sets itself: the ones a profile
-// may not promote, and target_up's mode.
+// may not promote, and target_up's mode and reason.
 func ReservedAttributeName(name string) bool {
-	return profiles.ReservedAttribute(name) || name == targetUpModeAttr
+	return profiles.ReservedAttribute(name) || name == targetUpModeAttr || name == targetUpReasonAttr
 }
 
 // ProfileAttribute reports whether a profile of the set promotes a path key

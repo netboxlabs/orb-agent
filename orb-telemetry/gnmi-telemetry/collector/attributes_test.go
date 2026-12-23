@@ -96,7 +96,7 @@ func TestReservedAttributeName_CoversTheScopePolicyKey(t *testing.T) {
 }
 
 func TestReservedAttributeName_IsTheCollectorsOwnDimensions(t *testing.T) {
-	for _, name := range []string{"device_ip", "netbox_id", "orb.policy.name", "policy_name", "mode"} {
+	for _, name := range []string{"device_ip", "netbox_id", "orb.policy.name", "policy_name", "mode", "reason"} {
 		assert.True(t, ReservedAttributeName(name), name)
 	}
 	assert.False(t, ReservedAttributeName("site"))
