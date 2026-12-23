@@ -1142,6 +1142,34 @@ func TestPutWorkGrowsWithTheRows(t *testing.T) {
 				assert.Len(t, res.Links, rows)
 			},
 		},
+		{
+			// Every port of both devices also gives one generic text as a name,
+			// and each row gives that text as its description. Each row finds its
+			// far port by the far device's own port ID, so its description is
+			// read, and it names every far port.
+			name: "rows whose description every far port gives as a name",
+			put: func(rows int) func() Result {
+				const generic = "Ethernet Interface"
+				device := func(name, other string) Record {
+					rec := Record{Names: []string{name}, ChassisID: chassisOf(name), LLDPRead: true}
+					for i := 1; i <= rows; i++ {
+						p := fmt.Sprintf("Ethernet%d", i)
+						number := &ID{Subtype: PortSubtypeLocal, Value: fmt.Sprint(i)}
+						rec.Interfaces = append(rec.Interfaces, Interface{Device: name, Name: p, AltNames: []string{generic}, Type: "1000base-t", PortID: number})
+						rec.Neighbors = append(rec.Neighbors, Neighbor{
+							LocalPort: p, ChassisID: chassisOf(other), SystemName: other, PortID: number, PortDesc: generic,
+						})
+					}
+					return rec
+				}
+				s := NewStore(noParent, Options{})
+				s.Put("t2", device("sw-b", "sw-a"))
+				return func() Result { return s.Put("t1", device("sw-a", "sw-b")) }
+			},
+			check: func(t *testing.T, res Result, rows int) {
+				assert.Len(t, res.Links, rows)
+			},
+		},
 	}
 	for _, sh := range shapes {
 		t.Run(sh.name, func(t *testing.T) {
