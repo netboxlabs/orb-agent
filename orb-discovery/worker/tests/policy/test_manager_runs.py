@@ -160,6 +160,143 @@ class TestPolicyRunHistory:
         assert manager.run_store.get_runs_for_policy("p1") == []
 
 
+class TestPolicyLoadFailureRuns:
+    """A policy that fails to load gets one failed run per attempt to run it, not per re-send."""
+
+    @pytest.mark.parametrize("polls_between", [False, True], ids=["no-poll", "agent-polls"])
+    def test_identical_resend_after_a_load_failure_adds_no_run(self, manager, polls_between):
+        """The agent re-sends a failed policy (delete, then add) when it applies others."""
+        policy = _policy("0 0 1 1 *", package="nbl_missing")
+        with _import_fails():
+            _start_failing(manager, "p1", policy)
+            for _ in range(3):
+                with pytest.raises(ValueError, match="not found"):
+                    manager.delete_policy("p1")
+                if polls_between:
+                    manager.get_policy_statuses()
+                _start_failing(manager, "p1", _policy("0 0 1 1 *", package="nbl_missing"))
+
+        [status] = manager.get_policy_statuses()
+        assert status.status == "failed"
+        [run] = status.runs
+        assert run.status == RunStatus.FAILED
+
+    def test_identical_resend_without_a_delete_adds_no_run(self, manager):
+        """A second add of the same failed policy, with no delete first, is a retry too."""
+        with _import_fails():
+            _start_failing(manager, "p1", _policy(None, package="nbl_missing"))
+            _start_failing(manager, "p1", _policy(None, package="nbl_missing"))
+
+        [status] = manager.get_policy_statuses()
+        assert len(status.runs) == 1
+
+    @pytest.mark.parametrize(
+        ("config", "scope"),
+        [
+            ({"package": "nbl_missing", "schedule": "0 0 2 1 *"}, {}),
+            ({"package": "nbl_other", "schedule": "0 0 1 1 *"}, {}),
+            ({"package": "nbl_missing", "schedule": "0 0 1 1 *"}, {"site": "a"}),
+        ],
+        ids=["schedule", "package", "scope"],
+    )
+    def test_changed_policy_that_fails_adds_a_run(self, manager, config, scope):
+        """A new version of the policy is a new attempt, so its failure is a new run."""
+        changed = Policy(config=Config(**config), scope=scope)
+        with _import_fails():
+            _start_failing(manager, "p1", _policy("0 0 1 1 *", package="nbl_missing"))
+            with pytest.raises(ValueError, match="not found"):
+                manager.delete_policy("p1")
+            _start_failing(manager, "p1", changed)
+
+        [status] = manager.get_policy_statuses()
+        assert [r.status for r in status.runs] == [RunStatus.FAILED, RunStatus.FAILED]
+
+    def test_manual_run_of_a_failing_policy_adds_a_run(self, manager):
+        """A manual run reaches the worker as its own policy, so it gets its own failed run."""
+        with _import_fails():
+            _start_failing(manager, "job", _policy("0 0 1 1 *", package="nbl_missing"))
+            _start_failing(manager, "job-manual-1", _policy(None, package="nbl_missing"))
+
+        runs = {s.name: s.runs for s in manager.get_policy_statuses()}
+        assert len(runs["job"]) == 1
+        assert len(runs["job-manual-1"]) == 1
+
+    def test_policy_that_loads_on_retry_records_one_run_per_firing(self, manager, backend_class):
+        """Once the integration loads, each scheduled run is a run, as for any policy."""
+        policy = _policy("0 * * * *")
+        with _import_fails():
+            _start_failing(manager, "p1", policy)
+        with pytest.raises(ValueError, match="not found"):
+            manager.delete_policy("p1")
+
+        manager.start_policy("p1", policy)
+        job = _only_job(manager, "p1")
+        _fire(job)
+        _fire(job)
+
+        [status] = manager.get_policy_statuses()
+        assert status.status == "completed"
+        assert [r.status for r in status.runs] == [
+            RunStatus.COMPLETED,
+            RunStatus.COMPLETED,
+            RunStatus.FAILED,
+        ]
+
+    def test_failure_after_the_policy_loaded_adds_a_run(self, manager, backend_class):
+        """A policy that loaded and then fails to load again has made a new attempt."""
+        policy = _policy("0 * * * *")
+        with _import_fails():
+            _start_failing(manager, "p1", policy)
+        with pytest.raises(ValueError, match="not found"):
+            manager.delete_policy("p1")
+        manager.start_policy("p1", policy)
+        manager.delete_policy("p1")
+        with _import_fails():
+            _start_failing(manager, "p1", policy)
+
+        [status] = manager.get_policy_statuses()
+        assert [r.status for r in status.runs] == [RunStatus.FAILED, RunStatus.FAILED]
+
+    def test_resend_adds_no_run_when_a_status_poll_overlaps_the_delete(self, manager):
+        """A delete that lands in the middle of a status poll does not lose the failure."""
+        policy = _policy("0 0 1 1 *", package="nbl_missing")
+        read_runs = manager.run_store.get_all_policies_with_runs
+
+        def delete_then_read_runs() -> dict:
+            # The poll has already listed p1 as failed; the agent's delete lands now.
+            with pytest.raises(ValueError, match="not found"):
+                manager.delete_policy("p1")
+            return read_runs()
+
+        with _import_fails():
+            _start_failing(manager, "p1", policy)
+            with patch.object(manager.run_store, "get_all_policies_with_runs", side_effect=delete_then_read_runs):
+                manager.get_policy_statuses()
+            _start_failing(manager, "p1", policy)
+
+        [status] = manager.get_policy_statuses()
+        assert len(status.runs) == 1
+
+    def test_same_policy_added_after_its_runs_are_forgotten_adds_a_run(self, manager):
+        """Once a removed policy's runs are gone, adding it again is a fresh start."""
+        now = [1000.0]
+        manager._clock = lambda: now[0]
+        policy = _policy(None, package="nbl_missing")
+        with _import_fails():
+            _start_failing(manager, "p1", policy)
+            with pytest.raises(ValueError, match="not found"):
+                manager.delete_policy("p1")
+            manager.get_policy_statuses()
+            now[0] += REMOVED_RUNS_GRACE_SECONDS
+            manager.get_policy_statuses()
+            assert manager.run_store.get_runs_for_policy("p1") == []
+
+            _start_failing(manager, "p1", policy)
+
+        [status] = manager.get_policy_statuses()
+        assert len(status.runs) == 1
+
+
 @pytest.fixture
 def diode_client():
     """Patch the dry-run Diode client the runner builds; yields its instance."""
@@ -208,6 +345,18 @@ def _policy(schedule: str | None, package: str = "nbl_fake") -> Policy:
     """Build a policy for ``package`` with an optional cron schedule."""
     config = Config(package=package) if schedule is None else Config(package=package, schedule=schedule)
     return Policy(config=config, scope={})
+
+
+def _import_fails():
+    """Make every policy's integration fail to import while the context is open."""
+    error = ModuleNotFoundError("No module named 'nbl_missing'")
+    return patch("worker.policy.runner.load_class", side_effect=error)
+
+
+def _start_failing(manager: PolicyManager, name: str, policy: Policy) -> None:
+    """Start a policy whose integration fails to load; the error is re-raised."""
+    with pytest.raises(ModuleNotFoundError):
+        manager.start_policy(name, policy)
 
 
 def _only_job(manager: PolicyManager, name: str):

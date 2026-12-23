@@ -2,6 +2,8 @@
 # Copyright 2025 NetBox Labs Inc
 """Orb Worker Policy Manager."""
 
+import hashlib
+import json
 import logging
 import os
 import threading
@@ -57,6 +59,12 @@ class PolicyManager:
         # runners and the sets below are only read or changed under this lock.
         self._lock = threading.RLock()
         self._setup_failed: set[str] = set()
+        # The policy content (as a hash) each name last failed to set up with.
+        # The agent sends a policy that is not running again whenever it
+        # applies other policies; a retry of the same content that fails again
+        # is not a new run, so it adds none. Kept across a delete, because the
+        # agent re-sends a policy by deleting it and adding it again.
+        self._failed_setup_content: dict[str, str] = {}
         self._removed_since: dict[str, float] = {}
         self._clock = time.monotonic
 
@@ -94,13 +102,22 @@ class PolicyManager:
         except Exception as exc:
             # The integration never got to run (it failed to import, or its
             # describe() or constructor raised). Record a failed run so the
-            # failure shows in run history, not only in the apply error.
+            # failure shows in run history, not only in the apply error, but
+            # only once for the same policy content: a re-send of a policy
+            # that already failed to load is a retry, not a new run.
+            content = _policy_content(policy)
             with self._lock:
                 self._setup_failed.add(name)
-            self._record_setup_failure(name, policy, exc)
+                retry = self._failed_setup_content.get(name) == content
+                self._failed_setup_content[name] = content
+            if retry:
+                logger.info(f"Policy '{name}' failed to load again; no new run recorded")
+            else:
+                self._record_setup_failure(name, policy, exc)
             raise
         with self._lock:
             self._setup_failed.discard(name)
+            self._failed_setup_content.pop(name, None)
             self.loaded_modules.add(policy.config.package)
             self.runners[name] = runner
 
@@ -216,6 +233,13 @@ class PolicyManager:
             for name in list(self._removed_since):
                 if name not in removed:
                     del self._removed_since[name]
+            for name in list(self._failed_setup_content):
+                # Forget a removed policy's failure only once its runs are
+                # gone. The run store is asked directly: ``removed`` was read
+                # before this lock was taken, so a delete that landed since
+                # leaves a policy with runs out of it.
+                if name not in self._setup_failed and not self.run_store.get_runs_for_policy(name):
+                    del self._failed_setup_content[name]
             for name, runs in removed.items():
                 if name in self.runners or name in self._setup_failed:
                     continue  # added again since the runs were read
@@ -224,6 +248,7 @@ class PolicyManager:
                 if not still_running and now - since >= REMOVED_RUNS_GRACE_SECONDS:
                     self.run_store.drop_policy(name)
                     del self._removed_since[name]
+                    self._failed_setup_content.pop(name, None)
 
     def _record_setup_failure(self, name: str, policy: Policy, error: Exception) -> None:
         """Record a failed run for a policy whose runner could not be set up."""
@@ -235,6 +260,17 @@ class PolicyManager:
             error=error,
             entity_count=0,
         )
+
+
+def _policy_content(policy: Policy) -> str:
+    """
+    Return a hash of the policy's content, to tell a re-send from a change.
+
+    A hash rather than the content itself, so the worker does not keep a
+    second copy of the policy's credentials.
+    """
+    data = json.dumps(policy.model_dump(mode="json"), sort_keys=True, default=str)
+    return hashlib.sha256(data.encode()).hexdigest()
 
 
 def _policy_status(runs: list[Run], default: str) -> str:
