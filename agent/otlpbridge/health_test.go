@@ -326,6 +326,7 @@ func TestHealth_DisconnectDiscardsPendingSample(t *testing.T) {
 		oldPub := &gatedPublisher{entered: make(chan struct{}, 1), open: make(chan struct{})}
 		newPub := &scriptedPublisher{}
 		require.NoError(t, bridge.Enqueue(context.Background(), false, []byte("first"), ContentTypeProtobuf))
+		synctest.Wait()
 		connect(bridge, oldPub)
 		<-oldPub.entered
 		synctest.Wait()
