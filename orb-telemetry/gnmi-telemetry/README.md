@@ -412,7 +412,7 @@ key, when:
   as a float or an unsigned integer, and either would export a different
   number from the one written;
 - a key is one the collector sets itself: `device_ip`, `netbox_id` and the
-  `mode` of `gnmi.target_up`; or `policy_name`, the policy scope key of earlier
+  `mode` and `reason` of `gnmi.target_up`; or `policy_name`, the policy scope key of earlier
   releases, which stays reserved;
 - a key is in the `orb` namespace: lowercase `orb` followed by a character
   that is not an ASCII letter or digit, such as `orb.site`, `orb_site` or
@@ -586,13 +586,28 @@ Eight metrics describe the backend itself rather than a device:
 | Metric | Kind | Attributes | Meaning |
 | --- | --- | --- | --- |
 | `gnmi.targets_active` | up-down counter | none | Targets with a running loop, across every policy. |
-| `gnmi.target_up` | gauge | `device_ip`, `mode`, the target's `attributes` (under the policy's scope) | 1 while the target has a live stream or poll, 0 while it is reconnecting. `mode` is the rung it settled on. |
+| `gnmi.target_up` | gauge | `device_ip`, `mode`, `netbox_id` when the target has one, the target's `attributes`, and `reason` when the value is 0 and an attempt has failed (under the policy's scope) | 1 while the target has a live stream or poll, 0 while it is reconnecting. `mode` is the rung it settled on. |
 | `gnmi.subscription_reconnects_total` | counter | none | Reconnects after a stream ended or failed. Backoff runs from one second to a thirty second cap, and resets after an attempt that served: one that delivered data, or one whose stream answered the sync response closing its initial dump, which is all a subscription over an empty subtree ever carries. |
 | `gnmi.notifications_total` | counter | none | Notifications received from any target. |
 | `gnmi.updates_dropped_total` | counter | `reason` | Updates that produced no series: `unmatched_path` for a path no profile metric claims, `unconvertible_value` for a value the metric's type cannot take, `series_limit` for one refused by the cardinality bound, `schema_conflict` for one whose metric name is already exported with another kind or unit. |
 | `gnmi.mode_fallback_total` | counter | none | Delivery-mode downgrades, one per step down the ladder. |
 | `gnmi.profile_fallback_total` | counter | none | Dial attempts whose NOS or vendor matched no overlay and used `_base`. One target counts once per attempt, so a device that reconnects counts again. |
 | `gnmi.exports_failed_total` | counter | none | Exports that still failed after the OTLP exporter's own retries. The updates they carried are not sent again, so this is where their loss shows; the count leaves with the next export that gets through. An export the receiver took in part (an OTLP partial success) is not counted. |
+
+`reason` says why the target's last attempt failed, never with the error's
+text: a label value is a series, and an error's text is unbounded. It is one
+of three values, and a 0 before the target's first attempt has ended carries
+none. Every target is served by a profile (`_base` when no other matches), so
+there is no reason for a device no profile matches, as SNMP has.
+
+| `reason` | The attempt failed because |
+|---|---|
+| `unreachable` | The collector could not reach the target, or it did not answer in time: the connection refused, no route to it, a name that does not resolve, a TLS handshake that failed, a stream the device dropped, or gRPC's `Unavailable` or `DeadlineExceeded`. |
+| `auth_failed` | The target refused the credential: gRPC's `Unauthenticated` or `PermissionDenied`. |
+| `error` | Anything else, such as a target that answered and refused what was asked of it. |
+
+The agent's status API (`/api/v1/status`) carries the same `reason` beside
+the target's `last_error`.
 
 `unmatched_path` is expected in small numbers: a subscription is to a subtree,
 so a device that serves more leaves under it than the profile names counts one

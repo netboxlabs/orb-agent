@@ -150,13 +150,16 @@ func TestExporterObservesEachUpdateOnce(t *testing.T) {
 func TestLoopUpDueOnChangeAndOncePerInterval(t *testing.T) {
 	l := &loop{interval: 30 * time.Second}
 	start := time.Unix(1000, 0)
-	assert.True(t, l.upDue(1, "on_change", start), "never exported")
+	assert.True(t, l.upDue(1, "on_change", "", start), "never exported")
 	l.upSent = upSample{at: start, value: 1, mode: "on_change"}
-	assert.False(t, l.upDue(1, "on_change", start.Add(10*time.Second)))
-	assert.False(t, l.upDue(1, "on_change", start.Add(20*time.Second)))
-	assert.True(t, l.upDue(1, "on_change", start.Add(30*time.Second)), "an interval has passed")
-	assert.True(t, l.upDue(0, "on_change", start.Add(10*time.Second)), "the value changed")
-	assert.True(t, l.upDue(1, "sample", start.Add(10*time.Second)), "the mode changed")
+	assert.False(t, l.upDue(1, "on_change", "", start.Add(10*time.Second)))
+	assert.False(t, l.upDue(1, "on_change", "", start.Add(20*time.Second)))
+	assert.True(t, l.upDue(1, "on_change", "", start.Add(30*time.Second)), "an interval has passed")
+	assert.True(t, l.upDue(0, "on_change", "unreachable", start.Add(10*time.Second)), "the value changed")
+	assert.True(t, l.upDue(1, "sample", "", start.Add(10*time.Second)), "the mode changed")
+	l.upSent = upSample{at: start, value: 0, mode: "on_change", reason: "unreachable"}
+	assert.True(t, l.upDue(0, "on_change", "auth_failed", start.Add(10*time.Second)), "the reason changed")
+	assert.False(t, l.upDue(0, "on_change", "unreachable", start.Add(10*time.Second)))
 }
 
 // Through the collector: a target's up point leaves with the first collection
