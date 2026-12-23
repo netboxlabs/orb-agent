@@ -28,10 +28,11 @@ import (
 //
 // The prefix VRF follows device-discovery's precedence: an IP whose
 // address was attached to a DISCOVERED VRF (vrfByAddress, produced by
-// AttachVrfs) carries that VRF onto its prefix; every other prefix gets
-// the defaults.prefix vrf / vrf_ipv4 / vrf_ipv6 resolution for its
-// family. Note the prefix defaults are deliberately independent of the
-// ip_address ones.
+// AttachVrfs, or vrfByIP for addresses that carry their own VRF, such as
+// one address in two F5 route domains) carries that VRF onto its prefix;
+// every other prefix gets the defaults.prefix vrf / vrf_ipv4 / vrf_ipv6
+// resolution for its family. Note the prefix defaults are deliberately
+// independent of the ip_address ones.
 //
 // The prefix VLAN is corroborated rather than derived: sviVlanByIfIndex
 // (produced by ResolveSviVlans, keyed by ifIndex) and ifIndexByIface
@@ -46,6 +47,7 @@ import (
 func DerivePrefixes(
 	entities []diode.Entity,
 	vrfByAddress map[string]*diode.VRF,
+	vrfByIP map[*diode.IPAddress]*diode.VRF,
 	sviVlanByIfIndex map[int]*diode.VLAN,
 	ifIndexByIface map[*diode.Interface]int,
 	defaults *config.Defaults,
@@ -138,7 +140,10 @@ func DerivePrefixes(
 		if strings.Contains(addr, ":") {
 			family = "ipv6"
 		}
-		vrf := vrfByAddress[addr]
+		vrf := vrfByIP[ip]
+		if vrf == nil {
+			vrf = vrfByAddress[addr]
+		}
 		if vrf == nil && defaults != nil {
 			var misconfigured bool
 			vrf, misconfigured = prefixDefaultsVrf(&defaults.Prefix, family)

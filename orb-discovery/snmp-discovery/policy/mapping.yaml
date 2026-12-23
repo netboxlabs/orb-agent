@@ -540,3 +540,35 @@ entries:
     identifier_size: 1
     vendor: "juniper"
     description: "JUNIPER-VPN-MIB jnxVpnIfTable (VRF interface membership on Junos platforms without mplsL3VpnIfConfTable)"
+  # F5 BIG-IP lists only route domain 0 addresses in IP-MIB. Its self IP
+  # table carries the others, with the route domain in the address.
+  - oid: ".1.3.6.1.4.1.3375.2.1.2.8.1.2.1.1"
+    entity: "vrf"
+    field: "sysSelfIpAddrType"
+    identifier_size: 1
+    vendor: "f5"
+    description: "F5-BIGIP-SYSTEM-MIB sysSelfIpAddrType (ipv4z / ipv6z carry a route domain)"
+  - oid: ".1.3.6.1.4.1.3375.2.1.2.8.1.2.1.2"
+    entity: "vrf"
+    field: "sysSelfIpAddr"
+    identifier_size: 1
+    vendor: "f5"
+    description: "F5-BIGIP-SYSTEM-MIB sysSelfIpAddr (address, then the route domain id)"
+  - oid: ".1.3.6.1.4.1.3375.2.1.2.8.1.2.1.4"
+    entity: "vrf"
+    field: "sysSelfIpNetmask"
+    identifier_size: 1
+    vendor: "f5"
+    description: "F5-BIGIP-SYSTEM-MIB sysSelfIpNetmask"
+  - oid: ".1.3.6.1.4.1.3375.2.1.2.8.1.2.1.6"
+    entity: "vrf"
+    field: "sysSelfIpIsFloating"
+    identifier_size: 1
+    vendor: "f5"
+    description: "F5-BIGIP-SYSTEM-MIB sysSelfIpIsFloating (floating self IPs are skipped)"
+  - oid: ".1.3.6.1.4.1.3375.2.1.2.8.1.2.1.7"
+    entity: "vrf"
+    field: "sysSelfIpVlanName"
+    identifier_size: 1
+    vendor: "f5"
+    description: "F5-BIGIP-SYSTEM-MIB sysSelfIpVlanName (the interface the self IP sits on)"

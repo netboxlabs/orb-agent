@@ -347,7 +347,7 @@ func TestDerivePrefixes_NumericSvis(t *testing.T) {
 	}
 	out := DerivePrefixes(
 		[]diode.Entity{addr("192.0.2.58/30", if158), addr("192.0.2.62/30", if159)},
-		nil, svis, map[*diode.Interface]int{if158: idx158, if159: idx159},
+		nil, nil, svis, map[*diode.Interface]int{if158: idx158, if159: idx159},
 		nil, &config.Options{EmitPrefixVlan: &sviName}, slog.Default(),
 	)
 	byPrefix := map[string]*diode.VLAN{}

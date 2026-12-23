@@ -35,6 +35,9 @@ func TestResolveVendor(t *testing.T) {
 		{"cumulus subtree", ".1.3.6.1.4.1.40310.1.1", "", "cumulus"},
 		{"an arc that merely starts like cumulus", ".1.3.6.1.4.1.403101", "", ""},
 		{"cisco bare enterprise", ".1.3.6.1.4.1.9", "", "cisco"},
+		{"f5 big-ip", ".1.3.6.1.4.1.3375.2.1.3.4.43", "", "f5"},
+		{"f5 bare enterprise", ".1.3.6.1.4.1.3375", "", "f5"},
+		{"an arc that merely starts like f5", ".1.3.6.1.4.1.33750.1", "", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

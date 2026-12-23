@@ -107,13 +107,7 @@ func TranslateVrfs(
 		return nil, nil
 	}
 
-	var tags []*diode.Tag
-	if defaults != nil {
-		for _, t := range defaults.Tags {
-			tagName := t
-			tags = append(tags, &diode.Tag{Name: &tagName})
-		}
-	}
+	tags := vrfDefaultTags(defaults)
 
 	names := make([]string, 0, len(records))
 	for name := range records {
@@ -610,4 +604,17 @@ func decodeRouteDistinguisher(raw string, logger *slog.Logger) string {
 		logger.Debug("vrf: unknown RD type, emitting VRF without rd", "type", rdType)
 		return ""
 	}
+}
+
+// vrfDefaultTags returns the policy's default tags for a discovered VRF.
+func vrfDefaultTags(defaults *config.Defaults) []*diode.Tag {
+	if defaults == nil {
+		return nil
+	}
+	var tags []*diode.Tag
+	for _, t := range defaults.Tags {
+		tagName := t
+		tags = append(tags, &diode.Tag{Name: &tagName})
+	}
+	return tags
 }

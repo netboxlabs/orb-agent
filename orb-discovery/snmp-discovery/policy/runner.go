@@ -1193,6 +1193,7 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 	// covered; VRF entities append at the tail like VLANs (IP-attached
 	// refs reconcile against them by name+rd).
 	vrfByAddress := map[string]*diode.VRF{}
+	var vrfByIP map[*diode.IPAddress]*diode.VRF
 	if r.config.Options.VrfDiscoveryEnabled() {
 		vrfEntities, vrfByIfIndex := mapping.TranslateVrfs(oids, targetDefaults, log)
 		if len(vrfEntities) > 0 {
@@ -1206,6 +1207,15 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 				mapper.UnverifiedAssignmentIfIndexes(), vrfByIfIndex, vrfByAddress, log,
 			)
 			entitiesForTarget = append(entitiesForTarget, vrfEntities...)
+		}
+		// BIG-IP lists only route domain 0 in IP-MIB; its self IP table
+		// carries the other route domains.
+		if vendor == "f5" {
+			var f5Entities []diode.Entity
+			f5Entities, vrfByIP = mapping.TranslateF5RouteDomains(
+				oids, ifIndexByIface, mapper.InterfaceInRun, targetDefaults, log,
+			)
+			entitiesForTarget = append(entitiesForTarget, f5Entities...)
 		}
 	}
 
@@ -1225,7 +1235,7 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 	// VRF; everything else follows defaults.prefix.
 	if r.config.Options.PrefixEmissionEnabled() {
 		prefixEntities := mapping.DerivePrefixes(
-			entitiesForTarget, vrfByAddress, sviVlanByIfIndex, ifIndexByIface,
+			entitiesForTarget, vrfByAddress, vrfByIP, sviVlanByIfIndex, ifIndexByIface,
 			targetDefaults, &r.config.Options, log,
 		)
 		entitiesForTarget = append(entitiesForTarget, prefixEntities...)

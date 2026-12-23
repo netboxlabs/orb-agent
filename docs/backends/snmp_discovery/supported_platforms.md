@@ -107,6 +107,7 @@ VRFs and their interface membership come from the MIB tiers listed in the [VRFs]
 | Juniper Junos EX (VRF table published, standard membership table absent) | Membership via JUNIPER-VPN-MIB `jnxVpnIfTable`, `bgpIpVpn` rows only — verified on a physical switch against a NETCONF control; `virtual-router` instances are not discoverable over SNMP |
 | Any platform publishing `mplsL3VpnIfConfTable` or the pre-standard equivalent | Vendor-neutral via the standard tiers |
 | Cisco VRF-lite without the MPLS MIBs | CISCO-VRF-MIB, no route distinguisher |
+| F5 BIG-IP (route domains other than 0) | Self IPs via F5-BIGIP-SYSTEM-MIB `sysSelfIpTable`, each in a VRF named `rd<N>` with no route distinguisher; floating self IPs are skipped and virtual addresses are not discovered. See [VRFs](./README.md#vrfs) |
 
 ## LAG membership
 

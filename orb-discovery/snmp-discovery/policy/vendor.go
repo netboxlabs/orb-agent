@@ -57,6 +57,12 @@ var defaultVendorMatchers = []VendorMatcher{
 			".1.3.6.1.4.1.40310.", // Cumulus Networks
 		},
 	},
+	{
+		Vendor: "f5",
+		SysObjectIDPrefixes: []string{
+			".1.3.6.1.4.1.3375.", // F5 (BIG-IP)
+		},
+	},
 	// Future vendors append here.
 }
 
