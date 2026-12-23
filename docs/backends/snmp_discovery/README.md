@@ -716,17 +716,31 @@ row and the target fails.
 
 A request that gets no usable answer, either none within `snmp_timeout` or
 one that cannot be decoded or authenticated, is sent again, up to `retries`
-times, so one lost datagram does not fail the target. A device that never
-answers fails after `snmp_timeout` × (`retries` + 1), or when the policy's
-`timeout` expires if that comes first. With a wrong community, or a wrong
-SNMPv3 user or key at `authNoPriv` or `authPriv`, the first request that
-carries the credentials is sent `retries` + 1 times before the target fails,
-and the device rejects each one. If a target fails with `request timeout`
-while `snmpwalk` with the policy's credentials works against it, raise
-`retries` rather than `snmp_timeout`: `snmpwalk` resends after 1 second, up to
-5 times, and a longer timeout only makes each lost request take longer. If
-`snmp_timeout` was raised to work around lost requests, lower it again, so
-that `snmp_timeout` × (`retries` + 1) stays well under `timeout`.
+times, so one lost datagram does not fail the target. An answer to any of
+the copies counts, so one request waits up to
+`snmp_timeout` × (`retries` + 1) in all, or until the policy's `timeout`
+expires if that comes first, and a device that never answers fails after
+that long. With a wrong community, or a wrong SNMPv3 user or key at
+`authNoPriv` or `authPriv`, the first request that carries the credentials is
+sent `retries` + 1 times before the target fails, and the device rejects each
+one. A wrong community gets no answer, so the target fails with
+`request timeout`; SNMPv3 fails sooner, with an authentication error, when
+the device reports each rejection.
+
+A target that fails with `request timeout (after N retries)`, where N is
+`retries`, got no usable answer to any of the N + 1 copies of one request:
+they were lost, the device ignored them, as it does with a wrong community,
+or it stopped answering for a while. The copies go out `snmp_timeout` apart,
+so the last leaves `snmp_timeout` × `retries` after the first. If `snmpwalk`
+with the policy's credentials works against the device from the agent's
+host, raise `retries`, `snmp_timeout` or both until that span outlasts the
+silence, and keep the total wait well under the policy's `timeout`, raising
+`timeout` if needed. For the same span, more retries with a shorter
+`snmp_timeout` resend a lost copy sooner, while a longer `snmp_timeout` sends
+fewer copies into a silence but makes each lost copy cost that long.
+For example, `snmp_timeout: 15` with `retries: 5` spreads 6 copies over 75
+seconds and waits up to 90 seconds for one request, so set `timeout` well
+above its default of 120 seconds.
 
 ## Device Model Lookup
 
