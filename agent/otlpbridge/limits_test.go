@@ -80,7 +80,7 @@ func limitedBridgeLogging(t *testing.T, cfg BridgeConfig, pub Publisher, logger 
 	bridge, err := NewBridgeServer(cfg, nil, logger)
 	require.NoError(t, err)
 	bridge.initialBackoff = time.Millisecond
-	bridge.SetPublisher(pub)
+	bridge.SetPublisher(withoutHealth(pub))
 	bridge.SetIngestTopic("ingest")
 	bridge.SetTelemetryTopic("telemetry")
 	t.Cleanup(func() { _ = bridge.Stop(context.Background()) })
@@ -164,30 +164,6 @@ func TestMetricsExport_APointThatCannotFitIsDroppedCountedAndReported(t *testing
 	require.NoError(t, err, "the export is accepted: the point is the bridge's to drop, not the client's to retry")
 	require.Eventually(t, func() bool { return len(pub.published()) > 0 }, 5*time.Second, 10*time.Millisecond)
 	assert.Equal(t, int64(1), bridge.dropped.total(signalMetrics, reasonTooLarge))
-
-	before := len(pub.published())
-	_, err = (&metricsServer{bridge: bridge}).Export(context.Background(), export(backendResource("snmp-telemetry", policyScope("core", gaugeMetric("snmp.ifinoctets", "10.0.0.1", 1)))))
-	require.NoError(t, err)
-	require.Eventually(t, func() bool { return len(pub.published()) > before }, 5*time.Second, 10*time.Millisecond)
-
-	counted := false
-	for _, m := range pub.published()[before:] {
-		for _, rm := range decodeProto(m.payload).GetResourceMetrics() {
-			if attrMap(rm.GetResource().GetAttributes())["service.name"] != selfServiceName {
-				continue
-			}
-			sm := rm.GetScopeMetrics()[0]
-			assert.Equal(t, selfScopeName, sm.GetScope().GetName())
-			assert.Empty(t, sm.GetScope().GetAttributes(), "the agent's own scope names no policy")
-			metric := sm.GetMetrics()[0]
-			assert.Equal(t, droppedMetricName, metric.GetName())
-			pt := metric.GetSum().GetDataPoints()[0]
-			assert.Equal(t, map[string]string{"signal": "metrics", "reason": "too_large"}, attrMap(pt.GetAttributes()))
-			assert.Equal(t, int64(1), pt.GetAsInt())
-			counted = true
-		}
-	}
-	assert.True(t, counted, "the next export carries the drop count")
 }
 
 // A point left out of an export the full queue refuses is not counted: the
@@ -231,8 +207,9 @@ func TestMetricsExport_APointIsCountedOnlyWhenItsExportIsAccepted(t *testing.T) 
 	assert.Equal(t, int64(1), bridge.dropped.total(signalMetrics, reasonTooLarge), "counted once, by the accepted attempt")
 }
 
-// Diode data on the ingest topic never carries the agent's own series.
-func TestMetricsExport_TheDropCountStaysOffTheIngestTopic(t *testing.T) {
+// A backend's export leaves as it came: the agent's own series are published
+// on their own, never on the ingest topic.
+func TestMetricsExport_CarriesNoneOfTheAgentsOwnSeries(t *testing.T) {
 	pub := &scriptedPublisher{}
 	bridge := limitedBridge(t, BridgeConfig{}, pub)
 	bridge.dropped.add(signalLogs, reasonTooLarge, 1)
@@ -244,6 +221,11 @@ func TestMetricsExport_TheDropCountStaysOffTheIngestTopic(t *testing.T) {
 	msg := pub.published()[0]
 	assert.Equal(t, "ingest", msg.topic)
 	assert.NotContains(t, string(msg.payload), droppedMetricName)
+
+	_, err = (&metricsServer{bridge: bridge}).Export(context.Background(), export(backendResource("snmp-telemetry", policyScope("core", gaugeMetric("snmp.ifinoctets", "10.0.0.1", 1)))))
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return len(pub.published()) == 2 }, 5*time.Second, 10*time.Millisecond)
+	assert.Len(t, decodeProto(pub.published()[1].payload).GetResourceMetrics(), 1)
 }
 
 // A forwarded logs export over the cap is dropped and counted, and the

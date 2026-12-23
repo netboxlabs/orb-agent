@@ -1045,7 +1045,7 @@ func TestFleetConfigManager_OnReadyHook_InitializesBridgeOnFirstCall(t *testing.
 	}
 
 	// Call the hook manually (simulating first connection)
-	hookFunc(nil, topics)
+	hookFunc(&autopaho.ConnectionManager{}, topics)
 
 	// Verify bridge was initialized
 	require.NotNil(t, fleetManager.otlpBridge, "bridge should be initialized after first hook call")
@@ -1120,7 +1120,7 @@ func TestFleetConfigManager_OnReadyHook_SkipsInitializationOnReconnect(t *testin
 	}
 
 	// Call the hook manually (simulating reconnection)
-	hookFunc(nil, topics)
+	hookFunc(&autopaho.ConnectionManager{}, topics)
 
 	// Verify bridge was NOT recreated (same instance)
 	assert.Equal(t, originalBridge, fleetManager.otlpBridge, "bridge should not be recreated on reconnect")
@@ -1201,7 +1201,7 @@ func TestFleetConfigManager_OnReadyHook_UsesConfiguredGRPCPort(t *testing.T) {
 	}
 
 	// Call the hook manually
-	hookFunc(nil, topics)
+	hookFunc(&autopaho.ConnectionManager{}, topics)
 
 	// Verify bridge was initialized
 	require.NotNil(t, fleetManager.otlpBridge, "bridge should be initialized")
@@ -1283,7 +1283,7 @@ func TestFleetConfigManager_OnReadyHook_UsesDefaultGRPCPort(t *testing.T) {
 	}
 
 	// Call the hook manually
-	hookFunc(nil, topics)
+	hookFunc(&autopaho.ConnectionManager{}, topics)
 
 	// Verify bridge was initialized (should use default port 4317)
 	require.NotNil(t, fleetManager.otlpBridge, "bridge should be initialized with default port")
@@ -1446,7 +1446,7 @@ func TestFleetConfigManager_ReadyHookHandsTheBridgeTheBrokersLimit(t *testing.T)
 	fleetManager := startedOnMockConnection(t, mockConn)
 	assert.Zero(t, fleetManager.otlpBridge.BrokerMaxPacketSize(), "nothing is known before the connection is up")
 
-	mockConn.TriggerOnReadyHook(nil, fleet.TokenResponseTopics{Ingest: "ingest", Telemetry: "telemetry"})
+	mockConn.TriggerOnReadyHook(&autopaho.ConnectionManager{}, fleet.TokenResponseTopics{Ingest: "ingest", Telemetry: "telemetry"})
 	assert.Equal(t, uint32(1<<20), fleetManager.otlpBridge.BrokerMaxPacketSize())
 	assert.Equal(t, "telemetry", fleetManager.otlpBridge.GetTelemetryTopic())
 }
@@ -1458,14 +1458,14 @@ func TestFleetConfigManager_ALostConnectionPausesTheBridgeUntilTheNextIsReady(t 
 	mockConn := &fleet.MockMQTTConnection{MaxPacketSize: 1 << 20}
 	fleetManager := startedOnMockConnection(t, mockConn)
 	topics := fleet.TokenResponseTopics{Ingest: "ingest", Telemetry: "telemetry"}
-	mockConn.TriggerOnReadyHook(nil, topics)
+	mockConn.TriggerOnReadyHook(&autopaho.ConnectionManager{}, topics)
 	require.True(t, fleetManager.otlpBridge.HasPublisher())
 
 	mockConn.TriggerOnDownHook()
 	assert.False(t, fleetManager.otlpBridge.HasPublisher(), "nothing is published while the connection is down")
 
 	mockConn.MaxPacketSize = 64 << 10
-	mockConn.TriggerOnReadyHook(nil, topics)
+	mockConn.TriggerOnReadyHook(&autopaho.ConnectionManager{}, topics)
 	assert.Equal(t, uint32(64<<10), fleetManager.otlpBridge.BrokerMaxPacketSize(), "the next broker's limit")
 	assert.True(t, fleetManager.otlpBridge.HasPublisher())
 }

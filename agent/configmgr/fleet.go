@@ -24,6 +24,7 @@ import (
 	"github.com/netboxlabs/orb-agent/agent/policymgr"
 	"github.com/netboxlabs/orb-agent/agent/redact"
 	"github.com/netboxlabs/orb-agent/agent/secretsmgr"
+	"github.com/netboxlabs/orb-agent/agent/version"
 )
 
 // Compile-time check to ensure FleetConfigManager implements Manager interface
@@ -302,6 +303,8 @@ func (fleetManager *FleetConfigManager) StartOTLPBridge(ctx context.Context, cfg
 	}
 	bridgeConfig := fleetOTLPBridgeConfig(bindHost, grpcPort, httpPort, messageBytes, pendingBytes,
 		cfg.OrbAgent.ConfigManager.Sources.Fleet.SendAgentLogs)
+	bridgeConfig.AgentVersion = version.GetBuildVersion()
+	bridgeConfig.BackendState = fleetManager.backendState
 
 	fleetManager.otlpBridge, err = otlpbridge.NewBridgeServer(bridgeConfig, fleetManager.policyManager.GetRepo(), fleetManager.logger)
 	if err != nil {
