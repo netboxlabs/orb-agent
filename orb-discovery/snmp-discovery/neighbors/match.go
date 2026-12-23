@@ -414,8 +414,9 @@ type matcher struct {
 	finds      map[ID]*chassisFind
 	filed      map[*Record]map[ifLookup][]int
 	walks      map[*Record]*unitWalk
-	descs      map[*Record]map[string]descFind
-	spare      map[unitStep]reach // a long walk's carried map, cleared, for the next walk that starts with none
+	descs      map[*Record]map[string]*descFind // by text
+	descSets   map[*Record]map[string]*descFind // by the interfaces a text names, so texts naming the same share one
+	spare      map[unitStep]reach               // a long walk's carried map, cleared, for the next walk that starts with none
 	rowsFiled  map[*Record]map[lookup][]*Neighbor
 	asked      map[string]*asking[saying]
 	arounds    map[string]*asking[*candidate]
@@ -448,7 +449,8 @@ func newMatcher(s *Store) *matcher {
 		finds:      map[ID]*chassisFind{},
 		filed:      map[*Record]map[ifLookup][]int{},
 		walks:      map[*Record]*unitWalk{},
-		descs:      map[*Record]map[string]descFind{},
+		descs:      map[*Record]map[string]*descFind{},
+		descSets:   map[*Record]map[string]*descFind{},
 		rowsFiled:  map[*Record]map[lookup][]*Neighbor{},
 		asked:      map[string]*asking[saying]{},
 		arounds:    map[string]*asking[*candidate]{},
@@ -1909,23 +1911,36 @@ type descFind struct {
 
 // descFind reads a description's text once per record: rows that give the
 // same text, as a generic one many ports carry, look its interfaces up once.
-func (m *matcher) descFind(rec *Record, text string) descFind {
+// Texts that name the same interfaces, such as one text in other cases, share
+// one find, so the finds kept grow with the interfaces named, not with the
+// texts.
+func (m *matcher) descFind(rec *Record, text string) *descFind {
 	if d, ok := m.descs[rec][text]; ok {
 		return d
 	}
-	var d descFind
-	if named, _ := m.nameLookup(rec, text); len(named) > 0 {
-		if ports := m.leadUp(rec, named); len(ports) > 0 {
-			d.ports = make(map[port]bool, len(ports))
-			for _, i := range ports {
-				d.ports[portOf(rec, i)] = true
-			}
-		} else {
-			d.unit = slices.ContainsFunc(named, func(i int) bool { return rec.Interfaces[i].Parent != "" })
-		}
-	}
 	if m.descs[rec] == nil {
-		m.descs[rec] = map[string]descFind{}
+		m.descs[rec], m.descSets[rec] = map[string]*descFind{}, map[string]*descFind{}
+	}
+	named, _ := m.nameLookup(rec, text)
+	set := make([]byte, 0, 4*len(named))
+	for _, i := range named {
+		set = strconv.AppendInt(set, int64(i), 36)
+		set = append(set, ',')
+	}
+	d, ok := m.descSets[rec][string(set)]
+	if !ok {
+		d = &descFind{}
+		if len(named) > 0 {
+			if ports := m.leadUp(rec, named); len(ports) > 0 {
+				d.ports = make(map[port]bool, len(ports))
+				for _, i := range ports {
+					d.ports[portOf(rec, i)] = true
+				}
+			} else {
+				d.unit = slices.ContainsFunc(named, func(i int) bool { return rec.Interfaces[i].Parent != "" })
+			}
+		}
+		m.descSets[rec][string(set)] = d
 	}
 	m.descs[rec][text] = d
 	return d
