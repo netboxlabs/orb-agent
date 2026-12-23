@@ -1992,6 +1992,35 @@ func heapKept(f func()) uint64 {
 	return after.HeapAlloc - min(after.HeapAlloc, before.HeapAlloc)
 }
 
+// Texts that name many different sets of ports, each of them large, keep no
+// more than the record's size in finds: half of a far device's ports give one
+// generic name, and each port of the other half a longer letter run of it, so
+// each of those texts names the first half and its own port.
+func TestDescriptionsNamingManyPortSetsKeepFindsBoundedByTheRecord(t *testing.T) {
+	const ports = 1000
+	const generic = "Ethernet Interface"
+	own := func(i int) string {
+		return "Ethernet" + string([]byte{byte('a' + i/676%26), byte('a' + i/26%26), byte('a' + i%26)}) + " Interface"
+	}
+	rec := &Record{Names: []string{"sw-b"}, ChassisID: chassisOf("sw-b"), LLDPRead: true}
+	for i := range ports {
+		alt := generic
+		if i >= ports/2 {
+			alt = own(i)
+		}
+		rec.Interfaces = append(rec.Interfaces, Interface{Device: "dev-b", Name: fmt.Sprintf("Ethernet%d", i+1), AltNames: []string{alt}, Type: "1000base-t"})
+	}
+	m := newMatcher(NewStore(noParent, Options{}))
+	first := heapKept(func() { require.False(t, m.namesOther(rec, generic, 0)) })
+	rest := heapKept(func() {
+		for i := ports / 2; i < ports; i++ {
+			require.False(t, m.namesOther(rec, own(i), i), "%q names its own port among the others", own(i))
+		}
+	})
+	runtime.KeepAlive(m)
+	assert.Less(t, rest, 4*first, "%d texts each naming %d ports kept %d bytes; the first, with the record's index, kept %d", ports/2, ports/2+1, rest, first)
+}
+
 // A matcher that has read other descriptions answers as a fresh one: finds
 // shared among texts are shared only by texts that name the same ports.
 func TestSharedDescriptionFindsAnswerAsFreshOnes(t *testing.T) {
