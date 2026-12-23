@@ -742,6 +742,14 @@ For example, `snmp_timeout: 15` with `retries: 5` spreads 6 copies over 75
 seconds and waits up to 90 seconds for one request, so set `timeout` well
 above its default of 120 seconds.
 
+A crawl sends one request at a time, so every lost copy adds its
+`snmp_timeout` to the crawl, and every silence adds its length or more. A
+device that often loses requests or goes silent can then run out of the
+policy's `timeout` without any one request failing, and the target fails
+with `context deadline exceeded`. Raise `timeout` until the crawl fits: a
+shorter `snmp_timeout` makes each lost copy cost less, and more retries keep
+the span.
+
 ## Device Model Lookup
 
 The `lookup_extensions_dir` config option points to a directory of YAML files that map SNMP `sysObjectID` OIDs to human-readable device model names. Without these files, snmp-discovery would ingest raw OIDs (for example `.1.3.6.1.4.1.9.1.489`) instead of recognizable model names (for example `catalyst2955C12`).
