@@ -73,7 +73,7 @@ func (s *BridgeServer) reportHealth() {
 			continue
 		}
 		now := time.Now()
-		if err := s.publishMetrics(s.ctx, s.healthMetrics(now), false, healthCtx); err != nil {
+		if err := s.publishHealth(healthCtx, s.healthMetrics(now)); err != nil {
 			// The next sample is healthInterval away; this one is not kept.
 			s.logger.Debug("the agent's own metrics were not published", "error", err)
 		} else {
