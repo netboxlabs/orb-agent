@@ -414,6 +414,7 @@ type matcher struct {
 	finds      map[ID]*chassisFind
 	filed      map[*Record]map[ifLookup][]int
 	walks      map[*Record]*unitWalk
+	descs      map[*Record]map[string]descFind
 	spare      map[unitStep]reach // a long walk's carried map, cleared, for the next walk that starts with none
 	rowsFiled  map[*Record]map[lookup][]*Neighbor
 	asked      map[string]*asking[saying]
@@ -447,6 +448,7 @@ func newMatcher(s *Store) *matcher {
 		finds:      map[ID]*chassisFind{},
 		filed:      map[*Record]map[ifLookup][]int{},
 		walks:      map[*Record]*unitWalk{},
+		descs:      map[*Record]map[string]descFind{},
 		rowsFiled:  map[*Record]map[lookup][]*Neighbor{},
 		asked:      map[string]*asking[saying]{},
 		arounds:    map[string]*asking[*candidate]{},
@@ -1882,20 +1884,51 @@ func (m *matcher) isName(rec *Record, pid ID, idx int) bool {
 // a port; the port found is a lane of; or a lane the record lacks of one of
 // its ports. A description is free text: it is read no further up.
 func (m *matcher) namesOther(rec *Record, text string, found int) bool {
-	if named, _ := m.nameLookup(rec, text); len(named) > 0 {
-		if ports := m.leadUp(rec, named); len(ports) > 0 {
-			return !slices.ContainsFunc(ports, func(i int) bool { return portOf(rec, i) == portOf(rec, found) })
-		}
-		if slices.ContainsFunc(named, func(i int) bool { return rec.Interfaces[i].Parent != "" }) {
-			return true
-		}
-	}
 	text = strings.TrimSpace(text)
+	named := m.descFind(rec, text)
+	if len(named.ports) > 0 {
+		return !named.ports[portOf(rec, found)]
+	}
+	if named.unit {
+		return true
+	}
 	if m.isLaneOf(rec.Interfaces[found].Name, text) {
 		return true
 	}
 	parent := m.s.parentName(text)
 	return parent != "" && isLane(text, parent) && m.byName(rec, parent).idx != unresolved
+}
+
+// descFind is what a description names in one record: the ports the
+// interfaces its name or its parent's name finds lead up to, or, when they
+// lead up to none, whether one of them names a parent.
+type descFind struct {
+	ports map[port]bool
+	unit  bool
+}
+
+// descFind reads a description's text once per record: rows that give the
+// same text, as a generic one many ports carry, look its interfaces up once.
+func (m *matcher) descFind(rec *Record, text string) descFind {
+	if d, ok := m.descs[rec][text]; ok {
+		return d
+	}
+	var d descFind
+	if named, _ := m.nameLookup(rec, text); len(named) > 0 {
+		if ports := m.leadUp(rec, named); len(ports) > 0 {
+			d.ports = make(map[port]bool, len(ports))
+			for _, i := range ports {
+				d.ports[portOf(rec, i)] = true
+			}
+		} else {
+			d.unit = slices.ContainsFunc(named, func(i int) bool { return rec.Interfaces[i].Parent != "" })
+		}
+	}
+	if m.descs[rec] == nil {
+		m.descs[rec] = map[string]descFind{}
+	}
+	m.descs[rec][text] = d
+	return d
 }
 
 // isLaneOf reports whether name is a lane of the port a text names, by the
