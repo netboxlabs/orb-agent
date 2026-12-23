@@ -416,6 +416,7 @@ type matcher struct {
 	walks      map[*Record]*unitWalk
 	descs      map[*Record]map[string]*descFind // by text
 	descSets   map[*Record]map[string]*descFind // by the interfaces a text names, so texts naming the same share one
+	descKept   map[*Record]int                  // how many interfaces the record's kept finds name, together
 	spare      map[unitStep]reach               // a long walk's carried map, cleared, for the next walk that starts with none
 	rowsFiled  map[*Record]map[lookup][]*Neighbor
 	asked      map[string]*asking[saying]
@@ -451,6 +452,7 @@ func newMatcher(s *Store) *matcher {
 		walks:      map[*Record]*unitWalk{},
 		descs:      map[*Record]map[string]*descFind{},
 		descSets:   map[*Record]map[string]*descFind{},
+		descKept:   map[*Record]int{},
 		rowsFiled:  map[*Record]map[lookup][]*Neighbor{},
 		asked:      map[string]*asking[saying]{},
 		arounds:    map[string]*asking[*candidate]{},
@@ -1912,8 +1914,8 @@ type descFind struct {
 // descFind reads a description's text once per record: rows that give the
 // same text, as a generic one many ports carry, look its interfaces up once.
 // Texts that name the same interfaces, such as one text in other cases, share
-// one find, so the finds kept grow with the interfaces named, not with the
-// texts.
+// one find. Texts that name many different sets would keep texts times
+// interfaces, so past a bound in the record's size its finds start over.
 func (m *matcher) descFind(rec *Record, text string) *descFind {
 	if d, ok := m.descs[rec][text]; ok {
 		return d
@@ -1929,6 +1931,12 @@ func (m *matcher) descFind(rec *Record, text string) *descFind {
 	}
 	d, ok := m.descSets[rec][string(set)]
 	if !ok {
+		if m.descKept[rec]+len(named) > 4*len(rec.Interfaces)+64 {
+			clear(m.descs[rec])
+			clear(m.descSets[rec])
+			m.descKept[rec] = 0
+		}
+		m.descKept[rec] += len(named)
 		d = &descFind{}
 		if len(named) > 0 {
 			if ports := m.leadUp(rec, named); len(ports) > 0 {
