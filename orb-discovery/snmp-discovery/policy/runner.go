@@ -56,7 +56,26 @@ const (
 	defaultSNMPTimeout                 = 5 * time.Second
 	defaultSNMPProbeTimeout            = 1 * time.Second
 	defaultSNMPProbeOID                = "1.3.6.1.2.1.1" // SNMPv2-MIB::system
+	// defaultRetries is how many times a crawl resends a request that gets no
+	// answer. Without a retry, one lost datagram fails the walk it is in: the
+	// whole target in the first walk, the vendor's tables in the second.
+	defaultRetries = 3
+	// maxRetries bounds retries: gosnmp sizes an allocation by it.
+	maxRetries = 10
 )
+
+// validateRetries refuses a retries count outside 0 to maxRetries.
+func validateRetries(retries *int) error {
+	switch {
+	case retries == nil:
+		return nil
+	case *retries < 0:
+		return errors.New("retries must not be negative")
+	case *retries > maxRetries:
+		return fmt.Errorf("retries must be at most %d", maxRetries)
+	}
+	return nil
+}
 
 // expandedTargetGroup represents a group of expanded targets with their original target string
 type expandedTargetGroup struct {
@@ -80,6 +99,7 @@ type Runner struct {
 	timeout          time.Duration
 	snmpTimeout      time.Duration
 	snmpProbeTimeout time.Duration
+	retries          int
 	scope            config.Scope
 	config           config.PolicyConfig
 	ClientFactory    snmp.ClientFactory
@@ -146,6 +166,13 @@ func NewRunner(ctx context.Context, logger *slog.Logger, name string, policy con
 	}
 	if runner.timeout <= runner.snmpTimeout {
 		return nil, fmt.Errorf("policy timeout (%s) must be greater than snmp_timeout (%s)", runner.timeout, runner.snmpTimeout)
+	}
+	if err := validateRetries(policy.Config.Retries); err != nil {
+		return nil, err
+	}
+	runner.retries = defaultRetries
+	if policy.Config.Retries != nil {
+		runner.retries = *policy.Config.Retries
 	}
 	runner.scope = policy.Scope
 	runner.config = policy.Config
@@ -645,6 +672,8 @@ func (r *Runner) probeTarget(ctx context.Context, target config.Target) bool {
 
 	auth := probeAuthentication(r.resolveTargetAuthentication(target))
 
+	// A probe sends once: most addresses in a range never answer, and a retry
+	// would multiply what each of them costs the scan.
 	snmpClient, err := r.ClientFactory(target.Host, target.Port, 0, r.snmpProbeTimeout, auth, r.targetLogger(target))
 	if err != nil {
 		return false
@@ -1005,7 +1034,7 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 
 	auth := r.resolveTargetAuthentication(target)
 
-	host := snmp.NewHost(targetHost, target.Port, r.config.Retries, r.snmpTimeout, auth, log, r.ClientFactory)
+	host := snmp.NewHost(targetHost, target.Port, r.retries, r.snmpTimeout, auth, log, r.ClientFactory)
 
 	// Phase 1: walk generic OIDs (sysObjectID/sysDescr included).
 	genericOIDs := mappingConfig.GenericObjectIDs()

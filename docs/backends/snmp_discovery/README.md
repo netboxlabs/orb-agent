@@ -70,9 +70,9 @@ SNMP discovery policies are broken down into two subsections: `config` and `scop
 |:---------:|:----:|:--------:|:-----------:|
 | schedule | cron format | no | Cron expression for scheduling (e.g., "*/5 * * * *"). A host a subnet or range scan finds is crawled right after that scan, then on the schedule. |
 | timeout | integer | no | Timeout for whole policy in seconds (defaults to 120). It also bounds each subnet or range scan, which probes 256 addresses at a time and waits up to `snmp_probe_timeout` for each. A scan that runs out of time still crawls the hosts it found, but the tail of a large range may never be probed, and the scan run is still reported as failed, with how many addresses it started probing. The agent warns when the policy is loaded if a range may not fit. |
-| snmp_timeout | integer | no | Timeout for SNMP operations in seconds for SNMP operations (defaults to 5) |
+| snmp_timeout | integer | no | Seconds to wait for each answer before a request is sent again or fails (defaults to 5). See [Walking the device](#walking-the-device). |
 | snmp_probe_timeout | integer | no | Timeout for SNMP probe operations in seconds (defaults to 1) |
-| retries | integer | no | Number of retries for SNMP operations (defaults to 0) |
+| retries | integer | no | How many times a request that gets no usable answer is sent again, from 0 to 10 (defaults to 3). Subnet and range probes always send once. See [Walking the device](#walking-the-device). |
 | lookup_extensions_dir | string | no | Directory containing device model lookup files |
 | defaults | map | no | Default values for entities (description, comments, tags, etc.) |
 | options | map | no | Per-policy behavior toggles (see [Options Parameters](#options-parameters)) |
@@ -713,6 +713,42 @@ silent or answering with something other than SNMP, fails the target, as it
 always did. An SNMP error status ends a table without failing it. The policy's
 `timeout` bounds the whole walk: once it expires, the walk stops at the next
 row and the target fails.
+
+A request that gets no usable answer, either none within `snmp_timeout` or
+one that cannot be decoded or authenticated, is sent again, up to `retries`
+times, so one lost datagram does not fail the target. An answer to any of
+the copies counts, so one request waits up to
+`snmp_timeout` × (`retries` + 1) in all, or until the policy's `timeout`
+expires if that comes first, and a device that never answers fails after
+that long. With a wrong community, or a wrong SNMPv3 user or key at
+`authNoPriv` or `authPriv`, the first request that carries the credentials is
+sent `retries` + 1 times before the target fails, and the device rejects each
+one. A wrong community gets no answer, so the target fails with
+`request timeout`; SNMPv3 fails sooner, with an authentication error, when
+the device reports each rejection.
+
+A target that fails with `request timeout (after N retries)`, where N is
+`retries`, got no usable answer to any of the N + 1 copies of one request:
+they were lost, the device ignored them, as it does with a wrong community,
+or it stopped answering for a while. The copies go out `snmp_timeout` apart,
+so the last leaves `snmp_timeout` × `retries` after the first. If `snmpwalk`
+with the policy's credentials works against the device from the agent's
+host, raise `retries`, `snmp_timeout` or both until that span outlasts the
+silence, and keep the total wait well under the policy's `timeout`, raising
+`timeout` if needed. For the same span, more retries with a shorter
+`snmp_timeout` resend a lost copy sooner, while a longer `snmp_timeout` sends
+fewer copies into a silence but makes each lost copy cost that long.
+For example, `snmp_timeout: 15` with `retries: 5` spreads 6 copies over 75
+seconds and waits up to 90 seconds for one request, so set `timeout` well
+above its default of 120 seconds.
+
+A crawl sends one request at a time, so every lost copy adds its
+`snmp_timeout` to the crawl, and every silence adds its length or more. A
+device that often loses requests or goes silent can then run out of the
+policy's `timeout` without any one request failing, and the target fails
+with `context deadline exceeded`. Raise `timeout` until the crawl fits: a
+shorter `snmp_timeout` makes each lost copy cost less, and more retries keep
+the span.
 
 ## Device Model Lookup
 
