@@ -40,6 +40,14 @@ func TestPlaceLocalPorts(t *testing.T) {
 		assert.Equal(t, map[int]int{8: 10}, PlaceLocalPorts(d, []LocalInterface{sentPort(10), sentPort(11)}, false))
 	})
 
+	t.Run("port ids whose names differ only in their letters", func(t *testing.T) {
+		d := SNMPData{
+			Interfaces: map[int]WalkedInterface{10: named("GigabitEthernet0/1"), 11: named("TenGigabitEthernet0/1")},
+			LocPorts:   map[int]ID{1: {Subtype: 5, Value: "Gi0/1"}, 2: {Subtype: 5, Value: "Te0/1"}},
+		}
+		assert.Equal(t, map[int]int{1: 10, 2: 11}, PlaceLocalPorts(d, []LocalInterface{sentPort(10), sentPort(11)}, false))
+	})
+
 	t.Run("interface not sent", func(t *testing.T) {
 		d := SNMPData{
 			Interfaces: map[int]WalkedInterface{40: named("GigabitEthernet0/16/0/0")},
@@ -357,14 +365,20 @@ func TestPlaceLocalPortsWorkGrowsWithThePorts(t *testing.T) {
 		}
 		return string(name)
 	}
+	shared := func(int) string { return "Ethernet Interface" }
+	sharedMAC := func(int) string { return rawMAC(1) }
 	shapes := []struct {
-		name string
-		port func(i int) string
-		id   func(i int, port string) ID
+		name   string
+		port   func(i int) string
+		mac    func(i int) string
+		id     func(i int, port string) ID
+		placed bool // each number is placed, or none (every port ID finds every port)
 	}{
-		{"port ids by name", numbered, func(_ int, port string) ID { return ID{Subtype: PortSubtypeInterfaceName, Value: port} }},
-		{"port ids by mac", numbered, func(i int, _ string) ID { return ID{Subtype: PortSubtypeMAC, Value: rawMAC(i)} }},
-		{"names of letters only", lettered, func(_ int, port string) ID { return ID{Subtype: PortSubtypeInterfaceName, Value: port} }},
+		{"port ids by name", numbered, rawMAC, func(_ int, port string) ID { return ID{Subtype: PortSubtypeInterfaceName, Value: port} }, true},
+		{"port ids by mac", numbered, rawMAC, func(i int, _ string) ID { return ID{Subtype: PortSubtypeMAC, Value: rawMAC(i)} }, true},
+		{"names of letters only", lettered, rawMAC, func(_ int, port string) ID { return ID{Subtype: PortSubtypeInterfaceName, Value: port} }, true},
+		{"port ids naming a text every port gives", shared, rawMAC, func(_ int, port string) ID { return ID{Subtype: PortSubtypeLocal, Value: port} }, false},
+		{"port ids giving a mac every port holds", numbered, sharedMAC, func(i int, _ string) ID { return ID{Subtype: PortSubtypeMAC, Value: sharedMAC(i)} }, false},
 	}
 	for _, shape := range shapes {
 		t.Run(shape.name, func(t *testing.T) {
@@ -373,13 +387,17 @@ func TestPlaceLocalPortsWorkGrowsWithThePorts(t *testing.T) {
 				mapped := make([]LocalInterface, 0, ports)
 				for i := 1; i <= ports; i++ {
 					port := shape.port(i)
-					d.Interfaces[100+i] = WalkedInterface{Descr: port, Name: port, MAC: hex.EncodeToString([]byte(rawMAC(i)))}
+					d.Interfaces[100+i] = WalkedInterface{Descr: port, Name: port, MAC: hex.EncodeToString([]byte(shape.mac(i)))}
 					d.LocPorts[i] = shape.id(i, port)
 					mapped = append(mapped, sentPort(100+i))
 				}
 				return func() map[int]int { return PlaceLocalPorts(d, mapped, false) }
 			}
-			require.Len(t, place(many)(), many, "each number placed by its port ID")
+			if shape.placed {
+				require.Len(t, place(many)(), many, "each number placed by its port ID")
+			} else {
+				require.Empty(t, place(many)(), "no number placed: each port ID finds every port")
+			}
 
 			few := many / runs
 			var small, large time.Duration
