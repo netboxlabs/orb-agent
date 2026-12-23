@@ -25,7 +25,7 @@ func PlaceLocalPorts(d SNMPData, mapped []LocalInterface, numberIsIfIndex bool) 
 		}
 	}
 	walked := indexWalked(d)
-	finds := portFinds{byName: map[string][]int{}, byMAC: map[string]macFind{}}
+	finds := portFinds{byName: map[string]pick{}, byMAC: map[string]macFind{}}
 
 	numbers := map[int]struct{}{}
 	for n := range d.LocPorts {
@@ -78,16 +78,31 @@ type walkedIndex struct {
 }
 
 // portFinds keeps what each port ID value found, so numbers that give the same
-// value look it up once.
+// value look it up once. It keeps only what the steps read of a find, so
+// values that name the same interfaces cost no more each than one that names
+// one.
 type portFinds struct {
-	byName map[string][]int
+	byName map[string]pick
 	byMAC  map[string]macFind
 }
 
+// pick is what a lookup found: how many (two standing for two or more) and
+// the first of them.
+type pick struct {
+	count int
+	first int
+}
+
+func (p *pick) add(ifIndex int) {
+	if p.count == 0 {
+		p.first = ifIndex
+	}
+	p.count = min(p.count+1, 2)
+}
+
 type macFind struct {
-	holders int   // walked interfaces with the address
-	ports   []int // those of them that can carry a cable
-	first   int   // the first holder
+	holders pick // walked interfaces with the address
+	ports   pick // those of them that can carry a cable
 }
 
 func indexWalked(d SNMPData) walkedIndex {
@@ -117,34 +132,34 @@ func placeByName(n int, id ID, d SNMPData, walked walkedIndex, finds portFinds, 
 		found = findByName(id.Value, d, walked)
 		finds.byName[id.Value] = found
 	}
-	switch len(found) {
+	switch found.count {
 	case 0:
 		return false
 	case 1:
-		tied[n] = found[0]
-		if mapped[found[0]].Sent {
-			placed[n] = found[0]
+		tied[n] = found.first
+		if mapped[found.first].Sent {
+			placed[n] = found.first
 		}
 	}
 	return true
 }
 
-// findByName gives the walked interfaces whose ifDescr and ifName both match
-// the name or, when there are none, those whose one of them does.
-func findByName(value string, d SNMPData, walked walkedIndex) []int {
-	var both, one []int
+// findByName picks among the walked interfaces whose ifDescr and ifName both
+// match the name or, when there are none, those whose one of them does.
+func findByName(value string, d SNMPData, walked walkedIndex) pick {
+	var both, one pick
 	for _, ifIndex := range walked.byName[nameKey(value)] {
 		w := d.Interfaces[ifIndex]
 		descr := PortNamesMatch(value, w.Descr)
 		name := PortNamesMatch(value, w.Name)
 		switch {
 		case descr && name:
-			both = append(both, ifIndex)
+			both.add(ifIndex)
 		case descr || name:
-			one = append(one, ifIndex)
+			one.add(ifIndex)
 		}
 	}
-	if len(both) > 0 {
+	if both.count > 0 {
 		return both
 	}
 	return one
@@ -166,28 +181,25 @@ func placeByMAC(n int, id ID, walked walkedIndex, finds portFinds, mapped map[in
 		finds.byMAC[mac] = found
 	}
 	switch {
-	case found.holders == 0:
+	case found.holders.count == 0:
 		return false
-	case len(found.ports) == 1:
-		tied[n] = found.ports[0]
-		if mapped[found.ports[0]].Sent {
-			placed[n] = found.ports[0]
+	case found.ports.count == 1:
+		tied[n] = found.ports.first
+		if mapped[found.ports.first].Sent {
+			placed[n] = found.ports.first
 		}
-	case len(found.ports) == 0 && found.holders == 1:
-		tied[n] = found.first
+	case found.ports.count == 0 && found.holders.count == 1:
+		tied[n] = found.holders.first
 	}
 	return true
 }
 
 func findByMAC(mac string, walked walkedIndex, mapped map[int]LocalInterface) macFind {
-	holders := walked.byMAC[mac]
-	found := macFind{holders: len(holders)}
-	if len(holders) > 0 {
-		found.first = holders[0]
-	}
-	for _, ifIndex := range holders {
+	var found macFind
+	for _, ifIndex := range walked.byMAC[mac] {
+		found.holders.add(ifIndex)
 		if CanCable(mapped[ifIndex].Type) {
-			found.ports = append(found.ports, ifIndex)
+			found.ports.add(ifIndex)
 		}
 	}
 	return found
