@@ -1992,11 +1992,34 @@ func heapKept(f func()) uint64 {
 	return after.HeapAlloc - min(after.HeapAlloc, before.HeapAlloc)
 }
 
+// A matcher that has read other descriptions answers as a fresh one: finds
+// shared among texts are shared only by texts that name the same ports.
+func TestSharedDescriptionFindsAnswerAsFreshOnes(t *testing.T) {
+	rec := &Record{Names: []string{"sw-b"}, ChassisID: chassisOf("sw-b"), LLDPRead: true}
+	alts := map[int][]string{2: {"Uplink", "Trunk"}, 3: {"Uplink"}, 4: {"Trunk"}}
+	for i := 1; i <= 5; i++ {
+		rec.Interfaces = append(rec.Interfaces, Interface{Device: "dev-b", Name: fmt.Sprintf("Ethernet%d", i), AltNames: alts[i], Type: "1000base-t"})
+	}
+	texts := []string{"Uplink", "Trunk", "Ethernet1", "Ethernet2", "Ethernet3", "Ethernet4", "Ethernet5", "Other"}
+	fresh := func(text string, found int) bool {
+		return newMatcher(NewStore(noParent, Options{})).namesOther(rec, text, found)
+	}
+	for _, before := range texts {
+		for _, text := range texts {
+			for found := range rec.Interfaces {
+				m := newMatcher(NewStore(noParent, Options{}))
+				m.namesOther(rec, before, found)
+				assert.Equal(t, fresh(text, found), m.namesOther(rec, text, found), "%q about %s after %q", text, rec.Interfaces[found].Name, before)
+			}
+		}
+	}
+}
+
 // The descriptions a matcher has read keep memory with the ports they name,
 // not with the texts: texts that differ only in case name the same ports, and
 // share one find.
 func TestDescriptionsNamingTheSamePortsShareOneFind(t *testing.T) {
-	const ports, texts = 4000, 64
+	const ports, texts = 4000, 512
 	const generic = "Ethernet Interface"
 	rec := &Record{Names: []string{"sw-b"}, ChassisID: chassisOf("sw-b"), LLDPRead: true}
 	for i := 1; i <= ports; i++ {
