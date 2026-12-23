@@ -149,7 +149,7 @@ func (s *metricsServer) Export(ctx context.Context, req *collectormetrics.Export
 	}
 	enrichMetricsWithPolicy(req, repo, s.bridge.logger)
 
-	if err := s.bridge.publishMetrics(ctx, req, isIngestRequest(resources)); err != nil {
+	if err := s.bridge.publishMetrics(ctx, req, isIngestRequest(resources), nil); err != nil {
 		return nil, err
 	}
 	return &collectormetrics.ExportMetricsServiceResponse{}, nil
@@ -159,7 +159,7 @@ func (s *metricsServer) Export(ctx context.Context, req *collectormetrics.Export
 // messages under the cap, each carrying the resource and the scope of every
 // point in it; a single point that cannot fit is dropped and counted rather
 // than sent to fail.
-func (s *BridgeServer) publishMetrics(ctx context.Context, req *collectormetrics.ExportMetricsServiceRequest, isIngest bool) error {
+func (s *BridgeServer) publishMetrics(ctx context.Context, req *collectormetrics.ExportMetricsServiceRequest, isIngest bool, healthCtx context.Context) error {
 	// Metrics for the telemetry topic use the metrics encoding; Diode data
 	// keeps the ingest topic's.
 	enc := s.metricsEnc
@@ -181,11 +181,17 @@ func (s *BridgeServer) publishMetrics(ctx context.Context, req *collectormetrics
 	if err != nil {
 		return err
 	}
-	if err := s.enqueue(ctx, signalMetrics, isIngest, payloads, contentType); err != nil {
+	var enqueueErr error
+	if healthCtx != nil {
+		enqueueErr = s.enqueueHealth(healthCtx, payloads, contentType)
+	} else {
+		enqueueErr = s.enqueue(ctx, signalMetrics, isIngest, payloads, contentType)
+	}
+	if enqueueErr != nil {
 		// Refused while the queue is full, the export is sent again whole, so
 		// a point left out of it is counted by the attempt that is accepted,
 		// not by every attempt. Refused for good, the export was counted once.
-		return err
+		return enqueueErr
 	}
 	for _, d := range dropped {
 		s.dropped.add(signalMetrics, reasonTooLarge, 1)

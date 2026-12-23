@@ -51,6 +51,7 @@ type pendingPublish struct {
 	isIngest    bool
 	payload     []byte
 	contentType string
+	healthCtx   context.Context
 }
 
 // BridgeServer holds the lifecycle for the OTLP → MQTT bridge server.
@@ -72,6 +73,8 @@ type BridgeServer struct {
 	// Publisher and topics — set after the MQTT connection is established.
 	mu             sync.RWMutex
 	publisher      Publisher
+	healthCtx      context.Context
+	healthCancel   context.CancelFunc
 	ingestTopic    string
 	telemetryTopic string
 	policyRepo     policies.PolicyRepo
@@ -84,6 +87,9 @@ type BridgeServer struct {
 	// Buffered channel serves as the bounded FIFO queue. A single writer
 	// goroutine consumes from it and publishes to MQTT.
 	msgCh chan pendingPublish
+	// Health has its own bounded slot so a disconnect can discard the whole
+	// sample without disturbing backend exports waiting in msgCh.
+	healthCh chan []pendingPublish
 	// queueMu guards the queue's accounting: pending is how many payloads
 	// are queued, pendingBytes their payload bytes, and enqueue admits an
 	// export's payloads all together or not at all under both bounds. The
@@ -166,6 +172,7 @@ func NewBridgeServer(cfg BridgeConfig, policyRepo policies.PolicyRepo, logger *s
 		ctx:             ctx,
 		cancel:          cancel,
 		msgCh:           make(chan pendingPublish, maxPending),
+		healthCh:        make(chan []pendingPublish, 1),
 		maxPendingBytes: maxPendingBytes,
 		maxMessageBytes: maxMessageBytes,
 		dropped:         newDroppedCounter(started),
@@ -193,7 +200,11 @@ func buildEncoder(name string) (Encoder, error) {
 // SetPublisher sets the publisher for OTLP payloads.
 func (s *BridgeServer) SetPublisher(pub Publisher) {
 	s.mu.Lock()
+	s.clearPublisherLocked()
 	s.publisher = pub
+	if pub != nil {
+		s.healthCtx, s.healthCancel = context.WithCancel(s.ctx)
+	}
 	s.mu.Unlock()
 }
 
@@ -229,8 +240,21 @@ func (s *BridgeServer) HasPublisher() bool {
 // with backoff until a new publisher is set via SetPublisher.
 func (s *BridgeServer) ClearPublisher() {
 	s.mu.Lock()
-	s.publisher = nil
+	s.clearPublisherLocked()
 	s.mu.Unlock()
+}
+
+func (s *BridgeServer) clearPublisherLocked() {
+	if s.healthCancel != nil {
+		s.healthCancel()
+		s.healthCancel = nil
+		s.healthCtx = nil
+	}
+	s.publisher = nil
+	select {
+	case <-s.healthCh:
+	default:
+	}
 }
 
 // writer is the single goroutine that consumes from msgCh and publishes.
@@ -240,6 +264,10 @@ func (s *BridgeServer) writer() {
 		case msg := <-s.msgCh:
 			s.release(msg)
 			s.publishWithRetry(msg)
+		case batch := <-s.healthCh:
+			for _, msg := range batch {
+				s.publishWithRetry(msg)
+			}
 		case <-s.ctx.Done():
 			return
 		}
@@ -261,8 +289,19 @@ func (s *BridgeServer) writer() {
 func (s *BridgeServer) publishWithRetry(msg pendingPublish) {
 	backoff := s.initialBackoff
 	failures := 0
+	ctx := s.ctx
+	if msg.healthCtx != nil {
+		ctx = msg.healthCtx
+	}
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		s.mu.RLock()
+		if msg.healthCtx != nil && msg.healthCtx != s.healthCtx {
+			s.mu.RUnlock()
+			return
+		}
 		pub := s.publisher
 		topic := s.telemetryTopic
 		if msg.isIngest {
@@ -281,8 +320,11 @@ func (s *BridgeServer) publishWithRetry(msg pendingPublish) {
 					"signal", msg.signal, "bytes", len(msg.payload), "broker_payload_limit", limit)
 				return
 			}
-			err := pub.Publish(s.ctx, topic, msg.payload, msg.contentType)
+			err := pub.Publish(ctx, topic, msg.payload, msg.contentType)
 			if err == nil {
+				return
+			}
+			if ctx.Err() != nil {
 				return
 			}
 			if errors.Is(err, paho.ErrInvalidArguments) {
@@ -302,7 +344,7 @@ func (s *BridgeServer) publishWithRetry(msg pendingPublish) {
 		select {
 		case <-time.After(backoff):
 			backoff = min(backoff*2, maxRetryBackoff)
-		case <-s.ctx.Done():
+		case <-ctx.Done():
 			return
 		}
 	}

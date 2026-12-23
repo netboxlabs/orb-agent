@@ -2,6 +2,7 @@ package otlpbridge
 
 import (
 	"cmp"
+	"context"
 	"slices"
 	"time"
 
@@ -9,6 +10,8 @@ import (
 	commonv1 "go.opentelemetry.io/proto/otlp/common/v1"
 	metricsv1 "go.opentelemetry.io/proto/otlp/metrics/v1"
 	resourcev1 "go.opentelemetry.io/proto/otlp/resource/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/netboxlabs/orb-agent/agent/backend"
 	"github.com/netboxlabs/orb-agent/agent/policies"
@@ -63,14 +66,47 @@ func (s *BridgeServer) reportHealth() {
 			ticker.Reset(healthInterval)
 		case <-ticker.C:
 		}
-		if !s.HasPublisher() {
+		s.mu.RLock()
+		healthCtx := s.healthCtx
+		s.mu.RUnlock()
+		if healthCtx == nil {
 			continue
 		}
-		last = time.Now()
-		if err := s.publishMetrics(s.ctx, s.healthMetrics(last), false); err != nil {
+		now := time.Now()
+		if err := s.publishMetrics(s.ctx, s.healthMetrics(now), false, healthCtx); err != nil {
 			// The next sample is healthInterval away; this one is not kept.
 			s.logger.Debug("the agent's own metrics were not published", "error", err)
+		} else {
+			last = now
 		}
+	}
+}
+
+func (s *BridgeServer) enqueueHealth(ctx context.Context, payloads [][]byte, contentType string) error {
+	var bytes int64
+	for _, payload := range payloads {
+		bytes += int64(len(payload))
+	}
+	if len(payloads) > cap(s.msgCh) || bytes > s.maxPendingBytes {
+		return status.Error(codes.ResourceExhausted, "health sample exceeds the pending queue limits")
+	}
+	if len(payloads) == 0 {
+		return nil
+	}
+	batch := make([]pendingPublish, 0, len(payloads))
+	for _, payload := range payloads {
+		batch = append(batch, pendingPublish{signal: signalMetrics, payload: payload, contentType: contentType, healthCtx: ctx})
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.healthCtx != ctx || ctx.Err() != nil {
+		return context.Canceled
+	}
+	select {
+	case s.healthCh <- batch:
+		return nil
+	default:
+		return status.Error(codes.ResourceExhausted, "health sample already pending")
 	}
 }
 

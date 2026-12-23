@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -20,6 +21,21 @@ import (
 type backendStates map[string]*backend.State
 
 func (b backendStates) Get() map[string]*backend.State { return b }
+
+type blockingHealthRepo struct {
+	policies.PolicyRepo
+	entered chan struct{}
+	resume  chan struct{}
+	once    sync.Once
+}
+
+func (r *blockingHealthRepo) GetAll() ([]policies.PolicyData, error) {
+	r.once.Do(func() {
+		close(r.entered)
+		<-r.resume
+	})
+	return r.PolicyRepo.GetAll()
+}
 
 // healthBridge is a bridge reporting the agent's health, not connected yet.
 func healthBridge(t *testing.T, cfg BridgeConfig, repo policies.PolicyRepo) *BridgeServer {
@@ -277,6 +293,93 @@ func TestHealth_NothingIsQueuedWithoutAConnection(t *testing.T) {
 		time.Sleep(time.Second)
 		synctest.Wait()
 		assert.Len(t, pub.published(), 4)
+	})
+}
+
+func TestHealth_DisconnectDuringSnapshot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		repo := &blockingHealthRepo{
+			PolicyRepo: repoWith(t),
+			entered:    make(chan struct{}),
+			resume:     make(chan struct{}),
+		}
+		bridge := healthBridge(t, BridgeConfig{BackendState: backendStates{}}, repo)
+		oldPub, newPub := &scriptedPublisher{}, &scriptedPublisher{}
+		connect(bridge, oldPub)
+		<-repo.entered
+		time.Sleep(time.Second)
+		bridge.ClearPublisher()
+		connect(bridge, newPub)
+		close(repo.resume)
+		synctest.Wait()
+		assert.Empty(t, oldPub.published())
+		require.Len(t, newPub.published(), 1, "only a fresh snapshot is sent after reconnect")
+		_, up := healthMetric(t, healthScopes(t, newPub.published()[0]), upMetricName)
+		assert.Equal(t, uint64(time.Now().UnixNano()), up.GetGauge().GetDataPoints()[0].GetTimeUnixNano())
+		assert.Empty(t, bridge.healthCh)
+	})
+}
+
+func TestHealth_DisconnectDiscardsPendingSample(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		bridge := healthBridge(t, BridgeConfig{}, nil)
+		oldPub := &gatedPublisher{entered: make(chan struct{}, 1), open: make(chan struct{})}
+		newPub := &scriptedPublisher{}
+		require.NoError(t, bridge.Enqueue(context.Background(), false, []byte("first"), ContentTypeProtobuf))
+		connect(bridge, oldPub)
+		<-oldPub.entered
+		synctest.Wait()
+		require.Len(t, bridge.healthCh, 1)
+
+		bridge.ClearPublisher()
+		assert.Empty(t, bridge.healthCh)
+		require.NoError(t, bridge.Enqueue(context.Background(), false, []byte("second"), ContentTypeProtobuf))
+		connect(bridge, newPub)
+		close(oldPub.open)
+		synctest.Wait()
+		require.Len(t, oldPub.published(), 1)
+		msgs := newPub.published()
+		require.Len(t, msgs, 1)
+		assert.Equal(t, []byte("second"), msgs[0].payload)
+	})
+}
+
+func TestHealth_DisconnectCancelsPublishInProgress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		bridge := healthBridge(t, BridgeConfig{}, nil)
+		oldPub := &gatedPublisher{entered: make(chan struct{}, 1), open: make(chan struct{})}
+		newPub := &scriptedPublisher{}
+		connect(bridge, oldPub)
+		<-oldPub.entered
+		bridge.ClearPublisher()
+		connect(bridge, newPub)
+		require.NoError(t, bridge.Enqueue(context.Background(), false, []byte("backend"), ContentTypeProtobuf))
+		synctest.Wait()
+		assert.Empty(t, oldPub.published())
+		msgs := newPub.published()
+		require.Len(t, msgs, 1)
+		assert.Equal(t, []byte("backend"), msgs[0].payload)
+	})
+}
+
+func TestHealth_DisconnectDiscardsRemainingSplitMessages(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		bridge, err := NewBridgeServer(BridgeConfig{}, nil, quietLogger())
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = bridge.Stop(context.Background()) })
+		oldPub := &gatedPublisher{entered: make(chan struct{}, 1), open: make(chan struct{})}
+		newPub := &scriptedPublisher{}
+		connect(bridge, oldPub)
+		require.NoError(t, bridge.enqueueHealth(bridge.healthCtx, [][]byte{[]byte("first"), []byte("second")}, ContentTypeProtobuf))
+		<-oldPub.entered
+		bridge.ClearPublisher()
+		connect(bridge, newPub)
+		require.NoError(t, bridge.Enqueue(context.Background(), false, []byte("backend"), ContentTypeProtobuf))
+		synctest.Wait()
+		assert.Empty(t, oldPub.published())
+		msgs := newPub.published()
+		require.Len(t, msgs, 1)
+		assert.Equal(t, []byte("backend"), msgs[0].payload)
 	})
 }
 
