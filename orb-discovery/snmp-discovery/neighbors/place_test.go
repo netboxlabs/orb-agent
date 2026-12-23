@@ -415,3 +415,32 @@ func TestPlaceLocalPortsWorkGrowsWithThePorts(t *testing.T) {
 		})
 	}
 }
+
+// Port IDs that differ only in case name the same interfaces. Each is looked
+// up once, and what is kept of it is what the steps read, not a list of every
+// interface it names: placing them allocates no more than placing as many port
+// IDs that are compared with every interface alike but name none.
+func TestPlaceLocalPortsKeepsNoListPerPortID(t *testing.T) {
+	const ports = 1024
+	allocated := func(id func(i int) string) uint64 {
+		d := SNMPData{Interfaces: map[int]WalkedInterface{}, LocPorts: map[int]ID{}}
+		mapped := make([]LocalInterface, 0, ports)
+		for i := 1; i <= ports; i++ {
+			d.Interfaces[100+i] = WalkedInterface{Descr: "Ethernet Interface", Name: "Ethernet Interface"}
+			d.LocPorts[i] = ID{Subtype: PortSubtypeLocal, Value: id(i)}
+			mapped = append(mapped, sentPort(100+i))
+		}
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		placed := PlaceLocalPorts(d, mapped, false)
+		runtime.ReadMemStats(&after)
+		require.Empty(t, placed, "no port ID names one interface")
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	naming := allocated(func(i int) string { return caseVariant("Ethernet Interface", i) })
+	// Other leading letters before the same text: filed with the interfaces, but
+	// no name of theirs.
+	none := allocated(func(i int) string { return caseVariant("Xthernet Interface", i) })
+	assert.Less(t, naming, none+1<<20, "%d port IDs naming every interface allocated %d bytes, as many naming none %d", ports, naming, none)
+}
