@@ -1964,3 +1964,55 @@ func TestMatchEachWorkGrowsWithTheReads(t *testing.T) {
 	few, many := examined(64), examined(256)
 	assert.Less(t, many, 6*few, "a pause over 64 hearers read %d records, over 256 %d", few, many)
 }
+
+// caseVariant gives the i-th text that differs from text only in the case of
+// its first letters, so that every one of them names the same interfaces.
+func caseVariant(text string, i int) string {
+	b := []byte(text)
+	for j := 0; i > 0 && j < len(b); j++ {
+		if c := b[j] | 0x20; c >= 'a' && c <= 'z' {
+			if i&1 == 1 {
+				b[j] ^= 0x20
+			}
+			i >>= 1
+		}
+	}
+	return string(b)
+}
+
+// heapKept reports how much more heap is in use after f than before it, once
+// the garbage is collected.
+func heapKept(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	return after.HeapAlloc - min(after.HeapAlloc, before.HeapAlloc)
+}
+
+// The descriptions a matcher has read keep memory with the ports they name,
+// not with the texts: texts that differ only in case name the same ports, and
+// share one find.
+func TestDescriptionsNamingTheSamePortsShareOneFind(t *testing.T) {
+	const ports, texts = 4000, 64
+	const generic = "Ethernet Interface"
+	rec := &Record{Names: []string{"sw-b"}, ChassisID: chassisOf("sw-b"), LLDPRead: true}
+	for i := 1; i <= ports; i++ {
+		rec.Interfaces = append(rec.Interfaces, Interface{Device: "dev-b", Name: fmt.Sprintf("Ethernet%d", i), AltNames: []string{generic}, Type: "1000base-t"})
+	}
+	variants := make([]string, texts)
+	for i := range variants {
+		variants[i] = caseVariant(generic, i)
+	}
+	m := newMatcher(NewStore(noParent, Options{}))
+	first := heapKept(func() { require.False(t, m.namesOther(rec, variants[0], 0)) })
+	rest := heapKept(func() {
+		for _, text := range variants[1:] {
+			require.False(t, m.namesOther(rec, text, 0), "%q names port 0 among the others", text)
+		}
+	})
+	runtime.KeepAlive(m)
+	assert.Less(t, rest, first, "%d more texts naming the same %d ports kept %d bytes; the first, with the record's index, kept %d", texts-1, ports, rest, first)
+}
