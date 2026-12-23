@@ -111,8 +111,12 @@ type BridgeServer struct {
 	maxMessageBytes int
 	broker          brokerCeiling
 	// dropped counts what the bridge could not publish, and is published
-	// with the agent's metrics.
+	// with the agent's own series.
 	dropped *droppedCounter
+	// started is when the bridge was built, which the agent's own counters
+	// count from, and connected tells reportHealth that a connection came up.
+	started   time.Time
+	connected chan struct{}
 	// unreadLogs and unreadTraces log the first export of each signal the
 	// bridge does not publish (discardUnread).
 	unreadLogs, unreadTraces sync.Once
@@ -152,6 +156,7 @@ func NewBridgeServer(cfg BridgeConfig, policyRepo policies.PolicyRepo, logger *s
 		maxMessageBytes = DefaultMaxMessageBytes
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	started := time.Now()
 	s := &BridgeServer{
 		cfg:             cfg,
 		enc:             enc,
@@ -163,7 +168,9 @@ func NewBridgeServer(cfg BridgeConfig, policyRepo policies.PolicyRepo, logger *s
 		msgCh:           make(chan pendingPublish, maxPending),
 		maxPendingBytes: maxPendingBytes,
 		maxMessageBytes: maxMessageBytes,
-		dropped:         newDroppedCounter(),
+		dropped:         newDroppedCounter(started),
+		started:         started,
+		connected:       make(chan struct{}, 1),
 		initialBackoff:  initialRetryBackoff,
 		retryAfter:      queueFullRetryAfter,
 		now:             time.Now,
@@ -197,11 +204,17 @@ func (s *BridgeServer) SetIngestTopic(topic string) {
 	s.mu.Unlock()
 }
 
-// SetTelemetryTopic sets the telemetry topic for publishing.
+// SetTelemetryTopic sets the telemetry topic for publishing. Set after the
+// publisher, it is the last thing the agent's own series need, so it asks
+// for a sample of them (reportHealth).
 func (s *BridgeServer) SetTelemetryTopic(topic string) {
 	s.mu.Lock()
 	s.telemetryTopic = topic
 	s.mu.Unlock()
+	select {
+	case s.connected <- struct{}{}:
+	default:
+	}
 }
 
 // HasPublisher reports whether a publisher is set: without one the writer
@@ -495,6 +508,7 @@ func (s *BridgeServer) Start(ctx context.Context) error {
 			return err
 		}
 	}
+	go s.reportHealth()
 	s.logger.Info("OTLP bridge server started", "grpc_addr", lis.Addr().String(), "http_enabled", s.httpListener != nil)
 	return nil
 }

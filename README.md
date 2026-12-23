@@ -117,6 +117,8 @@ Observability backends focus on collecting and exporting rich telemetry from net
 - [SNMP Telemetry](./docs/backends/snmp_telemetry.md)
 - [gNMI Telemetry](./docs/backends/gnmi_telemetry.md)
 
+The agent also has [metrics of its own](./docs/observability/agent_metrics.md): whether it is up, and the state of the backend that runs each telemetry policy.
+
 #### Common
 A special `common` subsection under `backends` defines configuration settings that are shared with all backends. Currently, it supports passing [diode](https://github.com/netboxlabs/diode) server settings and OpenTelemetry configuration to all backends.
 

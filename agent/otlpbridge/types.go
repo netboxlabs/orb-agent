@@ -2,6 +2,8 @@ package otlpbridge
 
 import (
 	"context"
+
+	"github.com/netboxlabs/orb-agent/agent/backend"
 )
 
 // Publisher abstracts message publication to a transport (e.g., MQTT).
@@ -54,4 +56,9 @@ type BridgeConfig struct {
 	// accepted, publishes nothing and counts them as no_pipeline: the
 	// platform keeps no logs today. Traces are never published.
 	ForwardLogs bool
+	// AgentVersion is the agent's version, which orb_agent_up carries.
+	AgentVersion string
+	// BackendState is the state of the agent's backends, which the bridge
+	// publishes for each telemetry policy; nil publishes none.
+	BackendState backend.StateRetriever
 }
