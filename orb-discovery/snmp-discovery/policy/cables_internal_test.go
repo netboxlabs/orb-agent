@@ -1283,6 +1283,74 @@ func TestHostListedTwiceGetsOneCable(t *testing.T) {
 	assert.InDelta(t, 0, lines[0]["one_end"], 0)
 }
 
+// A device name is unique only per site and tenant, and NetBox holds tenants
+// of one name in different groups, and an ungrouped one beside them. Two
+// devices of one name and site under two such tenants are two devices: sw-a's
+// cable to sw-b never ends on the other sw-b, whose port hears nothing. That
+// sw-b is listed first, so its read is the first in the store.
+func TestTenantGroupsKeepDevicesOfOneNameApart(t *testing.T) {
+	const targets = `
+        - host: 192.0.2.3
+          override_defaults:
+            site: site-1
+            tenant:%s
+        - host: 192.0.2.2
+          override_defaults:
+            site: site-1
+            tenant:
+              name: tenant-1
+              group: group-1
+        - host: 192.0.2.1`
+	groupOf := func(d *diode.Device) string {
+		if d.Tenant == nil || d.Tenant.Group == nil || d.Tenant.Group.Name == nil {
+			return ""
+		}
+		return *d.Tenant.Group.Name
+	}
+	otherSwB := lldpAgent("sw-b", "00:00:5e:00:53:04", lldpPort{ifIndex: 7, name: "Ethernet7", mac: "00:00:5e:00:53:47"})
+
+	for _, tenant := range []struct{ name, yaml string }{
+		{"another group", "\n              name: tenant-1\n              group: group-2"},
+		{"no group", " tenant-1"},
+	} {
+		for _, both := range []bool{false, true} {
+			options := ""
+			if both {
+				options = "\n        cables_require_both_ends: true"
+			}
+			for _, onePause := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s/both ends %v/one pause %v", tenant.name, both, onePause), func(t *testing.T) {
+					lab := newCableLab(t, cablePolicy(options, fmt.Sprintf(targets, tenant.yaml)), map[string]map[string]snmp.PDU{
+						"192.0.2.3": otherSwB, hostB: swB(), hostA: swA(),
+					})
+					if onePause {
+						for i := range 3 {
+							lab.read(i)
+						}
+						lab.pause()
+					} else {
+						for _, i := range []int{0, 1, 2, 1} {
+							lab.readAlone(i)
+						}
+					}
+
+					cables := cablesIn(lab.client.recorded()...)
+					require.NotEmpty(t, cables)
+					for _, c := range cables {
+						ends := endNames(t, c)
+						assert.ElementsMatch(t, []string{"sw-a/Ethernet1", "sw-b/Ethernet7"}, ends[:])
+						for _, end := range []*diode.Interface{endOf(t, c.ATerminations), endOf(t, c.BTerminations)} {
+							if end.Device.Name != nil && *end.Device.Name == "sw-b" {
+								assert.Equal(t, "group-1", groupOf(end.Device), "the cable ends on the other sw-b")
+							}
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestCableLogLine(t *testing.T) {
 	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{
 		hostA: swA(ethernet1(hearsSwB), lldpPort{
