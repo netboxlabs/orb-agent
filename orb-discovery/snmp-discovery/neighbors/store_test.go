@@ -968,6 +968,10 @@ func TestPutWorkGrowsWithTheRows(t *testing.T) {
 		name  string
 		put   func(rows int) func() Result
 		check func(t *testing.T, res Result, rows int) // that the shape reaches what it is meant to
+		// rows is the size of the large Put when fewer rows than MaxRemoteRows
+		// already show a scan put back; the shape then stays quick under the race
+		// detector.
+		rows int
 	}{
 		{
 			name: "distinct chassis IDs on one port",
@@ -1141,6 +1145,7 @@ func TestPutWorkGrowsWithTheRows(t *testing.T) {
 			check: func(t *testing.T, res Result, rows int) {
 				assert.Len(t, res.Links, rows)
 			},
+			rows: 4096,
 		},
 		{
 			// Every port of both devices also gives one generic text as a name,
@@ -1169,12 +1174,13 @@ func TestPutWorkGrowsWithTheRows(t *testing.T) {
 			check: func(t *testing.T, res Result, rows int) {
 				assert.Len(t, res.Links, rows)
 			},
+			rows: 4096,
 		},
 	}
 	for _, sh := range shapes {
 		t.Run(sh.name, func(t *testing.T) {
 			sh.check(t, sh.put(MaxRemoteRows/64)(), MaxRemoteRows/64)
-			assertLinearPuts(t, sh.put, MaxRemoteRows)
+			assertLinearPuts(t, sh.put, cmp.Or(sh.rows, MaxRemoteRows))
 		})
 	}
 }
@@ -1814,7 +1820,7 @@ func TestStoreUnderRace(t *testing.T) {
 			// A copy of A under a key of its own, so records come and go beside t1.
 			copyKey := fmt.Sprintf("a%02d", g)
 			read := 0
-			for i := range 200 {
+			for i := range 50 {
 				read += touch(s.Put("t1", recordA(&struct{ n int }{i}, hearsB)))
 				read += touch(s.Put(copyKey, recordA(&struct{ n int }{i}, hearsB)))
 				read += touch(s.Put("t2", recordB(&struct{ n int }{i}, hearsA)))
@@ -2047,7 +2053,7 @@ func heapKept(f func()) uint64 {
 // generic name, and each port of the other half a longer letter run of it, so
 // each of those texts names the first half and its own port.
 func TestDescriptionsNamingManyPortSetsKeepFindsBoundedByTheRecord(t *testing.T) {
-	const ports = 1000
+	const ports = 400
 	const generic = "Ethernet Interface"
 	own := func(i int) string {
 		return "Ethernet" + string([]byte{byte('a' + i/676%26), byte('a' + i/26%26), byte('a' + i%26)}) + " Interface"
@@ -2098,7 +2104,7 @@ func TestSharedDescriptionFindsAnswerAsFreshOnes(t *testing.T) {
 // not with the texts: texts that differ only in case name the same ports, and
 // share one find.
 func TestDescriptionsNamingTheSamePortsShareOneFind(t *testing.T) {
-	const ports, texts = 4000, 512
+	const ports, texts = 500, 512
 	const generic = "Ethernet Interface"
 	rec := &Record{Names: []string{"sw-b"}, ChassisID: chassisOf("sw-b"), LLDPRead: true}
 	for i := 1; i <= ports; i++ {

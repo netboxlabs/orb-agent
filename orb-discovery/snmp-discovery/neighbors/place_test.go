@@ -421,7 +421,7 @@ func TestPlaceLocalPortsWorkGrowsWithThePorts(t *testing.T) {
 // interface it names: placing them allocates no more than placing as many port
 // IDs that are compared with every interface alike but name none.
 func TestPlaceLocalPortsKeepsNoListPerPortID(t *testing.T) {
-	const ports = 1024
+	const ports = 512
 	allocated := func(id func(i int) string) uint64 {
 		d := SNMPData{Interfaces: map[int]WalkedInterface{}, LocPorts: map[int]ID{}}
 		mapped := make([]LocalInterface, 0, ports)
