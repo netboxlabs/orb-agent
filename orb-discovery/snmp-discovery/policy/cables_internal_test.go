@@ -1351,6 +1351,77 @@ func TestTenantGroupsKeepDevicesOfOneNameApart(t *testing.T) {
 	}
 }
 
+// Diode trims a tenant's name and group as Python's str.strip does, so two
+// entries whose tenants differ only by what it trims name one NetBox tenant.
+// One device listed under both is one device, and its cable goes out. Two
+// devices of one name and site under them are one NetBox device, and neither
+// device's cable goes out onto it.
+func TestTenantsDiodeTrimsAlikeNameOneDevice(t *testing.T) {
+	const targets = `
+        - host: 192.0.2.4
+          override_defaults:
+            site: site-1
+            tenant:
+              name: tenant-1
+              group: group-1
+        - host: 192.0.2.2
+          override_defaults:
+            site: site-1
+            tenant:%s
+        - host: 192.0.2.1
+        - host: 192.0.2.5`
+	const chassisX, chassisY, chassisCore2 = "00:00:5e:00:53:a1", "00:00:5e:00:53:a2", "00:00:5e:00:53:c1"
+	core := func(chassis, hears, heardChassis, mac string) map[string]snmp.PDU {
+		return lldpAgent("core", chassis, lldpPort{ifIndex: 5, name: "Ethernet5", mac: mac, hears: []lldpHeard{heard(hears, heardChassis, "Ethernet1")}})
+	}
+	sw := func(name, chassis, coreChassis string) map[string]snmp.PDU {
+		return lldpAgent(name, chassis, lldpPort{ifIndex: 1, name: "Ethernet1", mac: "00:00:5e:00:53:a5", hears: []lldpHeard{heard("core", coreChassis, "Ethernet5")}})
+	}
+	for _, tenant := range []struct{ name, yaml string }{
+		{"the group written with spaces", "\n              name: tenant-1\n              group: \" group-1\\t\""},
+		{"the name ending in a separator", "\n              name: \"tenant-1\\x1f\"\n              group: group-1"},
+	} {
+		for _, both := range []bool{false, true} {
+			options := ""
+			if both {
+				options = "\n        cables_require_both_ends: true"
+			}
+			policy := cablePolicy(options, fmt.Sprintf(targets, tenant.yaml))
+			t.Run(fmt.Sprintf("%s/both ends %v/one device", tenant.name, both), func(t *testing.T) {
+				lab := newCableLab(t, policy, map[string]map[string]snmp.PDU{
+					"192.0.2.4": core(chassisB, "sw-x", chassisX, "00:00:5e:00:53:b5"),
+					"192.0.2.2": core(chassisB, "sw-x", chassisX, "00:00:5e:00:53:b5"),
+					"192.0.2.1": sw("sw-x", chassisX, chassisB),
+					"192.0.2.5": sw("sw-y", chassisY, chassisCore2),
+				})
+				for i := range 4 {
+					lab.read(i)
+				}
+				lab.pause()
+				cables := cablesIn(lab.client.recorded()...)
+				require.NotEmpty(t, cables)
+				for _, c := range cables {
+					ends := endNames(t, c)
+					assert.ElementsMatch(t, []string{"core/Ethernet5", "sw-x/Ethernet1"}, ends[:])
+				}
+			})
+			t.Run(fmt.Sprintf("%s/both ends %v/two devices", tenant.name, both), func(t *testing.T) {
+				lab := newCableLab(t, policy, map[string]map[string]snmp.PDU{
+					"192.0.2.4": core(chassisB, "sw-x", chassisX, "00:00:5e:00:53:b5"),
+					"192.0.2.2": core(chassisCore2, "sw-y", chassisY, "00:00:5e:00:53:c5"),
+					"192.0.2.1": sw("sw-x", chassisX, chassisB),
+					"192.0.2.5": sw("sw-y", chassisY, chassisCore2),
+				})
+				for i := range 4 {
+					lab.read(i)
+				}
+				lab.pause()
+				assert.Empty(t, cablesIn(lab.client.recorded()...), "both cables would end on the one NetBox core's Ethernet5")
+			})
+		}
+	}
+}
+
 func TestCableLogLine(t *testing.T) {
 	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{
 		hostA: swA(ethernet1(hearsSwB), lldpPort{
