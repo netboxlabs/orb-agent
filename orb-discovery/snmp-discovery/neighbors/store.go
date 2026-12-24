@@ -79,14 +79,20 @@ type Matched struct {
 }
 
 // MatchEach returns what Match returns for each of keys, all of them as the
-// store stands at one moment. A panic in one key's matching is that key's
-// alone: a record that panics the matcher panics every key whose matching
-// reads it, so each key that panicked is taken out, then filed back and
-// matched again on its own, one at a time. A key whose own record still
+// store stands at one moment. locked, when not nil, is called once the store
+// is locked and before any key is matched: nothing else changes the store
+// from then until MatchEach returns, so a caller that holds changes back with
+// a lock of its own can let go of it there. A panic in one key's matching is
+// that key's alone: a record that panics the matcher panics every key whose
+// matching reads it, so each key that panicked is taken out, then filed back
+// and matched again on its own, one at a time. A key whose own record still
 // panics is left out of the store; the others are matched without it.
-func (s *Store) MatchEach(keys []string) []Matched {
+func (s *Store) MatchEach(keys []string, locked func()) []Matched {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if locked != nil {
+		locked()
+	}
 	out := make([]Matched, len(keys))
 	// One matcher serves every key: the store does not change under the lock,
 	// so what it learns of a record holds for each key. A panic can leave it

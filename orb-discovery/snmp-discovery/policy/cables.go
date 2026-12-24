@@ -382,10 +382,17 @@ func (r *Runner) readEnded() {
 	c.timer = time.AfterFunc(cablePause, func() { r.paused(pause) })
 }
 
-// paused ends pause: it sends the cables of the reads since the last pause,
-// unless a read started meanwhile or the policy stopped. A timer can fire just
-// before a read starts and run this only after that read ended, when a later
-// pause is under way; it then sends nothing and leaves the cables to that one.
+// paused ends pause: it matches the reads stored since the last pause, all
+// against the store as it stands at one moment, and sends each read's cables
+// in a request of its own, unless a read started meanwhile or the policy
+// stopped. A timer can fire just before a read starts and run this only after
+// that read ended, when a later pause is under way; it then sends nothing and
+// leaves the cables to that one. The round's lock is let go only once the
+// store is locked for the matching: a read that starts after the check waits
+// until then, and what it stores waits for the matching to end, so nothing it
+// stores is matched with these reads, or against them. A read whose matching
+// panicked has left the store in MatchEach, so a read of its target stored
+// while cables are being sent stays.
 func (r *Runner) paused(pause uint64) {
 	c := &r.cables
 	c.mu.Lock()
@@ -394,9 +401,24 @@ func (r *Runner) paused(pause uint64) {
 		return
 	}
 	c.sending.Add(1)
-	c.mu.Unlock()
 	defer c.sending.Done()
-	r.settleCables()
+	pending := c.pending
+	c.pending = nil
+	if r.neighborStore == nil || len(pending) == 0 || r.ctx.Err() != nil {
+		c.mu.Unlock()
+		return
+	}
+	keys := slices.Sorted(maps.Keys(pending))
+	for i, m := range r.neighborStore.MatchEach(keys, c.mu.Unlock) {
+		read := pending[keys[i]]
+		switch {
+		case m.Panic != nil:
+			p := &panicError{value: m.Panic, stack: m.Stack}
+			read.log.Warn(cableStepFailedMsg, "error", p, "stack", string(p.stack))
+		case m.Stored:
+			r.sendLinks(read.log, read.runID, m.Result)
+		}
+	}
 }
 
 // stopCables ends the policy's rounds: no pause sends anything from now on,
@@ -421,7 +443,7 @@ func (r *Runner) stopCables() {
 }
 
 // storeNeighbors stores what a completed read heard; its cables wait for the
-// policy's reads to pause (settleCables). It never fails the run. It reports
+// policy's reads to pause (paused). It never fails the run. It reports
 // whether the read's record is in the store.
 func (r *Runner) storeNeighbors(log *slog.Logger, key, runID string, entities []diode.Entity, read *neighborRead) (stored bool) {
 	if r.neighborStore == nil || read == nil || r.ctx.Err() != nil {
@@ -448,35 +470,6 @@ func (r *Runner) storeNeighbors(log *slog.Logger, key, runID string, entities []
 	}
 	c.pending[key] = pendingRead{log: log, runID: runID}
 	return true
-}
-
-// settleCables matches the reads stored since the last pause, all against the
-// store as it stands at one moment, and sends each read's cables in a request
-// of its own. A read whose matching panicked has left the store in MatchEach,
-// so a read of its target stored while cables are being sent stays.
-func (r *Runner) settleCables() {
-	if r.neighborStore == nil {
-		return
-	}
-	c := &r.cables
-	c.mu.Lock()
-	pending := c.pending
-	c.pending = nil
-	c.mu.Unlock()
-	if len(pending) == 0 || r.ctx.Err() != nil {
-		return
-	}
-	keys := slices.Sorted(maps.Keys(pending))
-	for i, m := range r.neighborStore.MatchEach(keys) {
-		read := pending[keys[i]]
-		switch {
-		case m.Panic != nil:
-			p := &panicError{value: m.Panic, stack: m.Stack}
-			read.log.Warn(cableStepFailedMsg, "error", p, "stack", string(p.stack))
-		case m.Stored:
-			r.sendLinks(read.log, read.runID, m.Result)
-		}
-	}
 }
 
 // sendLinks sends the cables of one read's links in a request of their own

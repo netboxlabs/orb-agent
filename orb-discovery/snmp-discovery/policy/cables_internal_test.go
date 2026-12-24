@@ -1741,7 +1741,7 @@ func TestAReadStoredWhileThePauseSendsKeepsItsRecord(t *testing.T) {
 	lab.pause()
 
 	require.Len(t, recordsWithMessage(t, lab.logs, cableStepFailed), 1)
-	assert.True(t, lab.r.neighborStore.MatchEach([]string{lab.key(2)})[0].Stored, "sw-c's record stored while the pause sent sw-a's cables")
+	assert.True(t, lab.r.neighborStore.MatchEach([]string{lab.key(2)}, nil)[0].Stored, "sw-c's record stored while the pause sent sw-a's cables")
 }
 
 // cablePolicyExcluding is cablePolicy over both targets, excluding the
@@ -1822,7 +1822,7 @@ func swC(hears ...lldpHeard) map[string]snmp.PDU {
 // pause ends the lab's run as the policy's reads pausing does.
 func (l *cableLab) pause() {
 	l.t.Helper()
-	l.r.settleCables()
+	l.r.paused(l.r.cables.pause)
 }
 
 // readAlone reads target i as a read no other runs with: its round ends with
@@ -1966,6 +1966,122 @@ func TestAPauseEndOvertakenByAReadSendsNothing(t *testing.T) {
 
 	lab.r.paused(lab.r.cables.pause)
 	assert.Len(t, cablesIn(lab.client.recorded()...), 2)
+}
+
+// matchingHold holds the first matching of sw-c's read once armed, in the
+// store, until release.
+type matchingHold struct {
+	armed    atomic.Bool
+	matching chan struct{} // closed once the armed matching holds
+	release  chan struct{}
+}
+
+// newMatchingHoldLab reads three targets into a store whose matching of sw-c's
+// read can be held: sw-c hears a port sw-b does not have, so matching it asks
+// for that name's parent, which holds once armed.
+func newMatchingHoldLab(t *testing.T) (*cableLab, *matchingHold) {
+	t.Helper()
+	lab := newCableLab(t, cablePolicy("", threeTargets), map[string]map[string]snmp.PDU{
+		hostA: swA(),
+		hostB: swB(),
+		hostC: swC(heard("sw-b", chassisB, "Ethernet9.1")),
+	})
+	h := &matchingHold{matching: make(chan struct{}), release: make(chan struct{})}
+	lab.r.neighborStore = neighbors.NewStore(func(string) string {
+		if h.armed.CompareAndSwap(true, false) {
+			close(h.matching)
+			<-h.release
+		}
+		return ""
+	}, neighbors.Options{})
+	for i := range 3 {
+		lab.read(i)
+	}
+	return lab, h
+}
+
+// held waits for the armed matching to hold.
+func (h *matchingHold) held(t *testing.T) {
+	t.Helper()
+	select {
+	case <-h.matching:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no matching held")
+	}
+}
+
+// A read that starts once a pause has found the policy's reads paused waits
+// until the store is locked for their matching, even while the store is busy
+// with something else: nothing the read stores is matched with them, or
+// against them, while others of its round are still under way.
+func TestAReadStartingBeforeThePauseHasTheStoreWaits(t *testing.T) {
+	lab, h := newMatchingHoldLab(t)
+	h.armed.Store(true)
+	busy := make(chan struct{})
+	go func() {
+		defer close(busy)
+		lab.r.neighborStore.Match(lab.key(2))
+	}()
+	h.held(t)
+
+	paused := make(chan struct{})
+	go func() {
+		defer close(paused)
+		lab.r.paused(lab.r.cables.pause)
+	}()
+	c := &lab.r.cables
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if !c.mu.TryLock() {
+			break // the pause has the round's lock
+		}
+		c.mu.Unlock()
+	}
+	started := make(chan struct{})
+	go func() {
+		lab.r.readStarted()
+		close(started)
+	}()
+	select {
+	case <-started:
+		t.Error("a read started before the pause had the store for the reads it found paused")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(h.release)
+	<-busy
+	<-paused
+	<-started
+	lab.r.readEnded()
+	assert.Len(t, cablesIn(lab.client.recorded()...), 2, "the paused reads' cables")
+}
+
+// A read can start while a pause matches the reads it found paused, however
+// long the matching takes: the round's lock is let go once the store is
+// locked for the matching, and what the read stores waits for the store.
+func TestAReadStartsWhileThePauseMatches(t *testing.T) {
+	lab, h := newMatchingHoldLab(t)
+	h.armed.Store(true)
+	paused := make(chan struct{})
+	go func() {
+		defer close(paused)
+		lab.r.paused(lab.r.cables.pause)
+	}()
+	h.held(t)
+
+	started := make(chan struct{})
+	go func() {
+		lab.r.readStarted()
+		close(started)
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Error("no read could start while the pause matched the reads it found paused")
+	}
+	close(h.release)
+	<-paused
+	<-started
+	lab.r.readEnded()
+	assert.Len(t, cablesIn(lab.client.recorded()...), 2, "the paused reads' cables")
 }
 
 // A policy stopped before its reads pause sends none of their cables.
