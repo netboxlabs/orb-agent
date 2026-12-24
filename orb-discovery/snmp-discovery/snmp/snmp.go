@@ -127,7 +127,18 @@ func NewHost(host string, port uint16, retries int, timeout time.Duration, authe
 // Walk walks the SNMP host
 func (s *Host) Walk(ctx context.Context, objectIDs map[string]int) (mapping.ObjectIDValueMap, error) {
 	s.logger.Info("scanning")
+	return s.walk(ctx, objectIDs, true)
+}
 
+// WalkComplete walks like Walk, but a table that ended short (the row cap, a
+// repeated OID) is an error too: the caller needs every row or none.
+func (s *Host) WalkComplete(ctx context.Context, objectIDs map[string]int) (mapping.ObjectIDValueMap, error) {
+	return s.walk(ctx, objectIDs, false)
+}
+
+// walk walks every table of objectIDs. keepShort keeps a table ended short by
+// one of the walk's bounds, with a warning; otherwise it fails the walk.
+func (s *Host) walk(ctx context.Context, objectIDs map[string]int, keepShort bool) (mapping.ObjectIDValueMap, error) {
 	snmpClient, err := s.ClientFactory(s.address, s.port, s.retries, s.timeout, s.authentication, s.logger)
 	if err != nil {
 		return nil, err
@@ -163,9 +174,9 @@ func (s *Host) Walk(ctx context.Context, objectIDs map[string]int) (mapping.Obje
 			// The policy's timeout ended the walk: nothing more is owed to
 			// this target, and the runner has stopped waiting for it.
 			return nil, err
-		case errors.Is(err, ErrWalkTruncated):
+		case keepShort && errors.Is(err, ErrWalkTruncated):
 			s.logger.Warn("table walk truncated at the row cap; keeping what was collected", "object_id", objectID, "rows", len(pdu))
-		case errors.Is(err, ErrWalkRepeated):
+		case keepShort && errors.Is(err, ErrWalkRepeated):
 			s.logger.Warn("table walk ended at a repeated OID; keeping what was collected", "object_id", objectID, "rows", len(pdu))
 		default:
 			s.logger.Warn("error walking object ID", "object_id", objectID, "error", err)
@@ -276,7 +287,7 @@ func (c *Client) Walk(ctx context.Context, objectIDs string, identifierSize int)
 		case <-stop:
 		}
 	}()
-	rows, err := collectWalk(ctx, func(fn gosnmp.WalkFunc) error { return c.GoSNMP.Walk(objectIDs, fn) }, identifierSize)
+	rows, err := collectWalk(ctx, objectIDs, func(fn gosnmp.WalkFunc) error { return c.GoSNMP.Walk(objectIDs, fn) }, identifierSize)
 	return rows, c.redactError(err)
 }
 
@@ -328,17 +339,53 @@ var ErrWalkTruncated = errors.New("walk truncated at the row cap")
 // tens of megabytes rather than the process.
 const maxWalkRows = 500_000
 
+// ErrWalkCapped is ErrWalkTruncated for a table that hit the row cap a
+// caller set in the walk's context (WithMaxRows), not the walk's own.
+var ErrWalkCapped = fmt.Errorf("%w a caller set", ErrWalkTruncated)
+
+// maxRowsKey carries a caller's lower row cap in a walk's context.
+type maxRowsKey struct{}
+
+// maxRowsCap is a caller's row cap and the object ID it bounds.
+type maxRowsCap struct {
+	n     int
+	under string
+}
+
+// WithMaxRows returns ctx with a row cap for each table a walk under it reads
+// at or below the object ID under: such a table ends at n rows, as at the
+// walk's own cap, and the walk reports ErrWalkCapped. Other tables keep the
+// walk's own cap, and a cap that is not below it changes nothing.
+func WithMaxRows(ctx context.Context, n int, under string) context.Context {
+	return context.WithValue(ctx, maxRowsKey{}, maxRowsCap{n: n, under: strings.TrimSuffix(under, ".")})
+}
+
+// MaxRows is the most rows a walk under ctx reads of the table at objectID.
+// A Walker stops a table there, and reports ErrWalkCapped when the cap is
+// lower than the walk's own, ErrWalkTruncated otherwise.
+func MaxRows(ctx context.Context, objectID string) int {
+	c, ok := ctx.Value(maxRowsKey{}).(maxRowsCap)
+	if ok && c.n > 0 && c.n < maxWalkRows && (objectID == c.under || strings.HasPrefix(objectID, c.under+".")) {
+		return c.n
+	}
+	return maxWalkRows
+}
+
 // collectWalk gathers the rows a walk delivers, keyed by OID, and ends the
 // walk once ctx ends, so the policy's timeout bounds the walk in time as the
-// row cap bounds it in size. The ordering
+// row cap (MaxRows) bounds it in size. The ordering
 // check gosnmp applies by default is off on every client, since an agent that
 // returns a table out of index order is a quirk no operator can correct and
 // the check cost the whole target; without it, the one way a walk can loop is
 // an agent delivering an OID it already delivered, and that ends the table
 // with the rows collected before it. Any other error the walk reports fails
 // the table.
-func collectWalk(ctx context.Context, walk func(fn gosnmp.WalkFunc) error, identifierSize int) (map[string]PDU, error) {
+func collectWalk(ctx context.Context, objectID string, walk func(fn gosnmp.WalkFunc) error, identifierSize int) (map[string]PDU, error) {
 	output := make(map[string]PDU)
+	maxRows, atCap := MaxRows(ctx, objectID), ErrWalkTruncated
+	if maxRows < maxWalkRows {
+		atCap = ErrWalkCapped
+	}
 	err := walk(func(pdu gosnmp.SnmpPDU) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -346,8 +393,8 @@ func collectWalk(ctx context.Context, walk func(fn gosnmp.WalkFunc) error, ident
 		if _, seen := output[pdu.Name]; seen {
 			return ErrWalkRepeated
 		}
-		if len(output) >= maxWalkRows {
-			return ErrWalkTruncated
+		if len(output) >= maxRows {
+			return atCap
 		}
 		output[pdu.Name] = PDU{
 			Name:           pdu.Name,

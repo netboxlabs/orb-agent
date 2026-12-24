@@ -1127,3 +1127,28 @@ func TestIPAddressEmissionEnabled(t *testing.T) {
 	assert.True(t, (&Options{EmitIPAddresses: &on}).IPAddressEmissionEnabled())
 	assert.False(t, (&Options{EmitIPAddresses: &off}).IPAddressEmissionEnabled())
 }
+
+func TestCableDiscoveryEnabled(t *testing.T) {
+	var nilOpts *Options
+	assert.False(t, nilOpts.CableDiscoveryEnabled())
+	assert.False(t, (&Options{}).CableDiscoveryEnabled())
+	on, off := true, false
+	assert.True(t, (&Options{DiscoverCables: &on}).CableDiscoveryEnabled())
+	assert.False(t, (&Options{DiscoverCables: &off}).CableDiscoveryEnabled())
+}
+
+func TestCablesRequireBothEndsEnabled(t *testing.T) {
+	var nilOpts *Options
+	assert.False(t, nilOpts.CablesRequireBothEndsEnabled())
+	assert.False(t, (&Options{}).CablesRequireBothEndsEnabled())
+	on, off := true, false
+	assert.True(t, (&Options{CablesRequireBothEnds: &on}).CablesRequireBothEndsEnabled())
+	assert.False(t, (&Options{CablesRequireBothEnds: &off}).CablesRequireBothEndsEnabled())
+}
+
+func TestCableOptionsFromYAML(t *testing.T) {
+	var opts Options
+	require.NoError(t, yaml.Unmarshal([]byte("discover_cables: true\ncables_require_both_ends: true\n"), &opts))
+	assert.True(t, opts.CableDiscoveryEnabled())
+	assert.True(t, opts.CablesRequireBothEndsEnabled())
+}
