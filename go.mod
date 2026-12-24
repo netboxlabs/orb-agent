@@ -5,10 +5,10 @@ go 1.27.5
 require (
 	github.com/DelineaXPM/delinea-common v1.0.0
 	github.com/DelineaXPM/tss-sdk-go/v3 v3.1.0
-	github.com/eclipse/paho.golang v0.23.0
+	github.com/eclipse/paho.golang v0.24.0
 	github.com/go-cmd/cmd v1.4.4
 	github.com/go-co-op/gocron/v2 v2.23.2
-	github.com/go-git/go-git/v5 v5.19.4
+	github.com/go-git/go-git/v5 v5.19.5
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-viper/mapstructure/v2 v2.5.0
 	github.com/google/uuid v1.6.0
