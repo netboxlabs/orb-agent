@@ -1905,7 +1905,7 @@ func TestMatchEach(t *testing.T) {
 	s.Hold("t3", testRecord("dev-c", "sw-c", "Ethernet3", "00005e005333", nil, [2]string{"sw-d", "Ethernet9.9"}))
 	s.Hold("t4", testRecord("dev-d", "sw-d", "Ethernet9", "00005e005349", nil))
 
-	got := s.MatchEach([]string{"t1", "gone", "t3", "t2"})
+	got := s.MatchEach([]string{"t1", "gone", "t3", "t2"}, nil)
 	require.Len(t, got, 4)
 	assert.True(t, got[0].Stored)
 	assert.Nil(t, got[0].Panic)
@@ -1915,6 +1915,40 @@ func TestMatchEach(t *testing.T) {
 	assert.Equal(t, "parent of Ethernet9.9", got[2].Panic)
 	assert.NotEmpty(t, got[2].Stack)
 	assert.Equal(t, []ends{abBothEnds}, linksOf(got[3].Result))
+}
+
+// MatchEach calls locked once the store is locked and before it matches any
+// key: a change that locked starts waits until the matching ends, and the
+// matching does not see it. sw-c's row names a port of sw-d that sw-d does not
+// have, so matching it asks for the name's parent.
+func TestMatchEachCallsLockedBeforeMatching(t *testing.T) {
+	asked := false
+	s := NewStore(func(string) string { asked = true; return "" }, Options{})
+	s.Hold("t1", recordA(nil, hearsB))
+	s.Hold("t2", recordB(nil, hearsA))
+	s.Hold("t3", testRecord("dev-c", "sw-c", "Ethernet3", "00005e005333", nil, [2]string{"sw-d", "Ethernet9.9"}))
+	s.Hold("t4", testRecord("dev-d", "sw-d", "Ethernet9", "00005e005349", nil))
+
+	calls := 0
+	removed := make(chan struct{})
+	got := s.MatchEach([]string{"t1", "t3"}, func() {
+		calls++
+		assert.False(t, asked, "a key was matched before locked was called")
+		go func() {
+			s.Remove("t2")
+			close(removed)
+		}()
+		select {
+		case <-removed:
+			t.Error("the store changed once it was locked for the matching")
+		case <-time.After(50 * time.Millisecond):
+		}
+	})
+	require.Equal(t, 1, calls)
+	<-removed
+	assert.True(t, asked, "sw-c's row asks for a parent")
+	assert.Equal(t, []ends{abBothEnds}, linksOf(got[0].Result), "sw-b's record taken out only once the matching ended")
+	assert.Empty(t, linksOf(s.Match("t1")))
 }
 
 // MatchEach gives each key what Match gives it alone, whatever the order of the
@@ -1963,7 +1997,7 @@ func TestMatchEachGivesWhatMatchGivesEachKey(t *testing.T) {
 	require.NotEmpty(t, want["t5"].links, "without sw-c's read, sw-e's row sends its link")
 	for _, order := range [][]string{keys, {"t2", "t1", "t5", "t3"}, {"t1", "t3", "t2", "t5"}} {
 		s := world(true)
-		for i, m := range s.MatchEach(order) {
+		for i, m := range s.MatchEach(order, nil) {
 			key := order[i]
 			assert.True(t, m.Stored, "%s in %v", key, order)
 			assert.Equal(t, want[key], outcome{links: linksOf(m.Result), reasons: reasonsOf(m.Result), panic: m.Panic}, "%s in %v", key, order)
@@ -2001,7 +2035,7 @@ func TestMatchEachMatchesPanickedKeysAgainInTheirOrder(t *testing.T) {
 	for _, order := range [][]string{{"t3", "t4", "t1", "t2"}, {"t3", "t1", "t4", "t2"}, {"t1", "t3", "t2", "t4"}} {
 		s := world(true)
 		got := map[string]Matched{}
-		for i, m := range s.MatchEach(order) {
+		for i, m := range s.MatchEach(order, nil) {
 			got[order[i]] = m
 		}
 		assert.Nil(t, got["t3"].Panic, "%v", order)
@@ -2050,7 +2084,7 @@ func TestMatchEachWorkGrowsWithTheReads(t *testing.T) {
 		s, keys := starStore(n)
 		s.examined = 0
 		links := 0
-		for _, m := range s.MatchEach(keys) {
+		for _, m := range s.MatchEach(keys, nil) {
 			require.Nil(t, m.Panic)
 			links += len(m.Links)
 		}
