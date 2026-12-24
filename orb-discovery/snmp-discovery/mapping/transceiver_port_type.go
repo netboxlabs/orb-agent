@@ -58,7 +58,7 @@ func pluggableFormFactor(partNumber string) string {
 		return formFactorSFP
 	case strings.HasPrefix(pid, "X2-"):
 		return formFactorX2
-	case strings.HasPrefix(pid, "XFP-"):
+	case strings.HasPrefix(pid, "XFP"): // XFP- or the dashless XFP10G...
 		return formFactorXFP
 	case strings.HasPrefix(pid, "XENPAK-"):
 		return formFactorXenpak

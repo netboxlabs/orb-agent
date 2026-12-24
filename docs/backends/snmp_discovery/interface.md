@@ -506,7 +506,7 @@ With `discover_modules: full`, module discovery links an interface to the transc
 | | `10gbase-t` | `10gbase-x-sfpp` |
 | None of the [optic prefixes](./supported_platforms.md#modules--modulebays), or no part number (see below) | as for `SFP-` | as for `SFP-` |
 | `X2-` | `10gbase-t`, or `10gbase-x-sfpp` with no usable speed | `10gbase-x-x2` |
-| `XFP-` | `10gbase-t`, or `10gbase-x-sfpp` with no usable speed | `10gbase-x-xfp` |
+| `XFP`, with or without a dash | `10gbase-t`, or `10gbase-x-sfpp` with no usable speed | `10gbase-x-xfp` |
 | `XENPAK-` | `10gbase-t`, or `10gbase-x-sfpp` with no usable speed | `10gbase-x-xenpak` |
 
 An optic whose part number has none of the prefixes is a transceiver only when it sits inside a module and its own vendor type or its cage marks it as one (see the [PID classifier](./supported_platforms.md#modules--modulebays)). Such an optic is still in a cage, and up to 10G that cage is most likely an SFP or SFP+. A part number that names a larger cage anywhere (`QSFP`, `OSFP`, `QDD`, `CFP`), or 25G or 50G, changes nothing. One of another family that names none, such as a GBIC, or an X2 or XFP without its prefix, gets the SFP or SFP+ type of its rate instead of its own cage.
@@ -518,7 +518,7 @@ The type is unchanged when:
 - it comes from a user pattern, the default type, or a built-in pattern that states no rate (`swp`, `eth`, `ethernet-`, `Management`);
 - the rate has no type in the table: from 25 Gbps up the speed table already gives a cage, and NetBox has no 5G cage type;
 - the transceiver's part number names a QSFP or larger optic or a 25G or 50G SFP, or the transceiver is an adapter (`CVR-`) or an optic inside one, whose cage is not the one of the port's rate;
-- the optic is not recognized as a transceiver: a top-level optic whose part number has none of the optic prefixes is a line module (see the known false negatives under [Modules / ModuleBays](./supported_platforms.md#modules--modulebays));
+- the optic is not recognized as a transceiver: a top-level optic whose part number has none of the optic prefixes is sent as a line module, or not at all when the device publishes it as a container or port row (see the known false negatives under [Modules / ModuleBays](./supported_platforms.md#modules--modulebays));
 - the transceiver is linked to more than one interface, such as the lanes of a breakout cable, counting interfaces left out by `interface_exclude_patterns`;
 - the port is a [breakout lane](#breakout-lanes), or one the lane rule types by a speed below the 40G to 400G its name states;
 - the port holds no transceiver, an empty cage included, so removing an optic changes the port's type back on the next poll unless a user pattern types it;

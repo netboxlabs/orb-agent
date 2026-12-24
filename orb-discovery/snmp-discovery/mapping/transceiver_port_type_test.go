@@ -47,6 +47,7 @@ func TestPluggableFormFactor(t *testing.T) {
 		" SFP-10G-SR ":     formFactorSFP,
 		"X2-10GB-SR":       formFactorX2,
 		"XFP-10G-MM-SR":    formFactorXFP,
+		"XFP10G-SYN-LR":    formFactorXFP,
 		"XENPAK-10GB-SR":   formFactorXenpak,
 		"SFP-25G-SR-S":     "",
 		"SFP-10/25G-LR-S":  "",
