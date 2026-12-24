@@ -2419,8 +2419,12 @@ func (m *matcher) hearersOf(key string) []string {
 			return row.ChassisID != nil && SameID(*row.ChassisID, *id, ChassisSubtypeMAC)
 		})...)
 	}
+	// Interfaces often share a MAC, such as the chassis MAC on every
+	// sub-interface: each MAC is looked up once.
+	macs := map[string]bool{}
 	for _, f := range rec.Interfaces {
-		if mac := macOf(f); mac != "" {
+		if mac := macOf(f); mac != "" && !macs[mac] {
+			macs[mac] = true
 			keys = append(keys, m.hearing([]lookup{{kind: heardMACIndex, text: mac}}, func(row *Neighbor) bool {
 				if row.ChassisID == nil {
 					return false
