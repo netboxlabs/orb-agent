@@ -504,9 +504,12 @@ With `discover_modules: full`, module discovery links an interface to the transc
 | | `1000base-t` | `1000base-x-sfp` |
 | | `2.5gbase-t` | `2.5gbase-x-sfp` |
 | | `10gbase-t` | `10gbase-x-sfpp` |
+| None of the [optic prefixes](./supported_platforms.md#modules--modulebays), or no part number | as for `SFP-` | as for `SFP-` |
 | `X2-` | `10gbase-t`, or `10gbase-x-sfpp` with no usable speed | `10gbase-x-x2` |
 | `XFP-` | `10gbase-t`, or `10gbase-x-sfpp` with no usable speed | `10gbase-x-xfp` |
 | `XENPAK-` | `10gbase-t`, or `10gbase-x-sfpp` with no usable speed | `10gbase-x-xenpak` |
+
+A transceiver whose part number the agent doesn't recognize is still in a cage, and up to 10G that cage is most likely an SFP or SFP+. So an optic of another family whose part number lacks the family's prefix, such as an X2 or XFP, gets the SFP or SFP+ type of its rate instead of its own cage.
 
 The rate is the one the type was chosen at, so `TenGigabitEthernet1/49` holding a 1G SFP is `10gbase-x-sfpp`. A port whose name states no rate is typed at the speed it runs at: `Ethernet1` holding a 1G SFP is `1000base-x-sfp`, and holding a 10G SFP+ it is `10gbase-x-sfpp`.
 
@@ -514,7 +517,7 @@ The type is unchanged when:
 
 - it comes from a user pattern, the default type, or a built-in pattern that states no rate (`swp`, `eth`, `ethernet-`, `Management`);
 - the rate has no type in the table: from 25 Gbps up the speed table already gives a cage, and NetBox has no 5G cage type;
-- the transceiver is a QSFP or larger optic, an adapter (`CVR-`) or an optic inside one, or a 25G or 50G SFP, whose cage is not the one of the port's rate, or its part number has none of the prefixes above;
+- the transceiver is a QSFP or larger optic, an adapter (`CVR-`) or an optic inside one, or a 25G or 50G SFP, whose cage is not the one of the port's rate;
 - the transceiver is linked to more than one interface, such as the lanes of a breakout cable, counting interfaces left out by `interface_exclude_patterns`;
 - the port is a [breakout lane](#breakout-lanes), or one the lane rule types by a speed below the 40G to 400G its name states;
 - the port holds no transceiver, an empty cage included, so removing an optic changes the port's type back on the next poll unless a user pattern types it;
