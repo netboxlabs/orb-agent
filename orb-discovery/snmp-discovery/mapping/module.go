@@ -125,8 +125,8 @@ func newModuleInventory() ModuleInventory {
 // match something QSFP-/SFP- cannot.
 //
 // pluggableFormFactor reads a part number with none of these as an SFP-family
-// optic, unless it names a larger cage or 25G or 50G, so a new prefix needs
-// its form factor decided there too.
+// optic, unless it starts with XFP or names a larger cage or 25G or 50G, so a
+// new prefix needs its form factor decided there too.
 var opticPIDPrefixes = []string{
 	"SFP-", "SFP+", "SFP28-", "SFP56-",
 	"QSFP-", "QSFP+", "QSFP28", "QSFP56-",

@@ -44,10 +44,11 @@ var largerCageRe = regexp.MustCompile(`QSFP|OSFP|QDD|CFP`)
 // pluggableFormFactor returns the form factor a transceiver's part number
 // names, or "" when it names none a port is typed by. QSFP and larger optics,
 // adapters (CVR-) and SFP28 or SFP56 optics name a cage that the rate of one
-// of their interfaces does not. A part number without a known prefix, or
-// none, names the SFP family: the port holding it is a cage, and up to 10G
-// that cage is most likely an SFP or SFP+. One that still names a larger cage,
-// or 25G or 50G, names nothing.
+// of their interfaces does not. A dashless XFP (XFP10G...) is an XFP. Any
+// other part number without a known prefix, or none, names the SFP family:
+// the port holding it is a cage, and up to 10G that cage is most likely an
+// SFP or SFP+. One that still names a larger cage, or 25G or 50G, names
+// nothing.
 func pluggableFormFactor(partNumber string) string {
 	pid := strings.ToUpper(strings.TrimSpace(partNumber))
 	switch {

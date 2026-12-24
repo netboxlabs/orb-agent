@@ -506,10 +506,10 @@ With `discover_modules: full`, module discovery links an interface to the transc
 | | `10gbase-t` | `10gbase-x-sfpp` |
 | None of the [optic prefixes](./supported_platforms.md#modules--modulebays), or no part number (see below) | as for `SFP-` | as for `SFP-` |
 | `X2-` | `10gbase-t`, or `10gbase-x-sfpp` with no usable speed | `10gbase-x-x2` |
-| `XFP`, with or without a dash | `10gbase-t`, or `10gbase-x-sfpp` with no usable speed | `10gbase-x-xfp` |
+| `XFP-` | `10gbase-t`, or `10gbase-x-sfpp` with no usable speed | `10gbase-x-xfp` |
 | `XENPAK-` | `10gbase-t`, or `10gbase-x-sfpp` with no usable speed | `10gbase-x-xenpak` |
 
-An optic whose part number has none of the prefixes is a transceiver only when it sits inside a module and its own vendor type or its cage marks it as one (see the [PID classifier](./supported_platforms.md#modules--modulebays)). Such an optic is still in a cage, and up to 10G that cage is most likely an SFP or SFP+. A part number that names a larger cage anywhere (`QSFP`, `OSFP`, `QDD`, `CFP`), or 25G or 50G, changes nothing. One of another family that names none, such as a GBIC, or an X2 or XFP without its prefix, gets the SFP or SFP+ type of its rate instead of its own cage.
+An optic whose part number has none of the prefixes is a transceiver only when it sits inside a module and its own vendor type or its cage marks it as one (see the [PID classifier](./supported_platforms.md#modules--modulebays)). Such an optic is still in a cage, and up to 10G that cage is most likely an SFP or SFP+. One whose part number starts with `XFP` and no dash, such as `XFP10G...`, is an XFP and gets `10gbase-x-xfp` as for `XFP-`. A part number that names a larger cage anywhere (`QSFP`, `OSFP`, `QDD`, `CFP`), or 25G or 50G, changes nothing. One of another family that names none, such as a GBIC, or an X2 or XFP whose part number doesn't start with `X2-` or `XFP`, gets the SFP or SFP+ type of its rate instead of its own cage.
 
 The rate is the one the type was chosen at, so `TenGigabitEthernet1/49` holding a 1G SFP is `10gbase-x-sfpp`. A port whose name states no rate is typed at the speed it runs at: `Ethernet1` holding a 1G SFP is `1000base-x-sfp`, and holding a 10G SFP+ it is `10gbase-x-sfpp`.
 
