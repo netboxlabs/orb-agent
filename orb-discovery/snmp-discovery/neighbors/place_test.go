@@ -442,5 +442,5 @@ func TestPlaceLocalPortsKeepsNoListPerPortID(t *testing.T) {
 	// Other leading letters before the same text: filed with the interfaces, but
 	// no name of theirs.
 	none := allocated(func(i int) string { return caseVariant("Xthernet Interface", i) })
-	assert.Less(t, naming, none+1<<20, "%d port IDs naming every interface allocated %d bytes, as many naming none %d", ports, naming, none)
+	assert.Less(t, naming, none+1<<18, "%d port IDs naming every interface allocated %d bytes, as many naming none %d", ports, naming, none)
 }

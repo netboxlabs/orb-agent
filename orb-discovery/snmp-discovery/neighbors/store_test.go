@@ -1176,6 +1176,46 @@ func TestPutWorkGrowsWithTheRows(t *testing.T) {
 			},
 			rows: 4096,
 		},
+		{
+			// Half the ports of both devices give one generic text as a name,
+			// and sixteen others each a longer run of its letters, which names
+			// the first half and that port. The rows on the first half give the
+			// sixteen longer texts in turn as their descriptions: sixteen sets of
+			// half the far ports, each read over and over.
+			name: "rows whose descriptions cycle through sixteen texts each naming half the far ports",
+			put: func(rows int) func() Result {
+				const generic, cycle = "Ethernet Interface", 16
+				longer := func(i int) string {
+					return "Ethernet" + string([]byte{'a' + byte(i/26), 'a' + byte(i%26)}) + " Interface"
+				}
+				device := func(name, other string) Record {
+					rec := Record{Names: []string{name}, ChassisID: chassisOf(name), LLDPRead: true}
+					for i := 1; i <= rows; i++ {
+						p := fmt.Sprintf("Ethernet%d", i)
+						number := &ID{Subtype: PortSubtypeLocal, Value: fmt.Sprint(i)}
+						alt, desc := fmt.Sprintf("Other%d", i), ""
+						switch {
+						case i <= rows/2:
+							alt, desc = generic, longer((i-1)%cycle)
+						case i <= rows/2+cycle:
+							alt = longer(i - rows/2 - 1)
+						}
+						rec.Interfaces = append(rec.Interfaces, Interface{Device: name, Name: p, AltNames: []string{alt}, Type: "1000base-t", PortID: number})
+						rec.Neighbors = append(rec.Neighbors, Neighbor{
+							LocalPort: p, ChassisID: chassisOf(other), SystemName: other, PortID: number, PortDesc: desc,
+						})
+					}
+					return rec
+				}
+				s := NewStore(noParent, Options{})
+				s.Put("t2", device("sw-b", "sw-a"))
+				return func() Result { return s.Put("t1", device("sw-a", "sw-b")) }
+			},
+			check: func(t *testing.T, res Result, rows int) {
+				assert.Len(t, res.Links, rows)
+			},
+			rows: 2048,
+		},
 	}
 	for _, sh := range shapes {
 		t.Run(sh.name, func(t *testing.T) {
@@ -2048,33 +2088,46 @@ func heapKept(f func()) uint64 {
 	return after.HeapAlloc - min(after.HeapAlloc, before.HeapAlloc)
 }
 
-// Texts that name many different sets of ports, each of them large, keep no
-// more than the record's size in finds: half of a far device's ports give one
-// generic name, and each port of the other half a longer letter run of it, so
-// each of those texts names the first half and its own port.
+// Texts that name many different sets of ports, each of them large, keep finds
+// that grow with the far device, not with the texts times their sets: half of
+// its ports give one generic name, and each port of the other half a longer
+// letter run of it, so each of those texts names the first half and its own
+// port. On a device four times the size, the most the finds keep at once grows
+// about four times; keeping every find would make it sixteen.
 func TestDescriptionsNamingManyPortSetsKeepFindsBoundedByTheRecord(t *testing.T) {
-	const ports = 400
 	const generic = "Ethernet Interface"
 	own := func(i int) string {
 		return "Ethernet" + string([]byte{byte('a' + i/676%26), byte('a' + i/26%26), byte('a' + i%26)}) + " Interface"
 	}
-	rec := &Record{Names: []string{"sw-b"}, ChassisID: chassisOf("sw-b"), LLDPRead: true}
-	for i := range ports {
-		alt := generic
-		if i >= ports/2 {
-			alt = own(i)
-		}
-		rec.Interfaces = append(rec.Interfaces, Interface{Device: "dev-b", Name: fmt.Sprintf("Ethernet%d", i+1), AltNames: []string{alt}, Type: "1000base-t"})
+	heap := func() uint64 {
+		var ms runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&ms)
+		return ms.HeapAlloc
 	}
-	m := newMatcher(NewStore(noParent, Options{}))
-	first := heapKept(func() { require.False(t, m.namesOther(rec, generic, 0)) })
-	rest := heapKept(func() {
+	mostKept := func(ports int) uint64 {
+		rec := &Record{Names: []string{"sw-b"}, ChassisID: chassisOf("sw-b"), LLDPRead: true}
+		for i := range ports {
+			alt := generic
+			if i >= ports/2 {
+				alt = own(i)
+			}
+			rec.Interfaces = append(rec.Interfaces, Interface{Device: "dev-b", Name: fmt.Sprintf("Ethernet%d", i+1), AltNames: []string{alt}, Type: "1000base-t"})
+		}
+		m := newMatcher(NewStore(noParent, Options{}))
+		require.False(t, m.namesOther(rec, generic, 0))
+		before := heap()
+		var most uint64
 		for i := ports / 2; i < ports; i++ {
 			require.False(t, m.namesOther(rec, own(i), i), "%q names its own port among the others", own(i))
+			now := heap()
+			most = max(most, now-min(now, before))
 		}
-	})
-	runtime.KeepAlive(m)
-	assert.Less(t, rest, 4*first, "%d texts each naming %d ports kept %d bytes; the first, with the record's index, kept %d", ports/2, ports/2+1, rest, first)
+		runtime.KeepAlive(m)
+		return most
+	}
+	small, large := mostKept(128), mostKept(512)
+	assert.Less(t, large, 8*small, "the finds of 512 ports kept at most %d bytes at once, those of 128 ports %d", large, small)
 }
 
 // A matcher that has read other descriptions answers as a fresh one: finds
@@ -2096,6 +2149,68 @@ func TestSharedDescriptionFindsAnswerAsFreshOnes(t *testing.T) {
 				m.namesOther(rec, before, found)
 				assert.Equal(t, fresh(text, found), m.namesOther(rec, text, found), "%q about %s after %q", text, rec.Interfaces[found].Name, before)
 			}
+		}
+	}
+}
+
+// The same over sets of ports that differ a little, on a record whose indexes
+// take more than one digit: a find is shared only by texts that name exactly
+// the same ports.
+func TestSharedDescriptionFindsAnswerAsFreshOnesOverNearSets(t *testing.T) {
+	const ports = 40
+	rng := rand.New(rand.NewPCG(32, 245))
+	for range 400 {
+		a, b := nearSets(rng, ports)
+		rec := &Record{Names: []string{"sw-b"}, ChassisID: chassisOf("sw-b"), LLDPRead: true}
+		for i := range ports {
+			var alts []string
+			if slices.Contains(a, i) {
+				alts = append(alts, "Uplink")
+			}
+			if slices.Contains(b, i) {
+				alts = append(alts, "Trunk")
+			}
+			rec.Interfaces = append(rec.Interfaces, Interface{Device: "dev-b", Name: fmt.Sprintf("Ethernet%d", i+1), AltNames: alts, Type: "1000base-t"})
+		}
+		for _, texts := range [][2]string{{"Uplink", "Trunk"}, {"Trunk", "Uplink"}} {
+			m, fresh := newMatcher(NewStore(noParent, Options{})), newMatcher(NewStore(noParent, Options{}))
+			m.namesOther(rec, texts[0], 0)
+			for found := range ports {
+				require.Equal(t, fresh.namesOther(rec, texts[1], found), m.namesOther(rec, texts[1], found),
+					"%q about %s after %q; Uplink names %v, Trunk %v", texts[1], rec.Interfaces[found].Name, texts[0], a, b)
+			}
+		}
+	}
+}
+
+// nearSets returns two different sets of indexes below n that differ a little:
+// by one index more, one moved, two moved apart by one step, or three swapped
+// for three with the same sum and sum of squares.
+func nearSets(rng *rand.Rand, n int) (a, b []int) {
+	for {
+		a = rng.Perm(n)[:1+rng.IntN(14)]
+		b = slices.Clone(a)
+		switch rng.IntN(4) {
+		case 0:
+			b = append(b, rng.IntN(n))
+		case 1:
+			b[rng.IntN(len(b))] = rng.IntN(n)
+		case 2:
+			if i, j := rng.IntN(len(b)), rng.IntN(len(b)); i != j && b[i]+1 < n && b[j] > 0 {
+				b[i]++
+				b[j]--
+			}
+		case 3: // x, x+4 and x+5 against x+1, x+2 and x+6
+			x := rng.IntN(n - 6)
+			a = slices.DeleteFunc(a, func(i int) bool { return i >= x && i <= x+6 })
+			b = append(slices.Clone(a), x+1, x+2, x+6)
+			a = append(a, x, x+4, x+5)
+		}
+		slices.Sort(a)
+		slices.Sort(b)
+		b = slices.Compact(b)
+		if !slices.Equal(a, b) {
+			return a, b
 		}
 	}
 }
