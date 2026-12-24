@@ -25,6 +25,10 @@ func CableEnd(iface *diode.Interface) *diode.Interface {
 // tag is claimed by one target and left off the stubs of another that reports
 // the same one, so two references to one device can differ in it. Device type
 // and role are not part of the key because Diode does not match on them.
+//
+// A device name is unique per site and tenant, and a tenant name per group:
+// a grouped and an ungrouped tenant of one name can be two NetBox tenants, so
+// the group is part of the key.
 func DeviceKey(d *diode.Device) string {
 	if d == nil {
 		return ""
@@ -33,14 +37,21 @@ func DeviceKey(d *diode.Device) string {
 		return "match:" + fmt.Sprint(v)
 	}
 	if name := nonBlank(d.Name); name != "" {
-		var site, tenant string
+		var site, tenant, group string
 		if d.Site != nil {
 			site = nonBlank(d.Site.Name)
 		}
 		if d.Tenant != nil {
 			tenant = nonBlank(d.Tenant.Name)
+			if tenant != "" && d.Tenant.Group != nil {
+				group = nonBlank(d.Tenant.Group.Name)
+			}
 		}
-		return "name:" + name + "\x00" + site + "\x00" + tenant
+		key := "name:" + name + "\x00" + site + "\x00" + tenant
+		if group != "" {
+			key += "\x00" + group
+		}
+		return key
 	}
 	if tag := nonBlank(d.AssetTag); tag != "" {
 		return "tag:" + tag

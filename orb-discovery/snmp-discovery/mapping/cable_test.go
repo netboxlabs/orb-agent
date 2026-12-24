@@ -94,6 +94,25 @@ func TestDeviceKey(t *testing.T) {
 		assert.NotEqual(t, DeviceKey(base), DeviceKey(named("sw-a", "site-1", "")))
 	})
 
+	// NetBox holds tenants of one name in different groups, and an ungrouped
+	// one beside them, and a device name is unique only per site and tenant.
+	t.Run("tenants of one name in different groups", func(t *testing.T) {
+		grouped := func(group string) *diode.Device {
+			d := named("sw-a", "site-1", "tenant-1")
+			d.Tenant.Group = &diode.TenantGroup{Name: diode.String(group)}
+			return d
+		}
+		assert.NotEqual(t, DeviceKey(grouped("group-1")), DeviceKey(grouped("group-2")))
+		assert.NotEqual(t, DeviceKey(base), DeviceKey(grouped("group-1")), "ungrouped against grouped")
+		assert.Equal(t, DeviceKey(grouped("group-1")), DeviceKey(grouped("group-1")))
+		assert.Equal(t, DeviceKey(base), DeviceKey(grouped(" ")), "a blank group is no group")
+		assert.NotEqual(t, DeviceKey(grouped("group-1")), DeviceKey(named("sw-a", "site-1", "tenant-1group-1")), "a tenant name that runs on into the group")
+
+		blank := named("sw-a", "site-1", "")
+		blank.Tenant = &diode.Tenant{Name: diode.String(" "), Group: &diode.TenantGroup{Name: diode.String("group-1")}}
+		assert.Equal(t, DeviceKey(named("sw-a", "site-1", "")), DeviceKey(blank), "the group of a blank tenant is no tenant")
+	})
+
 	t.Run("same asset tag, different names", func(t *testing.T) {
 		a := named("sw-a", "site-1", "")
 		a.AssetTag = diode.String("tag-1")
