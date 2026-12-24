@@ -151,14 +151,14 @@ func (t *TenantParameters) UnmarshalYAML(node *yaml.Node) error {
 // NetBox can hold an ungrouped tenant and a grouped one of the same name.
 // Values compare trimmed, as Diode compares them.
 func otherTenant(a, b TenantParameters) bool {
-	group := trim(b.Group)
-	return otherName(a.Name, b.Name) || group != "" && group != trim(a.Group)
+	group := Trim(b.Group)
+	return otherName(a.Name, b.Name) || group != "" && group != Trim(a.Group)
 }
 
 // otherName reports whether two names are both given, once trimmed, and
 // differ: a blank name names nothing.
 func otherName(a, b string) bool {
-	a, b = trim(a), trim(b)
+	a, b = Trim(a), Trim(b)
 	return a != "" && b != "" && a != b
 }
 
@@ -170,18 +170,18 @@ func otherName(a, b string) bool {
 // it, since the rd still identifies it, and a VRF with neither name nor rd is
 // a template every override refines.
 func otherVrf(a, b VrfParameters) bool {
-	rdA, rdB := trim(a.Rd), trim(b.Rd)
-	if trim(a.Name) == "" && rdA == "" {
+	rdA, rdB := Trim(a.Rd), Trim(b.Rd)
+	if Trim(a.Name) == "" && rdA == "" {
 		return false
 	}
 	if otherName(a.Name, b.Name) || rdB != "" && rdB != rdA {
 		return true
 	}
-	tenantA := trim(a.Tenant.Name)
+	tenantA := Trim(a.Tenant.Name)
 	if tenantA != "" && !b.Tenant.isZero() {
 		return otherTenant(a.Tenant, b.Tenant)
 	}
-	return rdA == "" && rdB == "" && trim(b.Tenant.Name) != "" && tenantA == ""
+	return rdA == "" && rdB == "" && Trim(b.Tenant.Name) != "" && tenantA == ""
 }
 
 // refineTenant overlays non-zero override fields onto dst in place, or
@@ -192,12 +192,12 @@ func refineTenant(dst, override *TenantParameters) {
 	if otherTenant(*dst, *override) {
 		name := dst.Name
 		*dst = *override
-		if trim(dst.Name) == "" {
+		if Trim(dst.Name) == "" {
 			dst.Name = name
 		}
 		return
 	}
-	if trim(override.Name) != "" {
+	if Trim(override.Name) != "" {
 		dst.Name = override.Name
 	}
 	if override.Group != "" {
@@ -496,7 +496,7 @@ func mergeVrfParameters(dst, override *VrfParameters) {
 		refineTenant(&tenant, &override.Tenant)
 		name := dst.Name
 		*dst = *override
-		if trim(dst.Name) == "" {
+		if Trim(dst.Name) == "" {
 			dst.Name = name
 		}
 		if !override.Tenant.isZero() {
@@ -504,7 +504,7 @@ func mergeVrfParameters(dst, override *VrfParameters) {
 		}
 		return
 	}
-	if trim(override.Name) != "" {
+	if Trim(override.Name) != "" {
 		dst.Name = override.Name
 	}
 	if override.Rd != "" {

@@ -113,6 +113,22 @@ func TestDeviceKey(t *testing.T) {
 		assert.Equal(t, DeviceKey(named("sw-a", "site-1", "")), DeviceKey(blank), "the group of a blank tenant is no tenant")
 	})
 
+	// Diode trims what it reads as Python's str.strip does, so text that
+	// differs only by such characters at its ends names one device.
+	t.Run("text Diode trims", func(t *testing.T) {
+		assert.Equal(t, DeviceKey(base), DeviceKey(named(" sw-a\t", "site-1\x1c", "\u00a0tenant-1\x1f")))
+		assert.NotEqual(t, DeviceKey(base), DeviceKey(named("sw-a", "site-1", "tenant- 1")), "a space inside is kept")
+		grouped := func(group string) *diode.Device {
+			d := named("sw-a", "site-1", "tenant-1")
+			d.Tenant.Group = &diode.TenantGroup{Name: diode.String(group)}
+			return d
+		}
+		assert.Equal(t, DeviceKey(grouped("group-1")), DeviceKey(grouped(" group-1\n")))
+		assert.Equal(t, DeviceKey(base), DeviceKey(grouped("\x1d")), "a group of what Diode trims is no group")
+		assert.Equal(t, DeviceKey(&diode.Device{AssetTag: diode.String("tag-1")}), DeviceKey(&diode.Device{AssetTag: diode.String(" tag-1\x1e")}))
+		assert.Empty(t, DeviceKey(&diode.Device{Name: diode.String("\x1f")}))
+	})
+
 	t.Run("same asset tag, different names", func(t *testing.T) {
 		a := named("sw-a", "site-1", "")
 		a.AssetTag = diode.String("tag-1")

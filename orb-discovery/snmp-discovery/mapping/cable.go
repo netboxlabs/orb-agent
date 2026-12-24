@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/netboxlabs/diode-sdk-go/diode"
+
+	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/config"
 )
 
 // CableEnd is the reference to an interface that a cable carries: name, type,
@@ -28,7 +30,7 @@ func CableEnd(iface *diode.Interface) *diode.Interface {
 //
 // A device name is unique per site and tenant, and a tenant name per group:
 // a grouped and an ungrouped tenant of one name can be two NetBox tenants, so
-// the group is part of the key.
+// the group is part of the key. Each part is taken as Diode reads it, trimmed.
 func DeviceKey(d *diode.Device) string {
 	if d == nil {
 		return ""
@@ -74,12 +76,13 @@ func NewCable(a, b *diode.Interface, tags []string, runID string) *diode.Cable {
 	return cable
 }
 
-// nonBlank returns the value, or "" when it is nil or only whitespace.
+// nonBlank returns the value as Diode reads it, trimmed, or "" when it is nil
+// or blank.
 func nonBlank(s *string) string {
-	if s == nil || strings.TrimSpace(*s) == "" {
+	if s == nil {
 		return ""
 	}
-	return *s
+	return config.Trim(*s)
 }
 
 // blankValue reports whether a metadata value says nothing to match on.
