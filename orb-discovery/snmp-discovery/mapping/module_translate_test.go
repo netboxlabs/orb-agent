@@ -880,3 +880,28 @@ func TestTranslateTargetModules_FormFactorFromLookedUpModel(t *testing.T) {
 	assert.Equal(t, "SFP-10G-SR", mod.GetModuleType().GetModel())
 	assert.Equal(t, formFactorSFP, got.Transceivers[mod])
 }
+
+// An optic whose part number names no known family, or that reports none,
+// names the SFP family. The module holding its cage is no transceiver.
+func TestTranslateTargetModules_UnrecognizedOpticNamesSFP(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		rows      []fixtureRow
+		wantModel string
+	}{
+		{"cage type", cagedUnlistedOpticFixture(), "SYN-LX-1G"},
+		{"cage name, no model", namedCageUnlistedOpticFixture(), "Unknown"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dev := &diode.Device{Name: strPtr("test-router")}
+			got := TranslateTargetModules(buildOIDs(c.rows), nil, map[int]*diode.Device{0: dev}, modeFull(), nil,
+				slog.Default(), map[string]string{"473": "10008"}, nil)
+
+			require.Contains(t, got.IfaceModules, "10008")
+			mod := got.IfaceModules["10008"]
+			assert.Equal(t, c.wantModel, mod.GetModuleType().GetModel())
+			assert.Equal(t, formFactorSFP, got.Transceivers[mod])
+			assert.Len(t, got.Transceivers, 1, "the module holding the cage is no transceiver")
+		})
+	}
+}

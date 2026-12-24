@@ -17,7 +17,9 @@ import (
 
 // transceiverSwitchRows is a fixed-port switch with two SFP+ ports, one
 // holding an optic, an SFP port holding one, a subinterface of the populated
-// SFP+ port, an optic-less copper port, and a QSFP optic split into lanes.
+// SFP+ port, an optic-less copper port, a QSFP optic split into lanes, and a
+// module with a port of its own and a transceiver container holding an optic
+// with a part number of no known family.
 func transceiverSwitchRows() map[string]snmp.PDU {
 	str := func(v string) snmp.PDU { return snmp.PDU{Type: gosnmp.OctetString, Value: v} }
 	num := func(v int) snmp.PDU { return snmp.PDU{Type: gosnmp.Integer, Value: v} }
@@ -41,6 +43,8 @@ func transceiverSwitchRows() map[string]snmp.PDU {
 		{"5", "TenGigabitEthernet1/49.10", 135, 10000},
 		{"6", "Ethernet49/1", 6, 10000},
 		{"7", "Ethernet49/2", 6, 10000},
+		{"8", "GigabitEthernet1/3", 6, 1000},
+		{"9", "GigabitEthernet1/4", 6, 1000},
 	}
 	for _, p := range ports {
 		rows[".1.3.6.1.2.1.2.2.1.2."+p.ifIndex] = str(p.name)
@@ -71,6 +75,13 @@ func transceiverSwitchRows() map[string]snmp.PDU {
 	rows[".1.3.6.1.2.1.47.1.3.2.1.2.1034.0"] = oid(".1.3.6.1.2.1.2.2.1.1.7")
 	rows[".1.3.6.1.2.1.47.1.3.2.1.2.1012.0"] = oid(".1.3.6.1.2.1.2.2.1.1.1")
 	rows[".1.3.6.1.2.1.47.1.3.2.1.2.1022.0"] = oid(".1.3.6.1.2.1.2.2.1.1.3")
+	entity("1041", "1001", 9, "subslot 0/1", "SN0004", "SYN-MOD-4", "Synthetic 4-port module")
+	entity("1042", "1041", 5, "subslot 0/1 transceiver container 3", "", "", "Transceiver container")
+	entity("1043", "1042", 9, "subslot 0/1 transceiver 3", "OPT0004", "SYN-LX-1G", "1000BASE-LX SFP")
+	entity("1044", "1043", 10, "GigabitEthernet1/3", "", "", "Port")
+	rows[".1.3.6.1.2.1.47.1.3.2.1.2.1044.0"] = oid(".1.3.6.1.2.1.2.2.1.1.8")
+	entity("1045", "1041", 10, "GigabitEthernet1/4", "", "", "Port")
+	rows[".1.3.6.1.2.1.47.1.3.2.1.2.1045.0"] = oid(".1.3.6.1.2.1.2.2.1.1.9")
 	return rows
 }
 
@@ -147,6 +158,22 @@ func TestCrawlTypesTransceiverPortsAsCages(t *testing.T) {
 	assert.Equal(t, "10gbase-x-sfpp", unit.GetParent().GetType(), "the parent reference carries the same type")
 }
 
+// A port holding an optic whose part number names no known family is typed
+// as the SFP cage of its rate.
+func TestCrawlTypesPortHoldingUnrecognizedOpticAsCage(t *testing.T) {
+	ifaces := crawlTransceiverSwitch(t, `
+      options:
+        discover_modules: full`)
+
+	require.Contains(t, ifaces, "GigabitEthernet1/3")
+	assert.Equal(t, "SYN-LX-1G", ifaces["GigabitEthernet1/3"].GetModule().GetModuleType().GetModel())
+	assert.Equal(t, "1000base-x-sfp", ifaces["GigabitEthernet1/3"].GetType())
+
+	require.Contains(t, ifaces, "GigabitEthernet1/4")
+	assert.Equal(t, "SYN-MOD-4", ifaces["GigabitEthernet1/4"].GetModule().GetModuleType().GetModel())
+	assert.Equal(t, "1000base-t", ifaces["GigabitEthernet1/4"].GetType(), "a port of the module holding the cage")
+}
+
 // Without transceivers in the payload, the types are what they were.
 func TestCrawlLeavesPortTypesWithoutTransceiverModules(t *testing.T) {
 	for name, options := range map[string]string{
@@ -159,6 +186,7 @@ func TestCrawlLeavesPortTypesWithoutTransceiverModules(t *testing.T) {
 			ifaces := crawlTransceiverSwitch(t, options)
 			assert.Equal(t, "10gbase-t", ifaces["TenGigabitEthernet1/49"].GetType())
 			assert.Equal(t, "1000base-t", ifaces["GigabitEthernet1/1"].GetType())
+			assert.Equal(t, "1000base-t", ifaces["GigabitEthernet1/3"].GetType())
 		})
 	}
 }
