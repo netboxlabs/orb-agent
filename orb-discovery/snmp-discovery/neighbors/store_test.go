@@ -1394,6 +1394,56 @@ func TestPutWorkGrowsWithTheDevicesACoreHears(t *testing.T) {
 	})
 }
 
+// A Put of a core whose interfaces all give its chassis MAC, as sub-interfaces
+// and VLAN interfaces often do, and that as many devices hear one way, reads
+// those devices once for the MAC, not once for each interface.
+func TestPutWorkGrowsWithTheInterfacesThatShareOneMAC(t *testing.T) {
+	coreMAC := &ID{Subtype: ChassisSubtypeMAC, Value: "\x02\x00\x5e\x00\x53\x01"}
+	core := func(n int) Record {
+		rec := Record{Names: []string{"sw-core"}, ChassisID: coreMAC, LLDPRead: true}
+		for i := range n {
+			rec.Interfaces = append(rec.Interfaces, Interface{Device: "dev-core", Name: fmt.Sprintf("Ethernet%d", i+1), Type: "1000base-t", MAC: "02005e005301"})
+		}
+		return rec
+	}
+	leaf := func(i int) Record {
+		name := fmt.Sprintf("sw-l%04d", i)
+		return Record{
+			Names: []string{name}, ChassisID: chassisOf(name), LLDPRead: true,
+			Interfaces: []Interface{{Device: fmt.Sprintf("dev-l%04d", i), Name: "Ethernet1", Type: "1000base-t"}},
+			Neighbors: []Neighbor{{
+				LocalPort: "Ethernet1", ChassisID: coreMAC,
+				PortID: &ID{Subtype: PortSubtypeInterfaceName, Value: fmt.Sprintf("Ethernet%d", i+1)},
+			}},
+		}
+	}
+	build := func(n int) *Store {
+		s := NewStore(noParent, Options{})
+		for i := range n {
+			s.Put(fmt.Sprintf("l%04d", i), leaf(i))
+		}
+		return s
+	}
+	s := build(12)
+	s.Put("core", core(12))
+	res := s.Put("l0001", leaf(1))
+	require.Len(t, res.Links, 1)
+	assert.Equal(t, End{Device: "dev-core", Port: "Ethernet2"}, res.Links[0].A)
+
+	examined := func(n int) int {
+		s := build(n)
+		s.examined = 0
+		s.Put("core", core(n))
+		return s.examined
+	}
+	few, many := examined(256), examined(1024)
+	assert.Less(t, many, 8*few, "a Put of a core of 256 such interfaces read %d records, of 1024 %d", few, many)
+	assertLinearPuts(t, func(n int) func() Result {
+		s := build(n)
+		return func() Result { return s.Put("core", core(n)) }
+	}, 1024)
+}
+
 // A Put of one of many devices that gave one chassis ID, which a core hears
 // each of on a port of its own, grows with them as they do, not as their
 // square, in time and in the records it reads. The core's row on the far port
