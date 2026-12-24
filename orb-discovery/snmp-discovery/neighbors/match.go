@@ -1915,7 +1915,8 @@ type descFind struct {
 // same text, as a generic one many ports carry, look its interfaces up once.
 // Texts that name the same interfaces, such as one text in other cases, share
 // one find. Texts that name many different sets would keep texts times
-// interfaces, so past a bound in the record's size its finds start over.
+// interfaces, so past 32 times the record's size its finds start over: rows
+// that cycle through up to 64 sets of half its interfaces keep them all.
 func (m *matcher) descFind(rec *Record, text string) *descFind {
 	if d, ok := m.descs[rec][text]; ok {
 		return d
@@ -1931,7 +1932,7 @@ func (m *matcher) descFind(rec *Record, text string) *descFind {
 	}
 	d, ok := m.descSets[rec][string(set)]
 	if !ok {
-		if m.descKept[rec]+len(named) > 4*len(rec.Interfaces)+64 {
+		if m.descKept[rec]+len(named) > 32*len(rec.Interfaces)+64 {
 			clear(m.descs[rec])
 			clear(m.descSets[rec])
 			m.descKept[rec] = 0
