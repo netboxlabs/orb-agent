@@ -58,7 +58,8 @@ type ModuleTranslation struct {
 	// the port, in "full" mode; see TranslateModulesWithAlias.
 	IfaceModules map[string]*diode.Module
 	// Transceivers maps each emitted transceiver to the form factor the part
-	// number it is emitted with names, "" for none; see transceiverFormFactor.
+	// number it is emitted with names: "" for a cage no port rate is typed
+	// by, or an optic inside an adapter; see transceiverFormFactor.
 	Transceivers map[*diode.Module]string
 }
 

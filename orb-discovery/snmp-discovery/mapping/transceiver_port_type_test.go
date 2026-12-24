@@ -63,18 +63,49 @@ func TestPluggableFormFactor(t *testing.T) {
 		"CVR-QSFP-SFP10G":  "",
 		"CVR-X2-SFP10G":    "",
 		"CFP2-100G-LR4":    "",
+		"QSFP+-40G-SR4":    "",
+		"QSFP56-200G-SR4":  "",
 		// A part number of no known family, or none: the cage is the SFP or
 		// SFP+ of the port's rate.
 		"SYN-LX-1G":                    formFactorSFP,
 		"SYN-GE-T":                     formFactorSFP,
 		" syn-lx-1g ":                  formFactorSFP,
+		"SYN-1.25G-SX":                 formFactorSFP,
 		"":                             formFactorSFP,
-		"WS-G5484":                     formFactorSFP,
 		"Unknown":                      formFactorSFP,
 		".1.3.6.1.4.1.9.12.3.1.9.76.5": formFactorSFP,
+		// A GBIC whose part number names no family: the agent cannot tell it
+		// from an SFP.
+		"WS-G5484": formFactorSFP,
+		// One that names a larger cage, or 25G or 50G, anywhere.
+		"QSFP40G-SR4":   "",
+		"SYN-OSFP-400G": "",
+		"SYN-QDD-400G":  "",
+		"SYN-CFP4-100G": "",
+		"SYN-25G-SR":    "",
+		"SYN-10/25G-LR": "",
 	} {
 		assert.Equal(t, want, pluggableFormFactor(pid), pid)
 	}
+}
+
+// Every optic prefix has a decided form factor. Without one, a prefix the
+// list gains would stop naming the SFP family once it is recognised.
+func TestPluggableFormFactor_EveryOpticPrefixIsDecided(t *testing.T) {
+	decided := map[string]string{
+		"SFP-": formFactorSFP, "SFP+": formFactorSFP, "GLC-": formFactorSFP,
+		"X2-": formFactorX2, "XFP-": formFactorXFP, "XENPAK-": formFactorXenpak,
+		"SFP28-": "", "SFP56-": "", "QSFP-": "", "QSFP+": "", "QSFP28": "", "QSFP56-": "",
+		"QDD-": "", "OSFP-": "", "CFP-": "", "CFP2-": "", "CVR-": "",
+	}
+	for _, p := range opticPIDPrefixes {
+		want, ok := decided[p]
+		if !assert.True(t, ok, "%s: decide the form factor it names", p) {
+			continue
+		}
+		assert.Equal(t, want, pluggableFormFactor(p+"SYN"), p)
+	}
+	assert.Len(t, decided, len(opticPIDPrefixes))
 }
 
 // A port holding a transceiver gets the cage of its rate, wherever the

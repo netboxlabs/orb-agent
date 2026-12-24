@@ -18,8 +18,8 @@ import (
 // transceiverSwitchRows is a fixed-port switch with two SFP+ ports, one
 // holding an optic, an SFP port holding one, a subinterface of the populated
 // SFP+ port, an optic-less copper port, a QSFP optic split into lanes, and a
-// module whose transceiver container holds an optic with a part number of no
-// known family.
+// module with a port of its own and a transceiver container holding an optic
+// with a part number of no known family.
 func transceiverSwitchRows() map[string]snmp.PDU {
 	str := func(v string) snmp.PDU { return snmp.PDU{Type: gosnmp.OctetString, Value: v} }
 	num := func(v int) snmp.PDU { return snmp.PDU{Type: gosnmp.Integer, Value: v} }
@@ -44,6 +44,7 @@ func transceiverSwitchRows() map[string]snmp.PDU {
 		{"6", "Ethernet49/1", 6, 10000},
 		{"7", "Ethernet49/2", 6, 10000},
 		{"8", "GigabitEthernet1/3", 6, 1000},
+		{"9", "GigabitEthernet1/4", 6, 1000},
 	}
 	for _, p := range ports {
 		rows[".1.3.6.1.2.1.2.2.1.2."+p.ifIndex] = str(p.name)
@@ -79,6 +80,8 @@ func transceiverSwitchRows() map[string]snmp.PDU {
 	entity("1043", "1042", 9, "subslot 0/1 transceiver 3", "OPT0004", "SYN-LX-1G", "1000BASE-LX SFP")
 	entity("1044", "1043", 10, "GigabitEthernet1/3", "", "", "Port")
 	rows[".1.3.6.1.2.1.47.1.3.2.1.2.1044.0"] = oid(".1.3.6.1.2.1.2.2.1.1.8")
+	entity("1045", "1041", 10, "GigabitEthernet1/4", "", "", "Port")
+	rows[".1.3.6.1.2.1.47.1.3.2.1.2.1045.0"] = oid(".1.3.6.1.2.1.2.2.1.1.9")
 	return rows
 }
 
@@ -165,6 +168,10 @@ func TestCrawlTypesPortHoldingUnrecognizedOpticAsCage(t *testing.T) {
 	require.Contains(t, ifaces, "GigabitEthernet1/3")
 	assert.Equal(t, "SYN-LX-1G", ifaces["GigabitEthernet1/3"].GetModule().GetModuleType().GetModel())
 	assert.Equal(t, "1000base-x-sfp", ifaces["GigabitEthernet1/3"].GetType())
+
+	require.Contains(t, ifaces, "GigabitEthernet1/4")
+	assert.Equal(t, "SYN-MOD-4", ifaces["GigabitEthernet1/4"].GetModule().GetModuleType().GetModel())
+	assert.Equal(t, "1000base-t", ifaces["GigabitEthernet1/4"].GetType(), "a port of the module holding the cage")
 }
 
 // Without transceivers in the payload, the types are what they were.

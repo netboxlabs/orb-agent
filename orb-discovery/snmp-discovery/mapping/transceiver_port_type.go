@@ -37,12 +37,17 @@ var cageTypes = map[string]map[string]string{
 // rate such as the 1.25G of a gigabit SFP is not one.
 var sfpFasterRe = regexp.MustCompile(`(^|[^0-9.])(25|50)G`)
 
+// largerCageRe matches a part number that names a cage larger than an SFP
+// anywhere in it, as one without a known prefix can.
+var largerCageRe = regexp.MustCompile(`QSFP|OSFP|QDD|CFP`)
+
 // pluggableFormFactor returns the form factor a transceiver's part number
 // names, or "" when it names none a port is typed by. QSFP and larger optics,
 // adapters (CVR-) and SFP28 or SFP56 optics name a cage that the rate of one
-// of their interfaces does not. A part number of no known family, or none,
-// names the SFP family: the port holding it is a cage, and up to 10G that
-// cage is most likely an SFP or SFP+.
+// of their interfaces does not. A part number without a known prefix, or
+// none, names the SFP family: the port holding it is a cage, and up to 10G
+// that cage is most likely an SFP or SFP+. One that still names a larger cage,
+// or 25G or 50G, names nothing.
 func pluggableFormFactor(partNumber string) string {
 	pid := strings.ToUpper(strings.TrimSpace(partNumber))
 	switch {
@@ -58,10 +63,10 @@ func pluggableFormFactor(partNumber string) string {
 	case strings.HasPrefix(pid, "XENPAK-"):
 		return formFactorXenpak
 	}
-	if !hasOpticPIDPrefix(pid) {
-		return formFactorSFP
+	if hasOpticPIDPrefix(pid) || largerCageRe.MatchString(pid) || sfpFasterRe.MatchString(pid) {
+		return ""
 	}
-	return ""
+	return formFactorSFP
 }
 
 // transceiverFormFactor returns the form factor model, the part number m is
