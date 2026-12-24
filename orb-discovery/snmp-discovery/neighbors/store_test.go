@@ -1178,13 +1178,15 @@ func TestPutWorkGrowsWithTheRows(t *testing.T) {
 		},
 		{
 			// Half the ports of both devices give one generic text as a name,
-			// and sixteen others each a longer run of its letters, which names
+			// and sixty others each a longer run of its letters, which names
 			// the first half and that port. The rows on the first half give the
-			// sixteen longer texts in turn as their descriptions: sixteen sets of
-			// half the far ports, each read over and over.
-			name: "rows whose descriptions cycle through sixteen texts each naming half the far ports",
+			// sixty longer texts in turn as their descriptions: sixty sets of
+			// half the far ports, each read over and over. Their finds name
+			// about 30 times the far device's interfaces, so a bound on kept
+			// finds below that makes the Put start over again and again.
+			name: "rows whose descriptions cycle through sixty texts each naming half the far ports",
 			put: func(rows int) func() Result {
-				const generic, cycle = "Ethernet Interface", 16
+				const generic, cycle = "Ethernet Interface", 60
 				longer := func(i int) string {
 					return "Ethernet" + string([]byte{'a' + byte(i/26), 'a' + byte(i%26)}) + " Interface"
 				}
@@ -2189,30 +2191,67 @@ func TestSharedDescriptionFindsAnswerAsFreshOnes(t *testing.T) {
 
 // The same over sets of ports that differ a little, on a record whose indexes
 // take more than one digit: a find is shared only by texts that name exactly
-// the same ports.
+// the same ports. Besides near sets drawn at random, sets that a find keyed by
+// less than every interface named would take for one: indexes 256 apart,
+// 65,536 apart, and on both sides of 64, four indexes against four whose sums,
+// sums of squares and sums of cubes are the same, and a text that names
+// nothing against one that names only a unit of a port the record does not
+// send.
 func TestSharedDescriptionFindsAnswerAsFreshOnesOverNearSets(t *testing.T) {
 	const ports = 40
 	rng := rand.New(rand.NewPCG(32, 245))
 	for range 400 {
 		a, b := nearSets(rng, ports)
-		rec := &Record{Names: []string{"sw-b"}, ChassisID: chassisOf("sw-b"), LLDPRead: true}
-		for i := range ports {
-			var alts []string
-			if slices.Contains(a, i) {
-				alts = append(alts, "Uplink")
-			}
-			if slices.Contains(b, i) {
-				alts = append(alts, "Trunk")
-			}
-			rec.Interfaces = append(rec.Interfaces, Interface{Device: "dev-b", Name: fmt.Sprintf("Ethernet%d", i+1), AltNames: alts, Type: "1000base-t"})
+		assertSharedFindsAnswerAsFresh(t, namingSets(ports, a, b, nil), a, b)
+	}
+	for _, sets := range []struct {
+		ports int
+		a, b  []int
+		units []int // units of a port the record does not send
+	}{
+		{ports: 300, a: []int{5, 6}, b: []int{261, 262}},
+		{ports: 65600, a: []int{5, 6}, b: []int{65541, 65542}},
+		{ports: 70, a: []int{63, 64}, b: []int{63, 65}},
+		{ports: 12, a: []int{0, 4, 7, 11}, b: []int{1, 2, 9, 10}},
+		{ports: 12, b: []int{11}, units: []int{11}},
+	} {
+		assertSharedFindsAnswerAsFresh(t, namingSets(sets.ports, sets.a, sets.b, sets.units), sets.a, sets.b)
+	}
+}
+
+// namingSets is a record of sw-b with ports interfaces, of which "Uplink" names
+// those at the indexes in a and "Trunk" those in b. The interfaces at the
+// indexes in units are units of a port the record does not send.
+func namingSets(ports int, a, b, units []int) *Record {
+	rec := &Record{Names: []string{"sw-b"}, ChassisID: chassisOf("sw-b"), LLDPRead: true}
+	for i := range ports {
+		var alts []string
+		if slices.Contains(a, i) {
+			alts = append(alts, "Uplink")
 		}
-		for _, texts := range [][2]string{{"Uplink", "Trunk"}, {"Trunk", "Uplink"}} {
-			m, fresh := newMatcher(NewStore(noParent, Options{})), newMatcher(NewStore(noParent, Options{}))
-			m.namesOther(rec, texts[0], 0)
-			for found := range ports {
-				require.Equal(t, fresh.namesOther(rec, texts[1], found), m.namesOther(rec, texts[1], found),
-					"%q about %s after %q; Uplink names %v, Trunk %v", texts[1], rec.Interfaces[found].Name, texts[0], a, b)
-			}
+		if slices.Contains(b, i) {
+			alts = append(alts, "Trunk")
+		}
+		f := Interface{Device: "dev-b", Name: fmt.Sprintf("Ethernet%d", i+1), AltNames: alts, Type: "1000base-t"}
+		if slices.Contains(units, i) {
+			f.Name, f.Parent, f.Type = fmt.Sprintf("Ethernet%d.100", ports+1), fmt.Sprintf("Ethernet%d", ports+1), "virtual"
+		}
+		rec.Interfaces = append(rec.Interfaces, f)
+	}
+	return rec
+}
+
+// assertSharedFindsAnswerAsFresh checks, each way round, that a matcher which
+// has read one of "Uplink" and "Trunk" says of the other what a fresh one does,
+// about every interface of rec.
+func assertSharedFindsAnswerAsFresh(t *testing.T, rec *Record, a, b []int) {
+	t.Helper()
+	for _, texts := range [][2]string{{"Uplink", "Trunk"}, {"Trunk", "Uplink"}} {
+		m, fresh := newMatcher(NewStore(noParent, Options{})), newMatcher(NewStore(noParent, Options{}))
+		m.namesOther(rec, texts[0], 0)
+		for found := range rec.Interfaces {
+			require.Equal(t, fresh.namesOther(rec, texts[1], found), m.namesOther(rec, texts[1], found),
+				"%q about %s after %q; Uplink names %v, Trunk %v", texts[1], rec.Interfaces[found].Name, texts[0], a, b)
 		}
 	}
 }
