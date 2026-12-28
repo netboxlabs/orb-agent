@@ -366,10 +366,21 @@ func (c *Collector) run(ctx context.Context, target config.Target, opts Options,
 		first = false
 		active := lastActivity(l.snapshot())
 		err := c.runOnce(ctx, target, opts, l)
-		l.update(func(s *TargetStatus) { s.Up = false })
 		if ctx.Err() != nil {
+			// The policy stopped the loop: that says nothing about the target.
+			l.update(func(s *TargetStatus) { s.Up = false })
 			return
 		}
+		// Down and why are one update, made before anything else: target_up's
+		// callback and the status API read the status at any moment, and a
+		// target down with no reason reads as one whose first attempt has not
+		// ended.
+		l.update(func(s *TargetStatus) {
+			s.Up = false
+			if err != nil {
+				s.LastError, s.LastErrorAt, s.Reason = err.Error(), time.Now(), failureReason(ctx, err)
+			}
+		})
 		if lastActivity(l.snapshot()).After(active) {
 			// An attempt that served earns a fresh window: a target that
 			// failed twice at startup must not wait the cap after a day of
@@ -378,8 +389,6 @@ func (c *Collector) run(ctx context.Context, target config.Target, opts Options,
 		}
 		if err != nil {
 			c.logger.Warn("gnmi target loop error", "policy", opts.PolicyName, "host", target.Host, "error", err)
-			reason := failureReason(ctx, err)
-			l.update(func(s *TargetStatus) { s.LastError = err.Error(); s.LastErrorAt = time.Now(); s.Reason = reason })
 		}
 		select {
 		case <-time.After(backoff):

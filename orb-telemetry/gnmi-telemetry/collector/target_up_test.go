@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"testing"
 	"time"
@@ -104,46 +105,68 @@ func TestTargetUpSaysWhyATargetIsDownAndNamesItsNetboxDevice(t *testing.T) {
 	assert.Equal(t, reasonAuthFailed, snap[0].Reason, "the status API says it too")
 }
 
-// A target whose stream ends after serving data, as the collector's consumer
-// sees it, reads as unreachable while it reconnects, and the status API says
-// so.
-func TestATargetWhoseStreamEndsReadsUnreachable(t *testing.T) {
-	// The stream serves its data and its sync, then the target ends it.
-	endsAfterSync := func(ctx context.Context, _ []gnmi.Subscription) (<-chan gnmi.Notification, <-chan error, error) {
-		out := make(chan gnmi.Notification)
-		errs := make(chan error)
-		go func() {
-			defer close(out)
-			defer close(errs)
-			for _, n := range []gnmi.Notification{sample(1, time.Now().UnixNano()), {SyncDone: true}} {
-				select {
-				case out <- n:
-				case <-ctx.Done():
-					return
-				}
+// endsAfterSync is a stream that serves its data and its sync, which the
+// target then ends.
+func endsAfterSync(ctx context.Context, _ []gnmi.Subscription) (<-chan gnmi.Notification, <-chan error, error) {
+	out := make(chan gnmi.Notification)
+	errs := make(chan error)
+	go func() {
+		defer close(out)
+		defer close(errs)
+		for _, n := range []gnmi.Notification{sample(1, time.Now().UnixNano()), {SyncDone: true}} {
+			select {
+			case out <- n:
+			case <-ctx.Done():
+				return
 			}
-		}()
-		return out, errs, nil
-	}
+		}
+	}()
+	return out, errs, nil
+}
+
+// onWarn is a log handler that calls fn for each warning, on the goroutine
+// that logs it.
+type onWarn struct{ fn func(msg string) }
+
+func (h onWarn) Enabled(_ context.Context, l slog.Level) bool { return l >= slog.LevelWarn }
+func (h onWarn) Handle(_ context.Context, r slog.Record) error {
+	h.fn(r.Message)
+	return nil
+}
+func (h onWarn) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h onWarn) WithGroup(string) slog.Handler      { return h }
+
+// A target whose stream ends after serving data reads as unreachable while
+// it reconnects, and is never down without its reason: the status is read as
+// the loop logs the failure, the first thing it does once the target is down.
+func TestATargetWhoseStreamEndsReadsUnreachable(t *testing.T) {
 	sess := &gnmi.FakeSession{
 		Caps:            &gnmi.CapabilitiesResult{Vendor: "Nokia", Encodings: []string{"PROTO"}},
 		SubscribeManyFn: endsAfterSync,
 	}
-	c := New(&gnmi.FakeDialer{Session: sess}, loadStore(t), nil)
-	c.backoffBase = time.Second // the target stays down long enough to be read
+	var c *Collector
+	seen := make(chan []TargetStatus, 1)
+	logger := slog.New(onWarn{func(msg string) {
+		if msg == "gnmi target loop error" {
+			select {
+			case seen <- c.TargetStatuses("p"):
+			default:
+			}
+		}
+	}})
+	c = New(&gnmi.FakeDialer{Session: sess}, loadStore(t), logger)
 	defer c.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	require.NoError(t, c.CollectTarget(ctx, target("10.0.0.1", ""), Options{MetricsInterval: 30 * time.Second, Mode: "on_change", PolicyName: "p"}))
-	var seen []string
-	waitFor(t, 5*time.Second, func() bool {
-		for _, s := range c.TargetStatuses("p") {
-			if !s.Up && s.Reason != "" {
-				seen = append(seen, s.Reason)
-				return true
-			}
-		}
-		return false
-	})
-	assert.Equal(t, []string{reasonUnreachable}, seen)
+	select {
+	case got := <-seen:
+		require.Len(t, got, 1)
+		assert.False(t, got[0].Up)
+		assert.Equal(t, reasonUnreachable, got[0].Reason)
+		assert.Equal(t, gnmi.ErrStreamEnded.Error(), got[0].LastError)
+		assert.False(t, got[0].LastErrorAt.IsZero())
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream's end was never logged")
+	}
 }
