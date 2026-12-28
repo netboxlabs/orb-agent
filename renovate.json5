@@ -54,6 +54,14 @@
       depNameTemplate: 'golangci/golangci-lint',
       datasourceTemplate: 'github-releases',
     },
+    {
+      customType: 'regex',
+      description: 'The pktvisor and opentelemetry-infinity images an agent release bundles, by version and digest, in the env of _agent-release.yaml',
+      managerFilePatterns: ['/^\\.github/workflows/_agent-release\\.yaml$/'],
+      matchStrings: [
+        '# renovate: datasource=(?<datasource>docker) depName=(?<depName>\\S+)\\n\\s+[A-Z_]+: (?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})\\n',
+      ],
+    },
   ],
 
   packageRules: [
@@ -135,6 +143,12 @@
       matchUpdateTypes: ['minor'],
       groupName: null,
       dependencyDashboardApproval: true,
+    },
+    {
+      description: "The images an agent release bundles are ours, so a new version or a rebuild opens its PR without the 7-day hold. Each gets its own chore(deps) PR. Merged, it ships with the next agent release: a bump alone does not start one",
+      matchManagers: ['custom.regex'],
+      matchPackageNames: ['netboxlabs/pktvisor', 'netboxlabs/opentelemetry-infinity'],
+      minimumReleaseAge: null,
     },
     {
       description: 'Release tooling only: semantic-release packages are not shipped, so they do not release',

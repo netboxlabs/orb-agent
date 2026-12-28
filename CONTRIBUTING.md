@@ -16,6 +16,14 @@ pipeline keys off **PR titles** — so titles must follow the convention below.
 - When an agent release does fire, it **aggregates everything**: the release
   notes include every commit since the last `vX.Y.Z` tag — agent changes and any
   interim backend changes — grouped by type and scope.
+- An agent release bundles the `pktvisor` and `opentelemetry-infinity` images
+  pinned by version and digest in the `env` of
+  [`_agent-release.yaml`](.github/workflows/_agent-release.yaml), and a
+  **Bundled images** table at the end of its release notes names both. Renovate
+  opens a `chore(deps)` PR for a new version or a rebuild. Once merged, the bump
+  ships with the next agent release. It doesn't start one by itself, so run the
+  release workflow by hand to ship it sooner. The `orb-agent:develop` image
+  bundles their develop tags instead (`develop-alpine` and `develop`).
 - **Per-backend releases** cut their own version from commits scoped to that
   backend (filtered by `orb-discovery/<backend>/**` or
   `orb-telemetry/<backend>/**`, whichever holds it), tagged
