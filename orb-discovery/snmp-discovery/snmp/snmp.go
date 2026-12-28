@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"iter"
 	"log/slog"
 	"maps"
 	"reflect"
@@ -131,30 +130,37 @@ func NewHost(host string, port uint16, retries int, timeout time.Duration, authe
 // it walked them under WithEveryRow.
 func (s *Host) InPart() []string { return s.inPart }
 
-// Walk walks the SNMP host
-func (s *Host) Walk(ctx context.Context, objectIDs map[string]int) (mapping.ObjectIDValueMap, error) {
+// Walk walks the SNMP host. It reads the tables in no order, except that those
+// of first come ahead of the others.
+func (s *Host) Walk(ctx context.Context, objectIDs map[string]int, first ...string) (mapping.ObjectIDValueMap, error) {
 	s.logger.Info("scanning")
-	return s.walk(ctx, maps.All(objectIDs), true)
+	order := make([]string, 0, len(objectIDs))
+	for _, objectID := range first {
+		if _, asked := objectIDs[objectID]; asked {
+			order = append(order, objectID)
+		}
+	}
+	for objectID := range objectIDs {
+		if !slices.Contains(first, objectID) {
+			order = append(order, objectID)
+		}
+	}
+	return s.walk(ctx, objectIDs, order, true)
 }
 
 // WalkComplete walks like Walk, but a table that ended short (the row cap, a
-// repeated OID, an SNMP error) is an error too: the caller needs every row or
-// none. It reads the tables in the order of their object IDs, so the caller
-// knows which one it read last.
+// repeated OID, an SNMP error) and a value it cannot map are an error too: the
+// caller needs every row or none. It reads the tables in the order of their
+// object IDs, so the caller knows which one it read last. Of those before it,
+// the last one with rows must still have some at the end.
 func (s *Host) WalkComplete(ctx context.Context, objectIDs map[string]int) (mapping.ObjectIDValueMap, error) {
-	inOrder := func(yield func(string, int) bool) {
-		for _, objectID := range slices.Sorted(maps.Keys(objectIDs)) {
-			if !yield(objectID, objectIDs[objectID]) {
-				return
-			}
-		}
-	}
-	return s.walk(WithEveryRow(ctx), inOrder, false)
+	return s.walk(WithEveryRow(ctx), objectIDs, slices.Sorted(maps.Keys(objectIDs)), false)
 }
 
-// walk walks every table of objectIDs. keepShort keeps a table that ended short
-// (see WalkComplete), with a warning; otherwise it fails the walk.
-func (s *Host) walk(ctx context.Context, objectIDs iter.Seq2[string, int], keepShort bool) (mapping.ObjectIDValueMap, error) {
+// walk walks every table of objectIDs, in the given order. keepShort keeps a
+// table that ended short (see WalkComplete), with a warning; otherwise it fails
+// the walk.
+func (s *Host) walk(ctx context.Context, objectIDs map[string]int, order []string, keepShort bool) (mapping.ObjectIDValueMap, error) {
 	snmpClient, err := s.ClientFactory(s.address, s.port, s.retries, s.timeout, s.authentication, s.logger)
 	if err != nil {
 		return nil, err
@@ -178,12 +184,13 @@ func (s *Host) walk(ctx context.Context, objectIDs iter.Seq2[string, int], keepS
 	// than SNMP, and a device missing the tables it lost is not a
 	// discovered device.
 	output := make(mapping.ObjectIDValueMap)
-	for objectID, identifierSize := range objectIDs {
+	var before, last string // the last two tables that had a row
+	for _, objectID := range order {
 		if err := ctx.Err(); err != nil {
 			// The policy stopped waiting: no further table is started.
 			return nil, err
 		}
-		pdu, err := snmpClient.Walk(ctx, objectID, identifierSize)
+		pdu, err := snmpClient.Walk(ctx, objectID, objectIDs[objectID])
 		switch {
 		case err == nil:
 		case ctx.Err() != nil:
@@ -201,16 +208,35 @@ func (s *Host) walk(ctx context.Context, objectIDs iter.Seq2[string, int], keepS
 			s.logger.Warn("error walking object ID", "object_id", objectID, "error", err)
 			return nil, err
 		}
+		if len(pdu) > 0 {
+			before, last = last, objectID
+		}
 		for k, value := range pdu {
 			s.logger.Debug("mapping PDU", "object_id", k, "value", value, "value_type", reflect.TypeOf(value.Value))
 			value, err := MapPDU(value)
 			if err != nil {
 				s.logger.Warn("error mapping PDU", "object_id", k, "error", err)
+				if !keepShort {
+					return nil, err
+				}
 				continue
 			}
 			output[k] = value
 			s.logger.Debug("mapped PDU", "object_id", k, "value", value)
 		}
+	}
+	if keepShort || before == "" {
+		return output, nil
+	}
+	// A MIB can leave the agent during the walk, with the process that serves
+	// it: its tables then have no rows, and no request sees an error.
+	rows, err := snmpClient.Walk(WithMaxRows(ctx, 1, before), before, 1)
+	if len(rows) == 0 {
+		if err == nil {
+			err = fmt.Errorf("%s has no rows left at the end of the walk", before)
+		}
+		s.logger.Warn("error walking object ID", "object_id", before, "error", err)
+		return nil, err
 	}
 	return output, nil
 }

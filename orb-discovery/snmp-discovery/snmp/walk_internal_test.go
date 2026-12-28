@@ -323,6 +323,10 @@ func TestWalkCompleteReadsEveryRowOrNone(t *testing.T) {
 			alter: altered(rows[1], func(reply *gosnmp.SnmpPacket) { reply.Variables = nil }),
 		},
 		{
+			name: "a value of a type no table has", root: table, holds: more, refused: "unhandled SNMP type: Null",
+			alter: altered(rows[1], func(reply *gosnmp.SnmpPacket) { reply.Variables[0].Type = gosnmp.Null }),
+		},
+		{
 			name: "a report for an answer", root: table, holds: more, refused: "walk ended at an SNMP error: a Report with 1 values",
 			alter: altered(rows[1], func(reply *gosnmp.SnmpPacket) { reply.PDUType = gosnmp.Report }),
 		},
@@ -401,6 +405,55 @@ func TestWalkKeepsATableAnsweredWithAnErrorStatus(t *testing.T) {
 				assert.Contains(t, logs.String(), "object_id="+table+" rows=1 error=\"walk ended at an SNMP error: GenErr\"")
 			}
 			assert.Equal(t, warnings, strings.Count(logs.String(), "level=WARN msg=\"table walk ended at an SNMP error; keeping what was collected\""))
+			agent.mu.Lock()
+			defer agent.mu.Unlock()
+			assert.Equal(t, tt.requests, agent.requests)
+		})
+	}
+}
+
+// A MIB can leave the agent during the walk without an error, with the process
+// that serves it: its other tables then look empty. WalkComplete refuses the
+// walk when the last table that had a row, the walk's last one aside, has none
+// at the end. Neighbors that a new process has yet to hear count as gone too.
+func TestWalkCompleteRefusesTablesThatLeftDuringTheWalk(t *testing.T) {
+	const none, local, remote = ".1.0.8802.1.1.2.1.3.1", ".1.0.8802.1.1.2.1.3.7.1.3", ".1.0.8802.1.1.2.1.4.1.1.5"
+	const system, after = ".1.3.6.1.2.1.1.5.0", ".1.3.6.1.2.1.1.6.0"
+	inLocal, inRemote := []string{local + ".1", local + ".2"}, []string{remote + ".0.1.1", remote + ".0.2.1"}
+	gone := []string{system, after}
+	for _, tt := range []struct {
+		name     string
+		holds    []string
+		after    int      // how many requests it answers before it changes, 0 when it does not
+		then     []string // what it holds from there on
+		requests int
+		refused  string
+	}{
+		// Two for a table without rows or one object, three for the others,
+		// and two for the table it reads again.
+		{name: "it stays", holds: slices.Concat(inLocal, inRemote, gone), requests: 12},
+		{name: "a device without it", holds: gone, requests: 8},
+		{name: "after a table", holds: slices.Concat(inLocal, inRemote, gone), after: 5, then: gone, refused: local + " has no rows left at the end of the walk"},
+		{name: "within a table", holds: slices.Concat(inLocal, inRemote, gone), after: 6, then: gone, refused: remote + " has no rows left at the end of the walk"},
+		{name: "within a table, and back without neighbors", holds: slices.Concat(inLocal, inRemote, gone), after: 6, then: slices.Concat(inLocal, gone), refused: remote + " has no rows left at the end of the walk"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			agent := &statusAgent{holds: tt.holds, status: func(a *statusAgent, _ string) gosnmp.SNMPError {
+				if a.requests == tt.after {
+					a.holds = tt.then
+				}
+				return gosnmp.NoError
+			}}
+			host := NewHost("127.0.0.1", agent.start(t), 0, time.Second,
+				&config.Authentication{ProtocolVersion: ProtocolVersion2c, Community: "public"}, slog.New(slog.DiscardHandler), NewClient)
+			got, err := host.WalkComplete(t.Context(), map[string]int{none: 1, local: 1, remote: 3, system: 1})
+			if tt.refused != "" {
+				require.EqualError(t, err, tt.refused)
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tt.holds[:len(tt.holds)-1], slices.Collect(maps.Keys(got)))
 			agent.mu.Lock()
 			defer agent.mu.Unlock()
 			assert.Equal(t, tt.requests, agent.requests)

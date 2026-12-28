@@ -192,7 +192,7 @@ func ParseSNMP(values iter.Seq2[string, string]) SNMPData {
 		}
 		d.Rem = append(d.Rem, row)
 	}
-	slices.SortFunc(d.Rem, func(a, b RemRow) int { return compareIndex(a.Index, b.Index) })
+	slices.SortFunc(d.Rem, func(a, b RemRow) int { return CompareIndex(a.Index, b.Index) })
 	return d
 }
 
@@ -306,9 +306,9 @@ func physAddr(raw string) string {
 	return mac
 }
 
-// compareIndex orders indexes part by part, numerically where both parts are
-// numbers, so the order matches a walk: 0.9.1 before 0.10.1.
-func compareIndex(a, b string) int {
+// CompareIndex orders indexes, or whole object IDs, part by part, numerically
+// where both parts are numbers, so the order matches a walk: 0.9.1 before 0.10.1.
+func CompareIndex(a, b string) int {
 	ap, bp := strings.Split(a, "."), strings.Split(b, ".")
 	for i := 0; i < len(ap) && i < len(bp); i++ {
 		an, aok := atoiStrict(ap[i])

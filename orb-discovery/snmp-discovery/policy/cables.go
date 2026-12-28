@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -34,34 +35,200 @@ const (
 	cablesNotAcceptedMsg  = "cables not accepted"
 	cableStepFailedMsg    = "cable step failed; the device was sent without cables"
 
-	oidSysName = ".1.3.6.1.2.1.1.5.0"
+	oidSysName          = ".1.3.6.1.2.1.1.5.0"
+	oidEntPhysicalClass = ".1.3.6.1.2.1.47.1.1.1.1.5"
 )
 
-// portTables are the tables a port's device, name and type come from.
-var portTables = []string{
-	oidSysName,
-	".1.3.6.1.2.1.2.2.1.2",       // ifDescr
-	".1.3.6.1.2.1.2.2.1.3",       // ifType, which tells a sub-interface from its port
-	".1.3.6.1.2.1.31.1.1.1.1",    // ifName
-	".1.3.6.1.2.1.47.1.1.1.1.4",  // entPhysicalContainedIn, and the rest of what a stack's members come from
-	".1.3.6.1.2.1.47.1.1.1.1.5",  // entPhysicalClass
-	".1.3.6.1.2.1.47.1.1.1.1.6",  // entPhysicalParentRelPos
-	".1.3.6.1.2.1.47.1.1.1.1.7",  // entPhysicalName
-	".1.3.6.1.2.1.47.1.1.1.1.11", // entPhysicalSerialNum
-	".1.3.6.1.2.1.47.1.3.2.1.2",  // entAliasMappingIdentifier
+// portTables are the tables a port's device, name, type, MAC and LLDP port
+// number come from, grouped by what a row of them describes.
+var portTables = []struct {
+	tables  []string
+	inStack string // one more table, which matters only in a stack
+}{
+	{
+		tables: []string{
+			oidEntPhysicalClass,          // which tells a stack
+			".1.3.6.1.2.1.47.1.1.1.1.4",  // entPhysicalContainedIn
+			".1.3.6.1.2.1.47.1.1.1.1.6",  // entPhysicalParentRelPos
+			".1.3.6.1.2.1.47.1.1.1.1.7",  // entPhysicalName
+			".1.3.6.1.2.1.47.1.1.1.1.11", // entPhysicalSerialNum
+		},
+		inStack: ".1.3.6.1.2.1.47.1.3.2.1.2", // entAliasMappingIdentifier
+	},
+	{
+		tables: []string{".1.3.6.1.2.1.17.1.4.1.2"}, // dot1dBasePortIfIndex
+	},
+	{
+		tables: []string{
+			".1.3.6.1.2.1.2.2.1.2",    // ifDescr
+			".1.3.6.1.2.1.2.2.1.3",    // ifType, which tells a sub-interface from its port
+			".1.3.6.1.2.1.2.2.1.6",    // ifPhysAddress
+			".1.3.6.1.2.1.31.1.1.1.1", // ifName
+		},
+	},
 }
 
-// portsReadWhole is false, with a warning, when an SNMP error ended one of
-// portTables. A port could then be sent under another name, or on another
-// member of a stack, and its cable would stay there.
-func portsReadWhole(log *slog.Logger, inPart []string) bool {
-	for _, table := range inPart {
-		if slices.Contains(portTables, table) {
-			log.Warn(neighborReadFailedMsg, "error", fmt.Errorf("an SNMP error ended the walk of %s", table))
-			return false
+// portTablesFirst gives the first table of each group of portTables. The crawl
+// reads these ahead of its others, so a MIB that leaves the agent during the
+// crawl has left rows for tablesInDoubt to see.
+func portTablesFirst() []string {
+	var first []string
+	for _, g := range portTables {
+		first = append(first, g.tables[0])
+	}
+	return first
+}
+
+// tablesInDoubt gives the tables of portTables that may miss rows the device
+// has. An SNMP error ends a table; inPart are those it ended. The exit of the
+// process that serves a MIB ends one too, and no request sees that. Either way
+// the last rows are missing, so a table is in doubt when it lacks the last row
+// of its group, as an error-ended table alone in its group always does. In a
+// stack the map from entities to interfaces always is: no other table has its
+// rows. Of a group without a row the first table is, since the MIB may be back.
+//
+// Some tables never have a row, and a MIB that is gone has none, so one that has
+// some comes first: read again, it tells that the MIB is there. The error is set
+// when a group has none after an SNMP error.
+func tablesInDoubt(oids mapping.ObjectIDValueMap, inPart []string) ([]string, error) {
+	var doubt []string
+	for _, g := range portTables {
+		rows := map[string]map[string]string{}
+		var errored, last string
+		for _, table := range g.tables {
+			rows[table] = rowsOf(oids, table)
+			if slices.Contains(inPart, table) {
+				errored = table
+				continue
+			}
+			for index := range rows[table] {
+				if neighbors.CompareIndex(index, last) > 0 {
+					last = index
+				}
+			}
+		}
+		withRows := slices.IndexFunc(g.tables, func(table string) bool { return len(rows[table]) > 0 })
+		switch {
+		case withRows < 0 && errored != "":
+			return nil, fmt.Errorf("an SNMP error ended %s before its first row", errored)
+		case withRows < 0:
+			doubt = append(doubt, g.tables[0])
+			continue
+		}
+
+		again := slices.DeleteFunc(slices.Clone(g.tables), func(table string) bool {
+			_, reached := rows[table][last]
+			return reached
+		})
+		if g.inStack != "" && chassisIn(rows[oidEntPhysicalClass]) > 1 {
+			again = append(again, g.inStack)
+			rows[g.inStack] = rowsOf(oids, g.inStack)
+		}
+		slices.SortStableFunc(again, func(a, b string) int { return cmp.Compare(len(rows[b]), len(rows[a])) })
+		if len(again) > 0 && len(rows[again[0]]) == 0 {
+			again = slices.Insert(again, 0, g.tables[withRows])
+		}
+		doubt = append(doubt, again...)
+	}
+	return doubt, nil
+}
+
+// rowsOf gives the values of one table by row.
+func rowsOf(oids mapping.ObjectIDValueMap, table string) map[string]string {
+	rows := map[string]string{}
+	for oid, v := range oids {
+		if index, in := strings.CutPrefix(oid, table+"."); in {
+			rows[index] = v.Value
 		}
 	}
-	return true
+	return rows
+}
+
+// chassisIn counts the chassis among the rows of entPhysicalClass.
+func chassisIn(classes map[string]string) int {
+	n := 0
+	for _, class := range classes {
+		if strings.TrimSpace(class) == "3" {
+			n++
+		}
+	}
+	return n
+}
+
+// portsReadWhole is false, with a warning, when the crawl may miss rows of
+// portTables: a port could then be sent under another name, or on another member
+// of a stack, and its cable would stay there. It reads the tables in doubt
+// again: the same rows twice are what the device gives. err is set only when the
+// policy stopped.
+func (r *Runner) portsReadWhole(ctx context.Context, log *slog.Logger, host *snmp.Host, oids mapping.ObjectIDValueMap) (whole bool, err error) {
+	doubt, failed := tablesInDoubt(oids, host.InPart())
+	if failed == nil && len(doubt) > 0 {
+		res, err := r.walkAside(ctx, log, func(ctx context.Context) (mapping.ObjectIDValueMap, error) {
+			again := mapping.ObjectIDValueMap{}
+			for _, table := range doubt {
+				rows, err := host.WalkComplete(ctx, map[string]int{table: 1})
+				if err != nil {
+					return nil, fmt.Errorf("a second read of %s: %w", table, err)
+				}
+				maps.Copy(again, rows)
+			}
+			return again, nil
+		})
+		if err != nil {
+			return false, err
+		}
+		failed = res.err
+		for _, table := range doubt {
+			if failed == nil && !maps.Equal(rowsOf(oids, table), rowsOf(res.oids, table)) {
+				failed = fmt.Errorf("a second read of %s gave other rows", table)
+			}
+		}
+	}
+	if failed != nil {
+		warnFailed(log, neighborReadFailedMsg, failed)
+	}
+	return failed == nil, nil
+}
+
+// walkAside runs a walk the device does not depend on, with half the time left:
+// a device slow to answer it still leaves the crawl time to send what it already
+// read. err is set only when the policy stopped.
+func (r *Runner) walkAside(ctx context.Context, log *slog.Logger, walk func(context.Context) (mapping.ObjectIDValueMap, error)) (res walkResult, err error) {
+	walkCtx := ctx
+	if deadline, has := ctx.Deadline(); has {
+		var cancel context.CancelFunc
+		walkCtx, cancel = context.WithTimeout(ctx, time.Until(deadline)/2)
+		defer cancel()
+	}
+
+	handoff := newWalkHandoff(log)
+	startWalk(func() {
+		defer sendWalkPanic(handoff)
+		out, err := walk(walkCtx)
+		handoff.deliver(walkResult{out, err})
+	})
+
+	select {
+	case <-walkCtx.Done():
+		handoff.abandon()
+		res.err = context.Cause(walkCtx)
+	case res = <-handoff.ch:
+	}
+	if r.ctx.Err() != nil {
+		handoff.logUnread(res)
+		return walkResult{}, context.Cause(r.ctx)
+	}
+	return res, nil
+}
+
+// warnFailed logs err as a warning, with its stack when it is a panic.
+func warnFailed(log *slog.Logger, msg string, err error) {
+	args := []any{"error", err}
+	var p *panicError
+	if errors.As(err, &p) {
+		args = append(args, "stack", string(p.stack))
+	}
+	log.Warn(msg, args...)
 }
 
 // neighborRead is what a crawl hands to the cable step.
@@ -79,47 +246,18 @@ type neighborRead struct {
 // the tables could not be read whole or another device answered. err is set
 // only when the policy stopped.
 func (r *Runner) walkNeighbors(ctx context.Context, log *slog.Logger, host *snmp.Host, sysName string) (values mapping.ObjectIDValueMap, ok bool, err error) {
-	// Half the time left, so a device slow to answer LLDP still leaves the
-	// crawl time to send what it already read.
-	walkCtx := ctx
-	if deadline, has := ctx.Deadline(); has {
-		var cancel context.CancelFunc
-		walkCtx, cancel = context.WithTimeout(ctx, time.Until(deadline)/2)
-		defer cancel()
-	}
-
-	handoff := newWalkHandoff(log)
-	startWalk(func() {
-		defer sendWalkPanic(handoff)
-		out, err := host.WalkComplete(snmp.WithMaxRows(walkCtx, neighbors.MaxRemoteRows+1, neighbors.RemoteTable), neighbors.LLDPObjectIDs())
-		handoff.deliver(walkResult{out, err})
+	res, err := r.walkAside(ctx, log, func(ctx context.Context) (mapping.ObjectIDValueMap, error) {
+		return host.WalkComplete(snmp.WithMaxRows(ctx, neighbors.MaxRemoteRows+1, neighbors.RemoteTable), neighbors.LLDPObjectIDs())
 	})
-
-	var res walkResult
-	select {
-	case <-walkCtx.Done():
-		handoff.abandon()
-		res.err = context.Cause(walkCtx)
-	case res = <-handoff.ch:
-	}
-
-	var walkPanic *panicError
-	panicked := errors.As(res.err, &walkPanic)
-	if panicked {
-		log.Warn(neighborWalkFailedMsg, "error", walkPanic, "stack", string(walkPanic.stack))
-	}
-	if r.ctx.Err() != nil {
-		return nil, false, context.Cause(r.ctx)
-	}
 	switch {
-	case panicked:
-		return nil, false, nil
+	case err != nil:
+		return nil, false, err
 	case errors.Is(res.err, snmp.ErrWalkCapped):
 		// Only a remote table past the limit ends at this walk's row cap.
 		log.Warn(neighborOverLimitMsg, "rows", neighbors.MaxRemoteRows+1, "limit", neighbors.MaxRemoteRows)
 		return nil, false, nil
 	case res.err != nil:
-		log.Warn(neighborWalkFailedMsg, "error", res.err)
+		warnFailed(log, neighborWalkFailedMsg, res.err)
 		return nil, false, nil
 	}
 	// Two devices can answer one address, such as a gateway address a pair

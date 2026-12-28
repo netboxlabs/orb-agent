@@ -8,8 +8,10 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -927,6 +929,31 @@ func TestHostWalkCompleteRefusesShortTables(t *testing.T) {
 		assert.Len(t, complete, 2)
 		assert.Equal(t, walked, complete)
 	})
+}
+
+// Walk reads the tables it is told to read first ahead of the others, and each
+// of its tables once. One it was not given to walk is not read.
+func TestHostWalkReadsTheseTablesFirst(t *testing.T) {
+	objects := map[string]int{}
+	for i := range 40 {
+		objects[fmt.Sprintf(".1.3.6.1.2.1.%d", i)] = i
+	}
+	var asked []string
+	mockWalker := &MockSNMP{}
+	mockWalker.On("Connect").Return(nil)
+	mockWalker.On("Close").Return(nil)
+	mockWalker.On("Walk", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		asked = append(asked, args.String(0))
+		assert.Equal(t, objects[args.String(0)], args.Int(1), "the index size of %s", args.String(0))
+	}).Return(map[string]snmp.PDU{}, nil)
+	host := snmp.NewHost("192.0.2.1", 161, 1, time.Second, nil, slog.New(slog.DiscardHandler), func(_ string, _ uint16, _ int, _ time.Duration, _ *config.Authentication, _ *slog.Logger) (snmp.Walker, error) {
+		return mockWalker, nil
+	})
+
+	_, err := host.Walk(context.Background(), objects, ".1.3.6.1.2.1.23", ".1.3.6.1.2.1.99", ".1.3.6.1.2.1.7")
+	require.NoError(t, err)
+	assert.ElementsMatch(t, slices.Collect(maps.Keys(objects)), asked)
+	assert.Equal(t, []string{".1.3.6.1.2.1.23", ".1.3.6.1.2.1.7"}, asked[:2])
 }
 
 // WalkComplete reads its tables in the order of their object IDs, so its caller

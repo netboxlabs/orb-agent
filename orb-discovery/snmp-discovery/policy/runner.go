@@ -1081,7 +1081,7 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 	generic := newWalkHandoff(log)
 	startWalk(func() {
 		defer sendWalkPanic(generic)
-		oids, err := host.Walk(walkCtx, genericOIDs)
+		oids, err := host.Walk(walkCtx, genericOIDs, portTablesFirst()...)
 		generic.deliver(walkResult{oids, err})
 	})
 
@@ -1168,7 +1168,12 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 	// device, so only a stopped policy ends the crawl here.
 	var lldp mapping.ObjectIDValueMap
 	var lldpWalked bool
-	cables = cables && portsReadWhole(log, host.InPart())
+	if cables {
+		cables, err = r.portsReadWhole(ctx, log, host, oids)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
 	if cables {
 		lldp, lldpWalked, err = r.walkNeighbors(ctx, log, host, oids[oidSysName].Value)
 		if err != nil {
