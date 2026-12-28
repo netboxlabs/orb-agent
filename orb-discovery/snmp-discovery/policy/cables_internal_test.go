@@ -1198,6 +1198,48 @@ func TestUnreadNeighborDataStillGivesAFarEnd(t *testing.T) {
 	assert.Equal(t, neighbors.WhyFarDeviceNotRead, lines[0]["why"])
 }
 
+// A port the device gives no name is sent as "unknown", as every other one of
+// the device is, now or on a later read. No cable goes there, whichever end
+// reports it. The MAC of such a port still proves the device, as it does here
+// when sw-a serves no LLDP data.
+func TestAPortWithoutANameGetsNoCable(t *testing.T) {
+	byMAC := lldpID{subtype: neighbors.PortSubtypeMAC, value: rawMAC(macA1)}
+	for _, tc := range []struct {
+		chassis string // sw-a's own chassis ID, "" when it serves no LLDP data
+		cables  int
+		reasons map[string]string
+	}{
+		{macA1, 2, map[string]string{hostA + "/" + mapping.DefaultInterfaceName: "local_port_not_sent", hostB + "/Ethernet7": "port_not_found"}},
+		{"", 1, map[string]string{hostB + "/Ethernet7": "port_not_found"}},
+	} {
+		lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{
+			hostA: lldpAgent("sw-a", tc.chassis,
+				lldpPort{ifIndex: 1, mac: macA1, portID: byMAC, hears: []lldpHeard{heard("sw-b", chassisB, "Ethernet7")}},
+				lldpPort{ifIndex: 2, name: "Ethernet2", mac: "00:00:5e:00:53:12", hears: []lldpHeard{heard("sw-b", chassisB, "Ethernet8")}}),
+			hostB: lldpAgent("sw-b", chassisB,
+				lldpPort{ifIndex: 7, name: "Ethernet7", mac: macB7, hears: []lldpHeard{{chassis: lldpID{value: macA1}, port: byMAC, sysName: "sw-a"}}},
+				lldpPort{ifIndex: 8, name: "Ethernet8", mac: "00:00:5e:00:53:28", hears: []lldpHeard{heard("sw-a", macA1, "Ethernet2")}}),
+		})
+		lab.read(0)
+		lab.read(1)
+		var names []string
+		for _, e := range lab.client.recorded()[0] {
+			if iface, ok := e.(*diode.Interface); ok {
+				names = append(names, iface.GetName())
+			}
+		}
+		assert.ElementsMatch(t, []string{mapping.DefaultInterfaceName, "Ethernet2"}, names)
+
+		lab.pause()
+		cables := cablesIn(lab.client.recorded()...)
+		assert.Len(t, cables, tc.cables)
+		for _, c := range cables {
+			assert.Equal(t, [2]string{"sw-a/Ethernet2", "sw-b/Ethernet8"}, endNames(t, c))
+		}
+		assert.Equal(t, tc.reasons, noCableReasons(t, lab.logs))
+	}
+}
+
 // A routed port rides nested in its address, or alone in its place, and still
 // gets a cable; its end carries no parent and no primary IP.
 func TestRoutedPortGetsACable(t *testing.T) {

@@ -328,6 +328,11 @@ func recordInterface(iface *diode.Interface, walked neighbors.WalkedInterface, u
 	}
 
 	f = neighbors.Interface{Device: key, Name: iface.GetName(), Type: iface.GetType(), MAC: walked.MAC}
+	if f.Name == mapping.DefaultInterfaceName {
+		// Any interface without a name goes by this one, so it is no port of
+		// the device a cable could stay on.
+		f.Type = "virtual"
+	}
 	if iface.Parent != nil {
 		f.Parent = iface.Parent.GetName()
 	}
