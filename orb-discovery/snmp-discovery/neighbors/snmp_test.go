@@ -3,6 +3,7 @@ package neighbors
 import (
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -156,6 +157,58 @@ func TestParseSNMPTrimMatchesMapper(t *testing.T) {
 		"\vx\f":          "\vx\f",
 	} {
 		assert.Equal(t, want, trimText(in), "%q", in)
+	}
+}
+
+// Some agents send an ID with the NUL that ends its text as a C string. It is
+// no part of the ID, so the ID reads as one sent without it. Bytes that are not
+// text, or that may be a MAC, stay as they came.
+func TestParseSNMPDropsTheNULThatEndsAnID(t *testing.T) {
+	const noSubtype = 0
+	kinds := []struct {
+		name           string
+		subtype, value string // the columns
+		macSubtype     int
+		parsed         func(d SNMPData) *ID
+	}{
+		{"own chassis ID", lldpLoc + "1.0", lldpLoc + "2.0", ChassisSubtypeMAC, func(d SNMPData) *ID { return d.LocChassis }},
+		{"own port ID", lldpLoc + "7.1.2.5", lldpLoc + "7.1.3.5", PortSubtypeMAC, func(d SNMPData) *ID {
+			id := d.LocPorts[5]
+			return &id
+		}},
+		{"heard chassis ID", lldpRem + "4.0.5.1", lldpRem + "5.0.5.1", ChassisSubtypeMAC, func(d SNMPData) *ID { return d.Rem[0].Chassis }},
+		{"heard port ID", lldpRem + "6.0.5.1", lldpRem + "7.0.5.1", PortSubtypeMAC, func(d SNMPData) *ID { return d.Rem[0].Port }},
+	}
+	for _, k := range kinds {
+		for _, tc := range []struct {
+			name     string
+			subtype  int
+			in, want string
+		}{
+			{"a locally assigned text", 7, "1/25\x00", "1/25"},
+			{"a text of six bytes", 7, "Eth12\x00", "Eth12"},
+			{"a text with a space", 7, "port 1\x00", "port 1"},
+			{"a text without a subtype", noSubtype, "Ethernet1\x00", "Ethernet1"},
+			{"the text of a MAC", k.macSubtype, "00:00:5e:00:53:01\x00", "00:00:5e:00:53:01"},
+			{"a text without a NUL", 7, "1/25", "1/25"},
+
+			{"a MAC of text and a NUL", k.macSubtype, "ABCDE\x00", "ABCDE\x00"},
+			{"six bytes without a subtype", noSubtype, "ABCDE\x00", "ABCDE\x00"},
+			{"seven bytes that are no MAC", k.macSubtype, "Eth1/1\x00", "Eth1/1\x00"},
+			{"a number in four bytes", 7, "1\x00\x00\x00", "1\x00\x00\x00"},
+			{"a NUL inside", 7, "1\x0025\x00", "1\x0025\x00"},
+			{"a byte that is no text", 7, "1/25\x01\x00", "1/25\x01\x00"},
+			{"bytes that are not UTF-8", 7, "1/25\xff\x00", "1/25\xff\x00"},
+			{"a NUL alone", 7, "\x00", "\x00"},
+		} {
+			t.Run(k.name+"/"+tc.name, func(t *testing.T) {
+				in := map[string]string{k.value: tc.in}
+				if tc.subtype != noSubtype {
+					in[k.subtype] = strconv.Itoa(tc.subtype)
+				}
+				assert.Equal(t, &ID{tc.subtype, tc.want}, k.parsed(ParseSNMP(maps.All(in))))
+			})
+		}
 	}
 }
 

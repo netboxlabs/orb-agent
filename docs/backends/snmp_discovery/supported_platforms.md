@@ -124,6 +124,7 @@ Cables (`discover_cables`) come from LLDP-MIB: `lldpLocChassisId`, `lldpLocPortT
 * A device that hides LLDP-MIB can still be the far end of a link that another device finds by name.
 * An LLDP local port number whose own port ID names no interface, by name or by MAC, is placed only where the device's other ports prove the numbering, and not where two proven numberings disagree on it; on a device whose `sysObjectID` is under `1.3.6.1.4.1.2636` the number is read as the ifIndex.
 * A device that returns no `lldpLocPortTable`, and whose `sysObjectID` is not under `1.3.6.1.4.1.2636`, places none of the neighbors it reports, since nothing proves how its numbers read. Its neighbors are counted as `local_port_not_sent`, and it gets cables only from what the other end reports.
+* Some LLDP agents send a chassis or port ID with the NUL that ends its text as a C string, and others do not. One NUL after text is left out of the ID.
 * LLDP-V2-MIB is not read.
 
 ## Interface ↔ VLAN associations

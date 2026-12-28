@@ -83,7 +83,9 @@ func (d SNMPData) LLDPAnswered() bool {
 // idParts is an ID read as two columns, either of which may be missing.
 type idParts struct{ subtype, value string }
 
-func (p idParts) id() *ID {
+// id is the ID the columns give, or nil when they give none. macSubtype is the
+// subtype of a MAC address.
+func (p idParts) id(macSubtype int) *ID {
 	if p.value == "" {
 		return nil
 	}
@@ -95,7 +97,8 @@ func (p idParts) id() *ID {
 		}
 		sub = n
 	}
-	return &ID{Subtype: sub, Value: p.value}
+	id := ID{Subtype: sub, Value: p.value}.withoutFinalNUL(macSubtype)
+	return &id
 }
 
 type remParts struct {
@@ -155,17 +158,17 @@ func ParseSNMP(values iter.Seq2[string, string]) SNMPData {
 		parseInterface(&d, oid, val)
 	}
 
-	d.LocChassis = locChassis.id()
+	d.LocChassis = locChassis.id(ChassisSubtypeMAC)
 	for num, p := range locPorts {
-		if id := p.id(); id != nil {
+		if id := p.id(PortSubtypeMAC); id != nil {
 			d.LocPorts[num] = *id
 		}
 	}
 	for idx, p := range rem {
 		row := RemRow{
 			Index:    idx,
-			Chassis:  p.chassis.id(),
-			Port:     p.port.id(),
+			Chassis:  p.chassis.id(ChassisSubtypeMAC),
+			Port:     p.port.id(PortSubtypeMAC),
 			PortDesc: p.portDesc,
 			SysName:  p.sysNam,
 		}

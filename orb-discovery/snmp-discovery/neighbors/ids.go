@@ -11,7 +11,7 @@ import (
 // ID is an LLDP chassis or port ID. Subtype is 0 when the source gave none.
 type ID struct {
 	Subtype int
-	Value   string // as received: text, or raw bytes held in a string
+	Value   string // as received, less a NUL that ends text: text, or raw bytes held in a string
 }
 
 // LLDP ID subtypes the matcher relies on.
@@ -132,13 +132,41 @@ func SameID(a, b ID, macSubtype int) bool {
 	return a.Value == b.Value
 }
 
+// withoutFinalNUL drops the NUL that ends the text of an ID as a C string: some
+// agents send it and others do not. It drops one, since a number held in
+// several bytes can end in more. Bytes that may be a MAC stay: under macSubtype
+// only the text of a MAC loses it, and six bytes without a subtype keep it.
+func (id ID) withoutFinalNUL(macSubtype int) ID {
+	text, ended := strings.CutSuffix(id.Value, "\x00")
+	if !ended || text == "" || !printable(text) {
+		return id
+	}
+	switch id.Subtype {
+	case macSubtype:
+		if _, ok := MACFromText(text); !ok {
+			return id
+		}
+	case 0:
+		if len(id.Value) == 6 {
+			return id
+		}
+	}
+	id.Value = text
+	return id
+}
+
+// printable reports whether s is valid UTF-8 whose every character prints.
+func printable(s string) bool {
+	return utf8.ValidString(s) && strings.IndexFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) < 0
+}
+
 // Text renders the ID for logs: a MAC as 12 hex digits, printable text as is,
 // anything else as hex.
 func (id ID) Text(macSubtype int) string {
 	if mac, ok := id.MAC(macSubtype); ok {
 		return mac
 	}
-	if utf8.ValidString(id.Value) && strings.IndexFunc(id.Value, func(r rune) bool { return !unicode.IsPrint(r) }) < 0 {
+	if printable(id.Value) {
 		return id.Value
 	}
 	return hex.EncodeToString([]byte(id.Value))
