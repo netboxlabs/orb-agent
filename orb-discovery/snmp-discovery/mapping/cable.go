@@ -31,6 +31,10 @@ func CableEnd(iface *diode.Interface) *diode.Interface {
 // A device name is unique per site and tenant, and a tenant name per group:
 // a grouped and an ungrouped tenant of one name can be two NetBox tenants, so
 // the group is part of the key. Each part is taken as Diode reads it, trimmed.
+// The name key ignores case: NetBox takes device names that differ only in
+// case as one device, and Diode finds a site, tenant or group written in
+// another case by the slug it makes of the name. NetBox tells asset tags
+// apart by case.
 func DeviceKey(d *diode.Device) string {
 	if d == nil {
 		return ""
@@ -53,7 +57,7 @@ func DeviceKey(d *diode.Device) string {
 		if group != "" {
 			key += "\x00" + group
 		}
-		return key
+		return strings.ToLower(key)
 	}
 	if tag := nonBlank(d.AssetTag); tag != "" {
 		return "tag:" + tag

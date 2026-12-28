@@ -129,6 +129,23 @@ func TestDeviceKey(t *testing.T) {
 		assert.Empty(t, DeviceKey(&diode.Device{Name: diode.String("\x1f")}))
 	})
 
+	// NetBox takes device names that differ only in case as one device, and
+	// Diode finds a site, tenant or group written in another case by the slug
+	// it makes of the name. NetBox tells asset tags apart by case.
+	t.Run("text that differs only in case", func(t *testing.T) {
+		grouped := func(name, site, tenant, group string) *diode.Device {
+			d := named(name, site, tenant)
+			d.Tenant.Group = &diode.TenantGroup{Name: diode.String(group)}
+			return d
+		}
+		assert.Equal(t, DeviceKey(base), DeviceKey(named("SW-A", "site-1", "tenant-1")))
+		assert.Equal(t, DeviceKey(base), DeviceKey(named("sw-a", "Site-1", "TENANT-1")))
+		assert.Equal(t, DeviceKey(grouped("sw-a", "site-1", "tenant-1", "group-1")), DeviceKey(grouped("sw-a", "site-1", "tenant-1", "GROUP-1")))
+		assert.Equal(t, DeviceKey(named("ärger", "site-1", "")), DeviceKey(named("ÄRGER", "site-1", "")), "letters past ASCII")
+		assert.NotEqual(t, DeviceKey(base), DeviceKey(named("sw-a2", "site-1", "tenant-1")))
+		assert.NotEqual(t, DeviceKey(&diode.Device{AssetTag: diode.String("tag-1")}), DeviceKey(&diode.Device{AssetTag: diode.String("TAG-1")}))
+	})
+
 	t.Run("same asset tag, different names", func(t *testing.T) {
 		a := named("sw-a", "site-1", "")
 		a.AssetTag = diode.String("tag-1")
