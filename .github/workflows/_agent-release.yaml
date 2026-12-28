@@ -95,6 +95,8 @@ jobs:
     steps:
       - run: echo "The new release version is ${{ needs.get-next-version.outputs.new-release-version }} commit ${{ needs.get-next-version.outputs.short-sha }}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # A rebuild moves a tag before its Renovate PR merges. The release still
       # ships the pinned digest, so a moved tag only warns.
       - name: Check the bundled images
@@ -243,7 +245,7 @@ jobs:
           set -euo pipefail
           notes="$RUNNER_TEMP/notes.md"
           if ! gh release view "$TAG" --json body --jq .body > "$notes"; then
-            echo "::error::there is no $TAG release to add the bundled images to: the Release step's log says why semantic-release published none"
+            echo "::error::could not read the $TAG release; if semantic-release published none, the Release step's log says why"
             exit 1
           fi
           if grep -qx '### Bundled images' "$notes"; then

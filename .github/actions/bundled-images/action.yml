@@ -1,20 +1,32 @@
 name: Bundled images
 description: >-
   Read the images an agent release bundles from the renovate-annotated env of
-  _agent-release.yaml, check that each pinned tag still names its pinned
-  digest, and output them as docker build-args.
+  _agent-release.yaml, check that pinned tags still name their pinned digests,
+  and output the pins as docker build-args.
 
 inputs:
+  base:
+    description: >-
+      A git revision to compare the pins with, such as a pull request's base.
+      When set, only the pins that differ from it are checked, and the step
+      outputs changed=false with no build-args when none differ. When empty,
+      every pin is checked.
+    required: false
+    default: ''
   moved:
     description: >-
-      How to report a tag that no longer names its pinned digest, or that cannot
-      be resolved: "error" fails the step, "warning" only annotates the run.
+      How to report a checked tag that no longer names its pinned digest, or
+      that cannot be resolved: "error" fails the step, "warning" only annotates
+      the run.
     required: false
     default: error
 
 outputs:
+  changed:
+    description: '"true" when base is empty or a pin differs from it, otherwise "false".'
+    value: ${{ steps.read.outputs.changed }}
   build-args:
-    description: One NAME=tag@digest line per pin, such as PKTVISOR_TAG=5.0.0-alpine@sha256:….
+    description: One NAME=tag@digest line per pin, such as PKTVISOR_TAG=5.0.0-alpine@sha256:…, when changed is true.
     value: ${{ steps.read.outputs.build-args }}
 
 runs:
@@ -24,7 +36,8 @@ runs:
       id: read
       shell: bash
       env:
-        FILE: ${{ github.workspace }}/.github/workflows/_agent-release.yaml
+        FILE: .github/workflows/_agent-release.yaml
+        BASE: ${{ inputs.base }}
         MOVED: ${{ inputs.moved }}
       run: |
         set -euo pipefail
@@ -33,19 +46,31 @@ runs:
           exit 1
         fi
         # Each pin is the env line right after its "# renovate:" comment, which
-        # names the image.
-        pins=$(awk '
-          /# renovate: datasource=docker depName=/ { dep = $NF; sub(/^depName=/, "", dep); next }
-          dep != "" && $1 ~ /^[A-Z_]+:$/ { name = $1; sub(/:$/, "", name); print dep, name, $2 }
-          { dep = "" }
-        ' "$FILE")
+        # names the image. Prints "image NAME tag@digest" per pin.
+        read_pins() {
+          awk '
+            /# renovate: datasource=docker depName=/ { dep = $NF; sub(/^depName=/, "", dep); next }
+            dep != "" && $1 ~ /^[A-Z_]+:$/ { name = $1; sub(/:$/, "", name); print dep, name, $2 }
+            { dep = "" }
+          '
+        }
+        pins=$(read_pins < "$GITHUB_WORKSPACE/$FILE")
         if [ -z "$pins" ]; then
           echo "::error::no renovate-annotated image pins in $FILE"
           exit 1
         fi
+        check=$pins
+        if [ -n "$BASE" ]; then
+          # A file missing at the base has no pins there, so every pin is new.
+          base_pins=$(git -C "$GITHUB_WORKSPACE" show "$BASE:$FILE" 2>/dev/null | read_pins || true)
+          check=$(grep -vxF -f <(printf '%s\n' "$base_pins") <<< "$pins" || true)
+          if [ -z "$check" ]; then
+            echo "No pin differs from $BASE"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+        fi
         failed=0
-        args=""
-        summary=$'| Image | Version | Digest |\n| --- | --- | --- |\n'
         while read -r image name ref; do
           tag=${ref%@*}
           pinned=${ref#*@}
@@ -60,11 +85,16 @@ runs:
             echo "::$MOVED::$name pins $image:$tag at $pinned, but that tag is now $got"
             [ "$MOVED" = warning ] || failed=1
           fi
+        done <<< "$check"
+        args=""
+        summary=$'| Image | Version | Digest |\n| --- | --- | --- |\n'
+        while read -r image name ref; do
           args+="$name=$ref"$'\n'
-          summary+="| \`$image\` | \`$tag\` | \`$pinned\` |"$'\n'
+          summary+="| \`$image\` | \`${ref%@*}\` | \`${ref#*@}\` |"$'\n'
         done <<< "$pins"
         printf '## Bundled images\n\n%s' "$summary" >> "$GITHUB_STEP_SUMMARY"
         {
+          echo "changed=true"
           echo 'build-args<<BUILD_ARGS_EOF'
           printf '%s' "$args"
           echo 'BUILD_ARGS_EOF'
