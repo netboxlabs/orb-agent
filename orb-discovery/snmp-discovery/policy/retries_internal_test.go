@@ -72,7 +72,7 @@ func TestCrawlRetries(t *testing.T) {
 			r, _ := newPolicyRunner(t, retriesPolicy(tc.line), agents.dial, &recordingClient{}, discardLogger())
 			target := config.Target{Host: "192.0.2.1", Port: 161}
 
-			_, _, err := r.queryTarget(context.Background(), 0, target)
+			_, _, _, err := r.queryTarget(context.Background(), 0, target)
 			require.NoError(t, err)
 			require.True(t, r.probeTarget(context.Background(), target))
 
