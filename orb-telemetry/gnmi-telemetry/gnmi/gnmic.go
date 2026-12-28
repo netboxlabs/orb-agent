@@ -785,7 +785,7 @@ func (s *gnmicSession) SubscribeMany(ctx context.Context, subs []Subscription) (
 					return
 				case <-dumpDue:
 					if delivered {
-						end(errors.New("the initial dump of a stream stalled before its sync response"))
+						end(ErrStreamStalled)
 					} else {
 						end(fmt.Errorf("%w: a stream sent nothing within the probe deadline", ErrStreamSilent))
 					}
@@ -822,7 +822,7 @@ func (s *gnmicSession) SubscribeMany(ctx context.Context, subs []Subscription) (
 							end(fmt.Errorf("%w: stream closed", ErrStreamSilent))
 							return
 						}
-						end(errors.New("a stream of the attempt ended"))
+						end(ErrStreamEnded)
 						return
 					}
 					if !synced {
