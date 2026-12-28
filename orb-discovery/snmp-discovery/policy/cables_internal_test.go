@@ -508,8 +508,8 @@ func (w *sharedAddress) Connect() error {
 // What another device than the one the crawl read heard is no neighbor data of
 // this one: the walk failed, whichever of its tables the other one answered.
 func TestQueryTargetNeighborsOfAnotherDeviceAreNotRead(t *testing.T) {
-	unnamed := func() map[string]snmp.PDU {
-		return lldpAgent("", chassisA, ethernet1(hearsSwB))
+	named := func(sysName string) map[string]snmp.PDU {
+		return lldpAgent(sysName, chassisA, ethernet1(hearsSwB))
 	}
 	takenOver := func(after string) func(w *sharedAddress) {
 		return func(w *sharedAddress) {
@@ -523,11 +523,14 @@ func TestQueryTargetNeighborsOfAnotherDeviceAreNotRead(t *testing.T) {
 		wantError   string // empty when the neighbors are read
 	}{
 		{name: "one device", crawl: swA(), walk: swA()},
-		{name: "one device that gives no name", crawl: unnamed(), walk: unnamed()},
+		{name: "one device that gives no name", crawl: named(""), walk: named("")},
+		{name: "one device with spaces around its name", crawl: named(" sw-a "), walk: named(" sw-a ")},
 		{name: "another device", crawl: swA(), walk: silentSwB(), wantError: `another device answered: sysName "sw-b" after "sw-a"`},
-		{name: "one that gives no name", crawl: swA(), walk: unnamed(), wantError: `another device answered: sysName "" after "sw-a"`},
-		{name: "one after a device that gives no name", crawl: unnamed(), walk: swA(), wantError: `another device answered: sysName "sw-a" after ""`},
-		{name: "a name that differs in case", crawl: swA(), walk: lldpAgent("SW-A", chassisB, ethernet1(hearsSwB)), wantError: `another device answered: sysName "SW-A" after "sw-a"`},
+		{name: "one that gives no name", crawl: swA(), walk: named(""), wantError: `another device answered: sysName "" after "sw-a"`},
+		{name: "one after a device that gives no name", crawl: named(""), walk: swA(), wantError: `another device answered: sysName "sw-a" after ""`},
+		{name: "a name that differs in case", crawl: swA(), walk: named("SW-A"), wantError: `another device answered: sysName "SW-A" after "sw-a"`},
+		{name: "a name that differs in a space", crawl: swA(), walk: named("sw-a "), wantError: `another device answered: sysName "sw-a " after "sw-a"`},
+		{name: "a name that differs in its domain", crawl: named("fw.east.example"), walk: named("fw.west.example"), wantError: `another device answered: sysName "fw.west.example" after "fw.east.example"`},
 		{name: "one that took over after the first table", crawl: swA(), walk: swA(), during: takenOver(oidLLDPLocal + "1"), wantError: `another device answered: sysName "sw-b" after "sw-a"`},
 		{name: "one that took over after the last table", crawl: swA(), walk: swA(), during: takenOver(oidLLDPRemote + "9"), wantError: `another device answered: sysName "sw-b" after "sw-a"`},
 	} {

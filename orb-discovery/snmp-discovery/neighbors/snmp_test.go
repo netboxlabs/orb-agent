@@ -188,8 +188,10 @@ func TestParseSNMPDropsTheNULThatEndsAnID(t *testing.T) {
 		}{
 			{"a locally assigned text", 7, "1/25\x00", "1/25"},
 			{"a text of six bytes", 7, "Eth12\x00", "Eth12"},
-			{"a text with a space", 7, "port 1\x00", "port 1"},
+			{"a text of one character", 7, "5\x00", "5"},
+			{"a text with spaces", 7, " port 1 \x00", " port 1 "},
 			{"a text without a subtype", noSubtype, "Ethernet1\x00", "Ethernet1"},
+			{"a short text without a subtype", noSubtype, "Te1\x00", "Te1"},
 			{"the text of a MAC", k.macSubtype, "00:00:5e:00:53:01\x00", "00:00:5e:00:53:01"},
 			{"a text without a NUL", 7, "1/25", "1/25"},
 
