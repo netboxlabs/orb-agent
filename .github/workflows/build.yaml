@@ -27,6 +27,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # HEAD^1 of a pull request's merge commit is the base it merges into,
+          # which "Read the release pins" compares with.
+          fetch-depth: 2
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -53,6 +57,17 @@ jobs:
         id: backend-versions
         uses: ./.github/actions/resolve-backend-versions
 
+      # A release bundles the pktvisor and opentelemetry-infinity images pinned
+      # in _agent-release.yaml, not the Dockerfile's develop tags. A pull request
+      # that changes a pin builds and scans with the pins, so a bump is scanned
+      # before it merges, and fails if a pin it changes names the wrong digest.
+      - name: Read the release pins
+        id: bundled
+        if: github.event_name == 'pull_request'
+        uses: ./.github/actions/bundled-images
+        with:
+          base: HEAD^1
+
       - name: Build image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -75,6 +90,7 @@ jobs:
             WORKER_VERSION=${{ steps.backend-versions.outputs.worker }}
             SNMP_TELEMETRY_VERSION=${{ steps.backend-versions.outputs.telemetry }}
             GNMI_TELEMETRY_VERSION=${{ steps.backend-versions.outputs.gnmi-telemetry }}
+            ${{ steps.bundled.outputs.build-args }}
           tags: orb-agent:scan
 
       # The scan fails only when it cannot run; findings are judged in "Fail on
@@ -170,6 +186,7 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           COMMIT_SHA: ${{ github.sha }}
+          PINNED: ${{ steps.bundled.outputs.changed }}
         with:
           script: |
             const fs = require('fs');
@@ -181,7 +198,10 @@ jobs:
 
             const commitSha = process.env.COMMIT_SHA;
             const marker = '<!-- trivy-scan-results -->';
-            const body = `${marker}\n${heading}\n\n**Image:** \`orb-agent:scan\`\n\n${table}\n*Commit: ${commitSha}*`;
+            const bundled = process.env.PINNED === 'true'
+              ? ', bundling the pktvisor and opentelemetry-infinity pins in `_agent-release.yaml`'
+              : '';
+            const body = `${marker}\n${heading}\n\n**Image:** \`orb-agent:scan\`${bundled}\n\n${table}\n*Commit: ${commitSha}*`;
 
             const { data: comments } = await github.rest.issues.listComments({
               owner: context.repo.owner,
