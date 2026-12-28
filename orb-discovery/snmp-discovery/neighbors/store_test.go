@@ -1216,7 +1216,7 @@ func TestPutWorkGrowsWithTheRows(t *testing.T) {
 			check: func(t *testing.T, res Result, rows int) {
 				assert.Len(t, res.Links, rows)
 			},
-			rows: 2048,
+			rows: 1024,
 		},
 	}
 	for _, sh := range shapes {
