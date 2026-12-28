@@ -57,8 +57,10 @@ repo. Dependabot stays on for security alerts only.
 - An agent release bundles the `pktvisor` and `opentelemetry-infinity` images
   pinned by version and digest in the `env` of `_agent-release.yaml`, and its
   release notes name them. Each new version or rebuild gets its own `chore(deps)`
-  PR, without the 7-day hold. A merged bump ships with the next agent release but
-  doesn't start one. Develop and PR images bundle their develop tags instead.
+  PR, without the 7-day hold, and `Build & Scan` builds that PR's image with the
+  new pins. A merged bump ships with the next agent release but doesn't start
+  one. Develop images, and PR images that leave the pins alone, bundle the
+  develop tags instead.
 
 ## Commands
 

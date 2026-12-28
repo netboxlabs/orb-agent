@@ -44,8 +44,8 @@ permissions:
 
 env:
   SEMANTIC_RELEASE_PACKAGE: ${{ github.repository }}
-  # The images a release bundles, by version and digest. Renovate opens a PR for
-  # a new version or a rebuild of this one. Develop and PR images bundle the
+  # The images a release bundles, by version and digest. Renovate opens a PR when
+  # either image gets a new version or a rebuild. Develop images bundle the
   # Dockerfile's develop tags instead.
   # renovate: datasource=docker depName=netboxlabs/pktvisor
   PKTVISOR_TAG: 5.0.0-alpine@sha256:bb00244d9e22ca1251c4d9dc00743807d5de91b93b7a7e00f6bac7bb98c48fce
@@ -94,6 +94,13 @@ jobs:
     if: needs.get-next-version.outputs.new-release-published == 'true'
     steps:
       - run: echo "The new release version is ${{ needs.get-next-version.outputs.new-release-version }} commit ${{ needs.get-next-version.outputs.short-sha }}"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # A rebuild moves a tag before its Renovate PR merges. The release still
+      # ships the pinned digest, so a moved tag only warns.
+      - name: Check the bundled images
+        uses: ./.github/actions/bundled-images
+        with:
+          moved: warning
 
   build:
     name: Build (${{ matrix.platform }})
@@ -234,8 +241,12 @@ jobs:
           TAG: v${{ needs.get-next-version.outputs.new-release-version }}
         run: |
           set -euo pipefail
-          gh release view "$TAG" --json body --jq .body > notes.md
-          if grep -qx '### Bundled images' notes.md; then
+          notes="$RUNNER_TEMP/notes.md"
+          if ! gh release view "$TAG" --json body --jq .body > "$notes"; then
+            echo "::error::there is no $TAG release to add the bundled images to: the Release step's log says why semantic-release published none"
+            exit 1
+          fi
+          if grep -qx '### Bundled images' "$notes"; then
             echo "$TAG already lists its bundled images"
             exit 0
           fi
@@ -244,5 +255,5 @@ jobs:
             printf '\n### Bundled images\n\n| Image | Version | Digest |\n| --- | --- | --- |\n'
             row netboxlabs/pktvisor "$PKTVISOR_TAG"
             row netboxlabs/opentelemetry-infinity "$OTEL_TAG"
-          } >> notes.md
-          gh release edit "$TAG" --notes-file notes.md
+          } >> "$notes"
+          gh release edit "$TAG" --notes-file "$notes"

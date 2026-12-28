@@ -145,7 +145,7 @@
       dependencyDashboardApproval: true,
     },
     {
-      description: "The images an agent release bundles are ours, so a new version or a rebuild opens its PR without the 7-day hold. Each gets its own chore(deps) PR. Merged, it ships with the next agent release: a bump alone does not start one",
+      description: 'The images an agent release bundles are ours, so a new version or a rebuild opens its PR without the 7-day hold',
       matchManagers: ['custom.regex'],
       matchPackageNames: ['netboxlabs/pktvisor', 'netboxlabs/opentelemetry-infinity'],
       minimumReleaseAge: null,

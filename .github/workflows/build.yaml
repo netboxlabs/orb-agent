@@ -53,6 +53,29 @@ jobs:
         id: backend-versions
         uses: ./.github/actions/resolve-backend-versions
 
+      # A release bundles the pktvisor and opentelemetry-infinity images pinned
+      # in _agent-release.yaml, not the Dockerfile's develop tags. A pull request
+      # that changes that file builds and scans with its pins, so a bump is
+      # scanned before it merges.
+      - name: Check whether this pull request changes the release pins
+        id: pins-changed
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch -q --no-tags --depth=1 origin "$BASE_REF"
+          if git diff --quiet FETCH_HEAD HEAD -- .github/workflows/_agent-release.yaml; then
+            echo "The release pins are unchanged, so the image bundles the develop tags"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Read the release pins
+        id: bundled
+        if: steps.pins-changed.outputs.changed == 'true'
+        uses: ./.github/actions/bundled-images
+
       - name: Build image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -75,6 +98,7 @@ jobs:
             WORKER_VERSION=${{ steps.backend-versions.outputs.worker }}
             SNMP_TELEMETRY_VERSION=${{ steps.backend-versions.outputs.telemetry }}
             GNMI_TELEMETRY_VERSION=${{ steps.backend-versions.outputs.gnmi-telemetry }}
+            ${{ steps.bundled.outputs.build-args }}
           tags: orb-agent:scan
 
       # The scan fails only when it cannot run; findings are judged in "Fail on

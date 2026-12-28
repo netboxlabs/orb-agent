@@ -1,0 +1,72 @@
+name: Bundled images
+description: >-
+  Read the images an agent release bundles from the renovate-annotated env of
+  _agent-release.yaml, check that each pinned tag still names its pinned
+  digest, and output them as docker build-args.
+
+inputs:
+  moved:
+    description: >-
+      How to report a tag that no longer names its pinned digest, or that cannot
+      be resolved: "error" fails the step, "warning" only annotates the run.
+    required: false
+    default: error
+
+outputs:
+  build-args:
+    description: One NAME=tag@digest line per pin, such as PKTVISOR_TAG=5.0.0-alpine@sha256:….
+    value: ${{ steps.read.outputs.build-args }}
+
+runs:
+  using: composite
+  steps:
+    - name: Read and check the pins
+      id: read
+      shell: bash
+      env:
+        FILE: ${{ github.workspace }}/.github/workflows/_agent-release.yaml
+        MOVED: ${{ inputs.moved }}
+      run: |
+        set -euo pipefail
+        if [ "$MOVED" != error ] && [ "$MOVED" != warning ]; then
+          echo "::error::moved must be error or warning, got '$MOVED'"
+          exit 1
+        fi
+        # Each pin is the env line right after its "# renovate:" comment, which
+        # names the image.
+        pins=$(awk '
+          /# renovate: datasource=docker depName=/ { dep = $NF; sub(/^depName=/, "", dep); next }
+          dep != "" && $1 ~ /^[A-Z_]+:$/ { name = $1; sub(/:$/, "", name); print dep, name, $2 }
+          { dep = "" }
+        ' "$FILE")
+        if [ -z "$pins" ]; then
+          echo "::error::no renovate-annotated image pins in $FILE"
+          exit 1
+        fi
+        failed=0
+        args=""
+        summary=$'| Image | Version | Digest |\n| --- | --- | --- |\n'
+        while read -r image name ref; do
+          tag=${ref%@*}
+          pinned=${ref#*@}
+          if [ "$tag" = "$ref" ] || [[ ! "$pinned" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::$name must be tag@sha256:<digest>, got '$ref'"
+            exit 1
+          fi
+          if ! got=$(docker buildx imagetools inspect "$image:$tag" --format '{{.Manifest.Digest}}'); then
+            echo "::$MOVED::could not resolve $image:$tag"
+            [ "$MOVED" = warning ] || failed=1
+          elif [ "$got" != "$pinned" ]; then
+            echo "::$MOVED::$name pins $image:$tag at $pinned, but that tag is now $got"
+            [ "$MOVED" = warning ] || failed=1
+          fi
+          args+="$name=$ref"$'\n'
+          summary+="| \`$image\` | \`$tag\` | \`$pinned\` |"$'\n'
+        done <<< "$pins"
+        printf '## Bundled images\n\n%s' "$summary" >> "$GITHUB_STEP_SUMMARY"
+        {
+          echo 'build-args<<BUILD_ARGS_EOF'
+          printf '%s' "$args"
+          echo 'BUILD_ARGS_EOF'
+        } >> "$GITHUB_OUTPUT"
+        exit "$failed"
