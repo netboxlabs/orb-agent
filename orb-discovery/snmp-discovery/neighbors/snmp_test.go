@@ -169,15 +169,16 @@ func TestParseSNMPDropsTheNULThatEndsAnID(t *testing.T) {
 		name           string
 		subtype, value string // the columns
 		macSubtype     int
+		heard          bool // a neighbor's, which counts only with its subtype
 		parsed         func(d SNMPData) *ID
 	}{
-		{"own chassis ID", lldpLoc + "1.0", lldpLoc + "2.0", ChassisSubtypeMAC, func(d SNMPData) *ID { return d.LocChassis }},
-		{"own port ID", lldpLoc + "7.1.2.5", lldpLoc + "7.1.3.5", PortSubtypeMAC, func(d SNMPData) *ID {
+		{"own chassis ID", lldpLoc + "1.0", lldpLoc + "2.0", ChassisSubtypeMAC, false, func(d SNMPData) *ID { return d.LocChassis }},
+		{"own port ID", lldpLoc + "7.1.2.5", lldpLoc + "7.1.3.5", PortSubtypeMAC, false, func(d SNMPData) *ID {
 			id := d.LocPorts[5]
 			return &id
 		}},
-		{"heard chassis ID", lldpRem + "4.0.5.1", lldpRem + "5.0.5.1", ChassisSubtypeMAC, func(d SNMPData) *ID { return d.Rem[0].Chassis }},
-		{"heard port ID", lldpRem + "6.0.5.1", lldpRem + "7.0.5.1", PortSubtypeMAC, func(d SNMPData) *ID { return d.Rem[0].Port }},
+		{"heard chassis ID", lldpRem + "4.0.5.1", lldpRem + "5.0.5.1", ChassisSubtypeMAC, true, func(d SNMPData) *ID { return d.Rem[0].Chassis }},
+		{"heard port ID", lldpRem + "6.0.5.1", lldpRem + "7.0.5.1", PortSubtypeMAC, true, func(d SNMPData) *ID { return d.Rem[0].Port }},
 	}
 	for _, k := range kinds {
 		for _, tc := range []struct {
@@ -201,6 +202,9 @@ func TestParseSNMPDropsTheNULThatEndsAnID(t *testing.T) {
 			{"bytes that are not UTF-8", 7, "1/25\xff\x00", "1/25\xff\x00"},
 			{"a NUL alone", 7, "\x00", "\x00"},
 		} {
+			if k.heard && tc.subtype == noSubtype {
+				continue
+			}
 			t.Run(k.name+"/"+tc.name, func(t *testing.T) {
 				in := map[string]string{k.value: tc.in}
 				if tc.subtype != noSubtype {
@@ -209,6 +213,26 @@ func TestParseSNMPDropsTheNULThatEndsAnID(t *testing.T) {
 				assert.Equal(t, &ID{tc.subtype, tc.want}, k.parsed(ParseSNMP(maps.All(in))))
 			})
 		}
+	}
+}
+
+// A neighbor always sends the subtype of an ID, so an ID the walk has without
+// one was read in part. It is left out: its text may be a description someone
+// typed on the far port, and not the port's name. The rest of the row is kept.
+func TestParseSNMPLeavesOutAHeardIDWithoutItsSubtype(t *testing.T) {
+	full := ParseSNMP(maps.All(remCols("0.5.1", macRaw, "Ethernet7")))
+	require.Len(t, full.Rem, 1)
+	require.NotNil(t, full.Rem[0].Chassis)
+	require.NotNil(t, full.Rem[0].Port)
+	for column, leave := range map[string]func(r *RemRow){
+		"4": func(r *RemRow) { r.Chassis = nil },
+		"6": func(r *RemRow) { r.Port = nil },
+	} {
+		in := remCols("0.5.1", macRaw, "Ethernet7")
+		delete(in, lldpRem+column+".0.5.1")
+		want := full.Rem[0]
+		leave(&want)
+		assert.Equal(t, []RemRow{want}, ParseSNMP(maps.All(in)).Rem, "without column %s", column)
 	}
 }
 

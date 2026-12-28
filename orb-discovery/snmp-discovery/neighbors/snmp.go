@@ -101,6 +101,16 @@ func (p idParts) id(macSubtype int) *ID {
 	return &id
 }
 
+// heard is id for an ID a neighbor sent. LLDP sends no ID without its subtype,
+// so one the walk has no subtype for was read in part, and is left out: its
+// text may be a description someone typed on the far port.
+func (p idParts) heard(macSubtype int) *ID {
+	if p.subtype == "" {
+		return nil
+	}
+	return p.id(macSubtype)
+}
+
 type remParts struct {
 	chassis, port    idParts
 	portDesc, sysNam string
@@ -167,8 +177,8 @@ func ParseSNMP(values iter.Seq2[string, string]) SNMPData {
 	for idx, p := range rem {
 		row := RemRow{
 			Index:    idx,
-			Chassis:  p.chassis.id(ChassisSubtypeMAC),
-			Port:     p.port.id(PortSubtypeMAC),
+			Chassis:  p.chassis.heard(ChassisSubtypeMAC),
+			Port:     p.port.heard(PortSubtypeMAC),
 			PortDesc: p.portDesc,
 			SysName:  p.sysNam,
 		}
