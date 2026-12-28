@@ -929,6 +929,35 @@ func TestHostWalkCompleteRefusesShortTables(t *testing.T) {
 	})
 }
 
+// WalkComplete reads its tables in the order of their object IDs, so its caller
+// knows which one it read last.
+func TestHostWalkCompleteReadsItsTablesInOrder(t *testing.T) {
+	want := []string{
+		".1.0.8802.1.1.2.1.3.1", ".1.0.8802.1.1.2.1.3.2", ".1.0.8802.1.1.2.1.3.7.1.2", ".1.0.8802.1.1.2.1.3.7.1.3",
+		".1.0.8802.1.1.2.1.4.1.1.4", ".1.0.8802.1.1.2.1.4.1.1.5", ".1.0.8802.1.1.2.1.4.1.1.6", ".1.0.8802.1.1.2.1.4.1.1.7",
+		".1.3.6.1.2.1.1.5.0",
+	}
+	objects := map[string]int{}
+	for i, objectID := range want {
+		objects[objectID] = i + 1
+	}
+	var asked []string
+	mockWalker := &MockSNMP{}
+	mockWalker.On("Connect").Return(nil)
+	mockWalker.On("Close").Return(nil)
+	mockWalker.On("Walk", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		asked = append(asked, args.String(0))
+		assert.Equal(t, objects[args.String(0)], args.Int(1), "the index size of %s", args.String(0))
+	}).Return(map[string]snmp.PDU{}, nil)
+	host := snmp.NewHost("192.0.2.1", 161, 1, time.Second, nil, slog.New(slog.DiscardHandler), func(_ string, _ uint16, _ int, _ time.Duration, _ *config.Authentication, _ *slog.Logger) (snmp.Walker, error) {
+		return mockWalker, nil
+	})
+
+	_, err := host.WalkComplete(context.Background(), objects)
+	require.NoError(t, err)
+	assert.Equal(t, want, asked)
+}
+
 // Once the policy's context has ended, the host starts no further table:
 // the runner has stopped waiting, and every request from here would be
 // spent on a target nobody is listening for.

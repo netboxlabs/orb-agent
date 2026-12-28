@@ -415,6 +415,123 @@ func TestQueryTargetNeighborTruncationIsNotRead(t *testing.T) {
 	}
 }
 
+// sharedAddress is an address more than one device answers: each SNMP session
+// reaches the next of them, and the last one from then on.
+type sharedAddress struct {
+	scriptedWalker
+	devices []map[string]snmp.PDU
+}
+
+func (w *sharedAddress) dial(string, uint16, int, time.Duration, *config.Authentication, *slog.Logger) (snmp.Walker, error) {
+	return w, nil
+}
+
+func (w *sharedAddress) Connect() error {
+	w.rows = w.devices[0]
+	if len(w.devices) > 1 {
+		w.devices = w.devices[1:]
+	}
+	return nil
+}
+
+// Two devices can answer one address, such as a gateway address a pair shares
+// or a cluster's at a failover, and the neighbor walk is a session of its own.
+// What another device than the one the crawl read heard is no neighbor data of
+// this one: the walk failed, whichever of its tables the other one answered.
+func TestQueryTargetNeighborsOfAnotherDeviceAreNotRead(t *testing.T) {
+	unnamed := func() map[string]snmp.PDU {
+		return lldpAgent("", chassisA, ethernet1(hearsSwB))
+	}
+	takenOver := func(after string) func(w *sharedAddress) {
+		return func(w *sharedAddress) {
+			w.script = map[string]walkScript{after: {before: func() { w.rows = silentSwB() }}}
+		}
+	}
+	for _, tc := range []struct {
+		name        string
+		crawl, walk map[string]snmp.PDU // the devices that answer each
+		during      func(w *sharedAddress)
+		wantError   string // empty when the neighbors are read
+	}{
+		{name: "one device", crawl: swA(), walk: swA()},
+		{name: "one device that gives no name", crawl: unnamed(), walk: unnamed()},
+		{name: "another device", crawl: swA(), walk: silentSwB(), wantError: `another device answered: sysName "sw-b" after "sw-a"`},
+		{name: "one that gives no name", crawl: swA(), walk: unnamed(), wantError: `another device answered: sysName "" after "sw-a"`},
+		{name: "one after a device that gives no name", crawl: unnamed(), walk: swA(), wantError: `another device answered: sysName "sw-a" after ""`},
+		{name: "a name that differs in case", crawl: swA(), walk: lldpAgent("SW-A", chassisB, ethernet1(hearsSwB)), wantError: `another device answered: sysName "SW-A" after "sw-a"`},
+		{name: "one that took over after the first table", crawl: swA(), walk: swA(), during: takenOver(oidLLDPLocal + "1"), wantError: `another device answered: sysName "sw-b" after "sw-a"`},
+		{name: "one that took over after the last table", crawl: swA(), walk: swA(), during: takenOver(oidLLDPRemote + "9"), wantError: `another device answered: sysName "sw-b" after "sw-a"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &sharedAddress{devices: []map[string]snmp.PDU{tc.crawl, tc.walk}}
+			if tc.during != nil {
+				tc.during(w)
+			}
+			logs := &lockedBuffer{}
+			r, _ := newPolicyRunner(t, neighborPolicy, w.dial, &recordingClient{}, jsonLogger(logs))
+			logs.Reset()
+
+			_, read, err := queryNeighbors(t, r)
+			require.NoError(t, err)
+			require.NotNil(t, read)
+			assert.Equal(t, "Ethernet1", read.data.Interfaces[1].Name, "the device's own walk is kept")
+			records := recordsWithMessage(t, logs, neighborWalkFailed)
+			if tc.wantError == "" {
+				assert.True(t, read.lldpRead)
+				assert.Len(t, read.data.Rem, 1)
+				assert.Empty(t, records)
+				return
+			}
+			assert.False(t, read.lldpRead)
+			assert.Empty(t, read.data.Rem)
+			assert.Empty(t, read.data.LocPorts)
+			assert.Nil(t, read.data.LocChassis)
+			require.Len(t, records, 1)
+			assert.Equal(t, "WARN", records[0]["level"])
+			assert.Equal(t, tc.wantError, records[0]["error"])
+		})
+	}
+}
+
+// The crawl of an address two gateways share reaches one of them, and its
+// neighbor walk the other. The port the other one is heard on gets no cable to
+// the first, and the first one's own link still goes out when the far end's
+// report proves it.
+func TestASharedAddressMakesNoWrongCable(t *testing.T) {
+	const macC4 = "00:00:5e:00:53:34"
+	gateway := func(name, chassisMAC, portMAC, farPort string) map[string]snmp.PDU {
+		return lldpAgent(name, chassisMAC, lldpPort{ifIndex: 1, name: "Ethernet1", mac: portMAC, hears: []lldpHeard{heard("sw-c", chassisC, farPort)}})
+	}
+	for name, tc := range map[string]struct {
+		portMACs [2]string // of gw-a and gw-b
+		want     [][2]string
+	}{
+		"ports with MACs of their own":    {[2]string{macA1, macB7}, nil},
+		"ports that give the chassis MAC": {[2]string{chassisA, chassisB}, [][2]string{{"gw-a/Ethernet1", "sw-c/Ethernet3"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{
+				hostB: lldpAgent("sw-c", chassisC,
+					lldpPort{ifIndex: 3, name: "Ethernet3", mac: macC3, hears: []lldpHeard{heard("gw-a", chassisA, "Ethernet1")}},
+					lldpPort{ifIndex: 4, name: "Ethernet4", mac: macC4, hears: []lldpHeard{heard("gw-b", chassisB, "Ethernet1")}}),
+			})
+			lab.agents.set(hostA, &sharedAddress{devices: []map[string]snmp.PDU{
+				gateway("gw-a", chassisA, tc.portMACs[0], "Ethernet3"),
+				gateway("gw-b", chassisB, tc.portMACs[1], "Ethernet4"),
+			}})
+			lab.read(0)
+			lab.read(1)
+			lab.pause()
+
+			var got [][2]string
+			for _, c := range cablesIn(lab.client.recorded()...) {
+				got = append(got, endNames(t, c))
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
 // A panic in the neighbor walk costs the device nothing, and is logged once,
 // with its stack, as a failed neighbor walk.
 func TestQueryTargetNeighborPanicKeepsTheDevice(t *testing.T) {
@@ -2551,7 +2668,7 @@ func TestManyLocalPortsAreReadWhole(t *testing.T) {
 	host := snmp.NewHost("192.0.2.1", 161, 0, time.Second, auth, logger, w.dial)
 	logs.Reset()
 
-	values, ok, err := r.walkNeighbors(r.ctx, logger, host)
+	values, ok, err := r.walkNeighbors(r.ctx, logger, host, "sw-a")
 	require.NoError(t, err)
 	assert.True(t, ok, "the neighbors are read")
 	data := neighbors.ParseSNMP(func(yield func(string, string) bool) {

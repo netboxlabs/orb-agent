@@ -33,6 +33,8 @@ const (
 	neighborNoCableMsg    = "neighbor without a cable"
 	cablesNotAcceptedMsg  = "cables not accepted"
 	cableStepFailedMsg    = "cable step failed; the device was sent without cables"
+
+	oidSysName = ".1.3.6.1.2.1.1.5.0"
 )
 
 // neighborRead is what a crawl hands to the cable step.
@@ -46,9 +48,10 @@ type neighborRead struct {
 
 // walkNeighbors walks the LLDP tables, each column of the remote table up to
 // one row past the remote row limit, so a device that serves more costs no
-// more than that to read. ok is false when they could not be read whole. err
-// is set only when the policy stopped.
-func (r *Runner) walkNeighbors(ctx context.Context, log *slog.Logger, host *snmp.Host) (values mapping.ObjectIDValueMap, ok bool, err error) {
+// more than that to read. sysName is the one the crawl read. ok is false when
+// the tables could not be read whole or another device answered. err is set
+// only when the policy stopped.
+func (r *Runner) walkNeighbors(ctx context.Context, log *slog.Logger, host *snmp.Host, sysName string) (values mapping.ObjectIDValueMap, ok bool, err error) {
 	// Half the time left, so a device slow to answer LLDP still leaves the
 	// crawl time to send what it already read.
 	walkCtx := ctx
@@ -90,6 +93,13 @@ func (r *Runner) walkNeighbors(ctx context.Context, log *slog.Logger, host *snmp
 		return nil, false, nil
 	case res.err != nil:
 		log.Warn(neighborWalkFailedMsg, "error", res.err)
+		return nil, false, nil
+	}
+	// Two devices can answer one address, such as a gateway address a pair
+	// shares or a cluster's at a failover, and this walk is a session of its
+	// own: what another device hears is not on this one's ports.
+	if answered := res.oids[oidSysName].Value; answered != sysName {
+		log.Warn(neighborWalkFailedMsg, "error", fmt.Errorf("another device answered: sysName %q after %q", answered, sysName))
 		return nil, false, nil
 	}
 	return res.oids, true, nil

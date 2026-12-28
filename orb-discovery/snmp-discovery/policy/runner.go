@@ -1165,7 +1165,7 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 	var lldp mapping.ObjectIDValueMap
 	var lldpWalked bool
 	if r.config.Options.CableDiscoveryEnabled() {
-		lldp, lldpWalked, err = r.walkNeighbors(ctx, log, host)
+		lldp, lldpWalked, err = r.walkNeighbors(ctx, log, host, oids[oidSysName].Value)
 		if err != nil {
 			return nil, nil, nil, err
 		}

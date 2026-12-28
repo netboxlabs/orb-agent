@@ -25,13 +25,15 @@ const (
 	maxValueOctets = 255
 )
 
-// LLDPObjectIDs are the objects of the neighbor pass, with the size of each index.
+// LLDPObjectIDs are the objects of the neighbor pass, with the size of each
+// index. sysName says which device answered: the pass reads it last.
 func LLDPObjectIDs() map[string]int {
 	ids := map[string]int{
 		".1.0.8802.1.1.2.1.3.1":     1,
 		".1.0.8802.1.1.2.1.3.2":     1,
 		".1.0.8802.1.1.2.1.3.7.1.2": 1,
 		".1.0.8802.1.1.2.1.3.7.1.3": 1,
+		"." + oidSysName:            1,
 	}
 	for col := 4; col <= 9; col++ {
 		ids["."+lldpRemotePrefix+strconv.Itoa(col)] = 3

@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
+	"maps"
 	"reflect"
 	"regexp"
 	"slices"
@@ -127,18 +129,27 @@ func NewHost(host string, port uint16, retries int, timeout time.Duration, authe
 // Walk walks the SNMP host
 func (s *Host) Walk(ctx context.Context, objectIDs map[string]int) (mapping.ObjectIDValueMap, error) {
 	s.logger.Info("scanning")
-	return s.walk(ctx, objectIDs, true)
+	return s.walk(ctx, maps.All(objectIDs), true)
 }
 
 // WalkComplete walks like Walk, but a table that ended short (the row cap, a
-// repeated OID) is an error too: the caller needs every row or none.
+// repeated OID) is an error too: the caller needs every row or none. It reads
+// the tables in the order of their object IDs, so the caller knows which one it
+// read last.
 func (s *Host) WalkComplete(ctx context.Context, objectIDs map[string]int) (mapping.ObjectIDValueMap, error) {
-	return s.walk(ctx, objectIDs, false)
+	inOrder := func(yield func(string, int) bool) {
+		for _, objectID := range slices.Sorted(maps.Keys(objectIDs)) {
+			if !yield(objectID, objectIDs[objectID]) {
+				return
+			}
+		}
+	}
+	return s.walk(ctx, inOrder, false)
 }
 
 // walk walks every table of objectIDs. keepShort keeps a table ended short by
 // one of the walk's bounds, with a warning; otherwise it fails the walk.
-func (s *Host) walk(ctx context.Context, objectIDs map[string]int, keepShort bool) (mapping.ObjectIDValueMap, error) {
+func (s *Host) walk(ctx context.Context, objectIDs iter.Seq2[string, int], keepShort bool) (mapping.ObjectIDValueMap, error) {
 	snmpClient, err := s.ClientFactory(s.address, s.port, s.retries, s.timeout, s.authentication, s.logger)
 	if err != nil {
 		return nil, err
