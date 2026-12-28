@@ -59,7 +59,7 @@
       description: 'The pktvisor and opentelemetry-infinity images an agent release bundles, by version and digest, in the env of _agent-release.yaml',
       managerFilePatterns: ['/^\\.github/workflows/_agent-release\\.yaml$/'],
       matchStrings: [
-        '# renovate: datasource=(?<datasource>docker) depName=(?<depName>\\S+)\\n\\s+[A-Z_]+: (?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})\\n',
+        '# renovate: datasource=(?<datasource>docker) depName=(?<depName>\\S+)\\n[ \\t]+[A-Z_]+: (?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})\\n',
       ],
     },
   ],

@@ -61,8 +61,15 @@ runs:
         fi
         check=$pins
         if [ -n "$BASE" ]; then
+          if ! git -C "$GITHUB_WORKSPACE" rev-parse --verify -q "$BASE^{commit}" >/dev/null; then
+            echo "::error::cannot resolve the base revision $BASE"
+            exit 1
+          fi
           # A file missing at the base has no pins there, so every pin is new.
-          base_pins=$(git -C "$GITHUB_WORKSPACE" show "$BASE:$FILE" 2>/dev/null | read_pins || true)
+          base_pins=""
+          if git -C "$GITHUB_WORKSPACE" cat-file -e "$BASE:$FILE" 2>/dev/null; then
+            base_pins=$(git -C "$GITHUB_WORKSPACE" show "$BASE:$FILE" | read_pins)
+          fi
           check=$(grep -vxF -f <(printf '%s\n' "$base_pins") <<< "$pins" || true)
           if [ -z "$check" ]; then
             echo "No pin differs from $BASE"
