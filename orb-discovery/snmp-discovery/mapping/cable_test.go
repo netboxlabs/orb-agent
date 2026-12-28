@@ -136,6 +136,7 @@ func TestDeviceKey(t *testing.T) {
 	t.Run("names that differ only in case", func(t *testing.T) {
 		assert.Equal(t, DeviceKey(base), DeviceKey(named("SW-A", "site-1", "tenant-1")))
 		assert.Equal(t, DeviceKey(named("az", "site-1", "")), DeviceKey(named("AZ", "site-1", "")), "the first and the last letter")
+		assert.Equal(t, DeviceKey(named("Zürich-SW1", "site-1", "")), DeviceKey(named("ZüRICH-sw1", "site-1", "")), "A to Z beside another letter")
 		for _, pair := range [][2]string{
 			{"İSTANBUL", "ISTANBUL"},           // Python lowers İ to i and a combining dot
 			{"core-\u1c89", "core-\u1c8a"},     // a pair since Unicode 16
@@ -162,6 +163,18 @@ func TestDeviceKey(t *testing.T) {
 		assert.NotEqual(t, DeviceKey(base), DeviceKey(named("sw-a", "Site-1", "tenant-1")))
 		assert.NotEqual(t, DeviceKey(base), DeviceKey(named("sw-a", "site-1", "TENANT-1")))
 		assert.NotEqual(t, DeviceKey(grouped("sw-a", "site-1", "tenant-1", "group-1")), DeviceKey(grouped("sw-a", "site-1", "tenant-1", "GROUP-1")))
+	})
+
+	t.Run("a name, site and tenant that run into one another", func(t *testing.T) {
+		for _, pair := range [][2][3]string{
+			{{"sw-1", "1a", ""}, {"sw-11", "a", ""}},
+			{{"sw-1", "ab", "c"}, {"sw-1", "a", "bc"}},
+			{{"sw-1", "lab a", "b"}, {"sw-1", "lab", "a b"}},
+			{{"sw-1/a", "b", "t"}, {"sw-1", "a/b", "t"}},
+		} {
+			a, b := pair[0], pair[1]
+			assert.NotEqual(t, DeviceKey(named(a[0], a[1], a[2])), DeviceKey(named(b[0], b[1], b[2])), "%q and %q", a, b)
+		}
 	})
 
 	t.Run("same asset tag, different names", func(t *testing.T) {
