@@ -123,6 +123,10 @@ func newModuleInventory() ModuleInventory {
 // depend on how it happened to be discovered. QSFP-DD appears in that list but
 // is omitted here because QSFP- already subsumes it; every other entry can
 // match something QSFP-/SFP- cannot.
+//
+// pluggableFormFactor reads a part number with none of these as an SFP-family
+// optic, unless it starts with XFP or names a larger cage or 25G or 50G, so a
+// new prefix needs its form factor decided there too.
 var opticPIDPrefixes = []string{
 	"SFP-", "SFP+", "SFP28-", "SFP56-",
 	"QSFP-", "QSFP+", "QSFP28", "QSFP56-",
@@ -142,9 +146,9 @@ func isOpticPID(model, vendorType string) bool {
 }
 
 // hasOpticPIDPrefix reports whether an already upper-cased effective PID
-// carries a known optic vendor prefix. Shared by isOpticPID and
-// classifyModule (which already has its own upper-cased PID in hand) so
-// the prefix list is only ever walked in one place.
+// carries a known optic vendor prefix. Shared by the module classifiers, bay
+// naming and pluggableFormFactor, so the prefix list is only ever walked in
+// one place.
 func hasOpticPIDPrefix(upper string) bool {
 	for _, p := range opticPIDPrefixes {
 		if strings.HasPrefix(upper, p) {
