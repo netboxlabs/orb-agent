@@ -1422,27 +1422,11 @@ func TestTenantsDiodeTrimsAlikeNameOneDevice(t *testing.T) {
 	}
 }
 
-// NetBox takes device names that differ only in case as one device, and Diode
-// finds a site, tenant or group written in another case by the slug it makes of
-// the name. One device read under two such spellings is one device, and its
-// cable goes out. Two devices under them are one NetBox device, and neither
-// device's cable goes out onto it.
-func TestTextThatDiffersOnlyInCaseNamesOneDevice(t *testing.T) {
-	const targets = `
-        - host: 192.0.2.4
-          override_defaults:
-            site: site-1
-            tenant:
-              name: tenant-1
-              group: group-1
-        - host: 192.0.2.2
-          override_defaults:
-            site: %s
-            tenant:
-              name: %s
-              group: %s
-        - host: 192.0.2.1
-        - host: 192.0.2.5`
+// NetBox takes device names that differ only in case as one device in a site
+// and tenant. One device read under two such names is one device, and its cable
+// goes out. Two devices under them are one NetBox device, and they send no two
+// cables onto one of its ports.
+func TestNamesThatDifferOnlyInCaseNameOneDevice(t *testing.T) {
 	const chassisX, chassisY, chassisCore2 = "00:00:5e:00:53:a1", "00:00:5e:00:53:a2", "00:00:5e:00:53:c1"
 	core := func(name, chassis, hears, heardChassis, mac string) map[string]snmp.PDU {
 		return lldpAgent(name, chassis, lldpPort{ifIndex: 5, name: "Ethernet5", mac: mac, hears: []lldpHeard{heard(hears, heardChassis, "Ethernet1")}})
@@ -1450,46 +1434,162 @@ func TestTextThatDiffersOnlyInCaseNamesOneDevice(t *testing.T) {
 	sw := func(name, chassis, coreChassis string) map[string]snmp.PDU {
 		return lldpAgent(name, chassis, lldpPort{ifIndex: 1, name: "Ethernet1", mac: "00:00:5e:00:53:a5", hears: []lldpHeard{heard("core", coreChassis, "Ethernet5")}})
 	}
-	for _, spelling := range []struct{ name, core, site, tenant, group string }{
-		{"the device name", "CORE", "site-1", "tenant-1", "group-1"},
-		{"the site, tenant and group", "core", "Site-1", "TENANT-1", "Group-1"},
+	place := entryPlace("site-1", "tenant-1", "group-1")
+	targets := "\n        - host: 192.0.2.4" + place + "\n        - host: 192.0.2.2" + place + "\n        - host: 192.0.2.1\n        - host: 192.0.2.5"
+	for _, both := range []bool{false, true} {
+		options := ""
+		if both {
+			options = "\n        cables_require_both_ends: true"
+		}
+		policy := cablePolicy(options, targets)
+		t.Run(fmt.Sprintf("both ends %v/one device", both), func(t *testing.T) {
+			lab := newCableLab(t, policy, map[string]map[string]snmp.PDU{
+				"192.0.2.4": core("core", chassisB, "sw-x", chassisX, "00:00:5e:00:53:b5"),
+				"192.0.2.2": core("CORE", chassisB, "sw-x", chassisX, "00:00:5e:00:53:b5"),
+				"192.0.2.1": sw("sw-x", chassisX, chassisB),
+				"192.0.2.5": sw("sw-y", chassisY, chassisCore2),
+			})
+			for i := range 4 {
+				lab.read(i)
+			}
+			lab.pause()
+			cables := cablesIn(lab.client.recorded()...)
+			require.NotEmpty(t, cables)
+			for _, c := range cables {
+				ends := endNames(t, c)
+				assert.ElementsMatch(t, []string{"core/ethernet5", "sw-x/ethernet1"}, []string{strings.ToLower(ends[0]), strings.ToLower(ends[1])})
+			}
+		})
+		t.Run(fmt.Sprintf("both ends %v/two devices", both), func(t *testing.T) {
+			lab := newCableLab(t, policy, map[string]map[string]snmp.PDU{
+				"192.0.2.4": core("core", chassisB, "sw-x", chassisX, "00:00:5e:00:53:b5"),
+				"192.0.2.2": core("CORE", chassisCore2, "sw-y", chassisY, "00:00:5e:00:53:c5"),
+				"192.0.2.1": sw("sw-x", chassisX, chassisB),
+				"192.0.2.5": sw("sw-y", chassisY, chassisCore2),
+			})
+			for i := range 4 {
+				lab.read(i)
+			}
+			lab.pause()
+			assert.Empty(t, cablesIn(lab.client.recorded()...), "both cables would end on the one NetBox core's Ethernet5")
+		})
+	}
+}
+
+// entryPlace is an entry's override_defaults for a site and, when given, a
+// tenant and its group.
+func entryPlace(site, tenant, group string) string {
+	s := "\n          override_defaults:\n            site: " + site
+	switch {
+	case group != "":
+		s += "\n            tenant:\n              name: " + tenant + "\n              group: " + group
+	case tenant != "":
+		s += "\n            tenant: " + tenant
+	}
+	return s
+}
+
+// placedEnd names a cable end as device/port in site/tenant/group.
+func placedEnd(t *testing.T, terms []*diode.GenericObject) string {
+	t.Helper()
+	iface := endOf(t, terms)
+	text := func(p *string) string {
+		if p == nil {
+			return ""
+		}
+		return *p
+	}
+	d := iface.Device
+	var site, tenant, group string
+	if d.Site != nil {
+		site = text(d.Site.Name)
+	}
+	if d.Tenant != nil {
+		tenant = text(d.Tenant.Name)
+		if d.Tenant.Group != nil {
+			group = text(d.Tenant.Group.Name)
+		}
+	}
+	return text(d.Name) + "/" + iface.GetName() + " in " + site + "/" + tenant + "/" + group
+}
+
+// NetBox can hold two sites, two tenants or two tenant groups whose names
+// differ only in case (one slug set by hand), and devices named İSTANBUL and
+// ISTANBUL in one site, so the key keeps each pair apart. Device A's Ethernet5
+// hears sw-x, which hears A's chassis; device B, of the other spelling, has a
+// chassis of its own and hears nothing. In any order of the targets, the cable
+// goes onto A, never onto B.
+// One device listed under both spellings of a site, tenant or group is counted
+// as device_ambiguous, and no cable goes out.
+func TestSpellingsNetBoxCanHoldApartKeepTheirDevicesApart(t *testing.T) {
+	const chassisX, chassisA, chassisOther = "00:00:5e:00:53:a1", "00:00:5e:00:53:b1", "00:00:5e:00:53:c1"
+	for _, w := range []struct {
+		name           string
+		aName, bName   string
+		aPlace, bPlace string
+		inA            string
+	}{
+		{"sites", "core", "core", entryPlace("Site-1", "", ""), entryPlace("site-1", "", ""), "Site-1//"},
+		{"tenants", "core", "core", entryPlace("site-1", "Tenant-1", ""), entryPlace("site-1", "tenant-1", ""), "site-1/Tenant-1/"},
+		{"tenant groups", "core", "core", entryPlace("site-1", "tenant-1", "Group-1"), entryPlace("site-1", "tenant-1", "group-1"), "site-1/tenant-1/Group-1"},
+		{"names with a dotted capital I", "İSTANBUL", "ISTANBUL", entryPlace("site-1", "", ""), entryPlace("site-1", "", ""), "site-1//"},
 	} {
 		for _, both := range []bool{false, true} {
 			options := ""
 			if both {
 				options = "\n        cables_require_both_ends: true"
 			}
-			policy := cablePolicy(options, fmt.Sprintf(targets, spelling.site, spelling.tenant, spelling.group))
-			t.Run(fmt.Sprintf("%s/both ends %v/one device", spelling.name, both), func(t *testing.T) {
-				lab := newCableLab(t, policy, map[string]map[string]snmp.PDU{
-					"192.0.2.4": core("core", chassisB, "sw-x", chassisX, "00:00:5e:00:53:b5"),
-					"192.0.2.2": core(spelling.core, chassisB, "sw-x", chassisX, "00:00:5e:00:53:b5"),
-					"192.0.2.1": sw("sw-x", chassisX, chassisB),
-					"192.0.2.5": sw("sw-y", chassisY, chassisCore2),
+			for _, order := range []string{"sw-x, B, A", "B, A, sw-x", "A, B, sw-x"} {
+				t.Run(fmt.Sprintf("%s/both ends %v/%s", w.name, both, order), func(t *testing.T) {
+					entry := map[string]string{"sw-x": "\n        - host: 192.0.2.1", "B": "\n        - host: 192.0.2.2" + w.bPlace, "A": "\n        - host: 192.0.2.4" + w.aPlace}
+					var targets string
+					for _, who := range strings.Split(order, ", ") {
+						targets += entry[who]
+					}
+					lab := newCableLab(t, cablePolicy(options, targets), map[string]map[string]snmp.PDU{
+						"192.0.2.1": lldpAgent("sw-x", chassisX, lldpPort{ifIndex: 1, name: "Ethernet1", mac: "00:00:5e:00:53:a5", hears: []lldpHeard{heard(w.aName, chassisA, "Ethernet5")}}),
+						"192.0.2.2": lldpAgent(w.bName, chassisOther, lldpPort{ifIndex: 5, name: "Ethernet5", mac: "00:00:5e:00:53:c5"}),
+						"192.0.2.4": lldpAgent(w.aName, chassisA, lldpPort{ifIndex: 5, name: "Ethernet5", mac: "00:00:5e:00:53:b5", hears: []lldpHeard{heard("sw-x", chassisX, "Ethernet1")}}),
+					})
+					for i := range 3 {
+						lab.read(i)
+					}
+					lab.pause()
+					cables := cablesIn(lab.client.recorded()...)
+					require.NotEmpty(t, cables)
+					for _, c := range cables {
+						a, b := placedEnd(t, c.ATerminations), placedEnd(t, c.BTerminations)
+						onA := a == w.aName+"/Ethernet5 in "+w.inA || b == w.aName+"/Ethernet5 in "+w.inA
+						toX := strings.HasPrefix(a, "sw-x/Ethernet1 ") || strings.HasPrefix(b, "sw-x/Ethernet1 ")
+						assert.True(t, onA && toX, "cable %s <-> %s", a, b)
+					}
 				})
-				for i := range 4 {
+			}
+			if w.aName != w.bName {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s/both ends %v/one device under both spellings", w.name, both), func(t *testing.T) {
+				targets := "\n        - host: 192.0.2.4" + w.aPlace + "\n        - host: 192.0.2.2" + w.bPlace + "\n        - host: 192.0.2.1"
+				core := func() map[string]snmp.PDU {
+					return lldpAgent(w.aName, chassisA, lldpPort{ifIndex: 5, name: "Ethernet5", mac: "00:00:5e:00:53:b5", hears: []lldpHeard{heard("sw-x", chassisX, "Ethernet1")}})
+				}
+				lab := newCableLab(t, cablePolicy(options, targets), map[string]map[string]snmp.PDU{
+					"192.0.2.4": core(),
+					"192.0.2.2": core(),
+					"192.0.2.1": lldpAgent("sw-x", chassisX, lldpPort{ifIndex: 1, name: "Ethernet1", mac: "00:00:5e:00:53:a5", hears: []lldpHeard{heard(w.aName, chassisA, "Ethernet5")}}),
+				})
+				for i := range 3 {
 					lab.read(i)
 				}
 				lab.pause()
-				cables := cablesIn(lab.client.recorded()...)
-				require.NotEmpty(t, cables)
-				for _, c := range cables {
-					ends := endNames(t, c)
-					assert.ElementsMatch(t, []string{"core/ethernet5", "sw-x/ethernet1"}, []string{strings.ToLower(ends[0]), strings.ToLower(ends[1])})
+				assert.Empty(t, cablesIn(lab.client.recorded()...), "NetBox may hold one device or two")
+				var ambiguous float64
+				for _, line := range recordsWithMessage(t, lab.logs, cablesLine) {
+					if n, ok := line["no_cable_"+neighbors.ReasonDeviceAmbiguous].(float64); ok {
+						ambiguous += n
+					}
 				}
-			})
-			t.Run(fmt.Sprintf("%s/both ends %v/two devices", spelling.name, both), func(t *testing.T) {
-				lab := newCableLab(t, policy, map[string]map[string]snmp.PDU{
-					"192.0.2.4": core("core", chassisB, "sw-x", chassisX, "00:00:5e:00:53:b5"),
-					"192.0.2.2": core(spelling.core, chassisCore2, "sw-y", chassisY, "00:00:5e:00:53:c5"),
-					"192.0.2.1": sw("sw-x", chassisX, chassisB),
-					"192.0.2.5": sw("sw-y", chassisY, chassisCore2),
-				})
-				for i := range 4 {
-					lab.read(i)
-				}
-				lab.pause()
-				assert.Empty(t, cablesIn(lab.client.recorded()...), "both cables would end on the one NetBox core's Ethernet5")
+				assert.Positive(t, ambiguous, "sw-x's neighbor is counted as device_ambiguous")
 			})
 		}
 	}

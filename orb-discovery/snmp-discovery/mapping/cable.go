@@ -31,10 +31,12 @@ func CableEnd(iface *diode.Interface) *diode.Interface {
 // A device name is unique per site and tenant, and a tenant name per group:
 // a grouped and an ungrouped tenant of one name can be two NetBox tenants, so
 // the group is part of the key. Each part is taken as Diode reads it, trimmed.
-// The name key ignores case: NetBox takes device names that differ only in
-// case as one device, and Diode finds a site, tenant or group written in
-// another case by the slug it makes of the name. NetBox tells asset tags
-// apart by case.
+// The name ignores the case of the letters A to Z, since NetBox takes device
+// names that differ only in case as one device. Which other letters it lowers
+// depends on the Unicode version of its Python and its database, so those keep
+// their case. A site, tenant or group keeps its case: NetBox can hold two whose
+// names differ only in case, when one slug was set by hand, and two devices of
+// one name in them are two devices. NetBox tells asset tags apart by case.
 func DeviceKey(d *diode.Device) string {
 	if d == nil {
 		return ""
@@ -53,16 +55,26 @@ func DeviceKey(d *diode.Device) string {
 				group = nonBlank(d.Tenant.Group.Name)
 			}
 		}
-		key := "name:" + name + "\x00" + site + "\x00" + tenant
+		key := "name:" + lowerASCII(name) + "\x00" + site + "\x00" + tenant
 		if group != "" {
 			key += "\x00" + group
 		}
-		return strings.ToLower(key)
+		return key
 	}
 	if tag := nonBlank(d.AssetTag); tag != "" {
 		return "tag:" + tag
 	}
 	return ""
+}
+
+// lowerASCII lowers the letters A to Z and keeps every other character.
+func lowerASCII(s string) string {
+	return strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, s)
 }
 
 // NewCable joins two cable ends. It carries the tags, the run ID and the ends

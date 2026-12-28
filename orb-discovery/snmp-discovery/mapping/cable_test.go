@@ -129,21 +129,39 @@ func TestDeviceKey(t *testing.T) {
 		assert.Empty(t, DeviceKey(&diode.Device{Name: diode.String("\x1f")}))
 	})
 
-	// NetBox takes device names that differ only in case as one device, and
-	// Diode finds a site, tenant or group written in another case by the slug
-	// it makes of the name. NetBox tells asset tags apart by case.
-	t.Run("text that differs only in case", func(t *testing.T) {
+	// NetBox takes device names that differ only in case as one device in a
+	// site and tenant. Every version of it lowers A to Z alike; which other
+	// letters it lowers depends on its Unicode version, so they keep their
+	// case. NetBox tells asset tags apart by case.
+	t.Run("names that differ only in case", func(t *testing.T) {
+		assert.Equal(t, DeviceKey(base), DeviceKey(named("SW-A", "site-1", "tenant-1")))
+		assert.Equal(t, DeviceKey(named("az", "site-1", "")), DeviceKey(named("AZ", "site-1", "")), "the first and the last letter")
+		for _, pair := range [][2]string{
+			{"İSTANBUL", "ISTANBUL"},           // Python lowers İ to i and a combining dot
+			{"core-\u1c89", "core-\u1c8a"},     // a pair since Unicode 16
+			{"ΟΔΟΣ", "οδοσ"},                   // Python lowers Σ by its place in the word
+			{"ÄRGER", "ärger"},                 // a pair in every version, kept like the rest
+			{"\u212aiosk", "kiosk"},            // the Kelvin sign, which lowers to k
+			{"\u017fw-a", "sw-a"},              // the long s, whose capital is S
+			{"sw-@", "sw-`"}, {"sw-[", "sw-{"}, // the characters next to A and Z
+		} {
+			assert.NotEqual(t, DeviceKey(named(pair[0], "site-1", "")), DeviceKey(named(pair[1], "site-1", "")), "%+q and %+q", pair[0], pair[1])
+		}
+		assert.NotEqual(t, DeviceKey(base), DeviceKey(named("sw-a2", "site-1", "tenant-1")))
+		assert.NotEqual(t, DeviceKey(&diode.Device{AssetTag: diode.String("tag-1")}), DeviceKey(&diode.Device{AssetTag: diode.String("TAG-1")}))
+	})
+
+	// NetBox can hold two sites, two tenants or two tenant groups whose names
+	// differ only in case, when one slug was set by hand.
+	t.Run("sites, tenants and groups keep their case", func(t *testing.T) {
 		grouped := func(name, site, tenant, group string) *diode.Device {
 			d := named(name, site, tenant)
 			d.Tenant.Group = &diode.TenantGroup{Name: diode.String(group)}
 			return d
 		}
-		assert.Equal(t, DeviceKey(base), DeviceKey(named("SW-A", "site-1", "tenant-1")))
-		assert.Equal(t, DeviceKey(base), DeviceKey(named("sw-a", "Site-1", "TENANT-1")))
-		assert.Equal(t, DeviceKey(grouped("sw-a", "site-1", "tenant-1", "group-1")), DeviceKey(grouped("sw-a", "site-1", "tenant-1", "GROUP-1")))
-		assert.Equal(t, DeviceKey(named("ärger", "site-1", "")), DeviceKey(named("ÄRGER", "site-1", "")), "letters past ASCII")
-		assert.NotEqual(t, DeviceKey(base), DeviceKey(named("sw-a2", "site-1", "tenant-1")))
-		assert.NotEqual(t, DeviceKey(&diode.Device{AssetTag: diode.String("tag-1")}), DeviceKey(&diode.Device{AssetTag: diode.String("TAG-1")}))
+		assert.NotEqual(t, DeviceKey(base), DeviceKey(named("sw-a", "Site-1", "tenant-1")))
+		assert.NotEqual(t, DeviceKey(base), DeviceKey(named("sw-a", "site-1", "TENANT-1")))
+		assert.NotEqual(t, DeviceKey(grouped("sw-a", "site-1", "tenant-1", "group-1")), DeviceKey(grouped("sw-a", "site-1", "tenant-1", "GROUP-1")))
 	})
 
 	t.Run("same asset tag, different names", func(t *testing.T) {
