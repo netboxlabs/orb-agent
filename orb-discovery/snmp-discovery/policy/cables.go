@@ -37,6 +37,33 @@ const (
 	oidSysName = ".1.3.6.1.2.1.1.5.0"
 )
 
+// portTables are the tables a port's device, name and type come from.
+var portTables = []string{
+	oidSysName,
+	".1.3.6.1.2.1.2.2.1.2",       // ifDescr
+	".1.3.6.1.2.1.2.2.1.3",       // ifType, which tells a sub-interface from its port
+	".1.3.6.1.2.1.31.1.1.1.1",    // ifName
+	".1.3.6.1.2.1.47.1.1.1.1.4",  // entPhysicalContainedIn, and the rest of what a stack's members come from
+	".1.3.6.1.2.1.47.1.1.1.1.5",  // entPhysicalClass
+	".1.3.6.1.2.1.47.1.1.1.1.6",  // entPhysicalParentRelPos
+	".1.3.6.1.2.1.47.1.1.1.1.7",  // entPhysicalName
+	".1.3.6.1.2.1.47.1.1.1.1.11", // entPhysicalSerialNum
+	".1.3.6.1.2.1.47.1.3.2.1.2",  // entAliasMappingIdentifier
+}
+
+// portsReadWhole is false, with a warning, when an SNMP error ended one of
+// portTables. A port could then be sent under another name, or on another
+// member of a stack, and its cable would stay there.
+func portsReadWhole(log *slog.Logger, inPart []string) bool {
+	for _, table := range inPart {
+		if slices.Contains(portTables, table) {
+			log.Warn(neighborReadFailedMsg, "error", fmt.Errorf("an SNMP error ended the walk of %s", table))
+			return false
+		}
+	}
+	return true
+}
+
 // neighborRead is what a crawl hands to the cable step.
 type neighborRead struct {
 	data            neighbors.SNMPData

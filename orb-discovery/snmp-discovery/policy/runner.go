@@ -1065,6 +1065,10 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 	auth := r.resolveTargetAuthentication(target)
 
 	host := snmp.NewHost(targetHost, target.Port, r.retries, r.snmpTimeout, auth, log, r.ClientFactory)
+	walkCtx, cables := ctx, r.config.Options.CableDiscoveryEnabled()
+	if cables {
+		walkCtx = snmp.WithEveryRow(ctx) // see portsReadWhole
+	}
 
 	// Phase 1: walk generic OIDs (sysObjectID/sysDescr included).
 	genericOIDs := mappingConfig.GenericObjectIDs()
@@ -1077,7 +1081,7 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 	generic := newWalkHandoff(log)
 	startWalk(func() {
 		defer sendWalkPanic(generic)
-		oids, err := host.Walk(ctx, genericOIDs)
+		oids, err := host.Walk(walkCtx, genericOIDs)
 		generic.deliver(walkResult{oids, err})
 	})
 
@@ -1116,7 +1120,7 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 			vendorWalk := newWalkHandoff(log)
 			startWalk(func() {
 				defer sendWalkPanic(vendorWalk)
-				out, err := host.Walk(ctx, vendorOIDs)
+				out, err := host.Walk(walkCtx, vendorOIDs)
 				vendorWalk.deliver(walkResult{out, err})
 			})
 			select {
@@ -1164,7 +1168,8 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 	// device, so only a stopped policy ends the crawl here.
 	var lldp mapping.ObjectIDValueMap
 	var lldpWalked bool
-	if r.config.Options.CableDiscoveryEnabled() {
+	cables = cables && portsReadWhole(log, host.InPart())
+	if cables {
 		lldp, lldpWalked, err = r.walkNeighbors(ctx, log, host, oids[oidSysName].Value)
 		if err != nil {
 			return nil, nil, nil, err
@@ -1311,7 +1316,7 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 	}
 
 	var read *neighborRead
-	if r.config.Options.CableDiscoveryEnabled() {
+	if cables {
 		read = r.readNeighbors(log, oids, lldp, lldpWalked, vendor, entities, ifIndexByIface)
 	}
 

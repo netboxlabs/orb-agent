@@ -681,8 +681,8 @@ At debug level the backend also logs one line per cable sent on one end's word (
 
 | Warning | Meaning | What still happens |
 |---|---|---|
-| `neighbor walk failed; the device is sent without cables` | The LLDP tables could not be read whole (the device did not answer, the walk failed or ended short, or its time ran out), or another device answered them, one with another `sysName` than the crawl read (see **What it needs**). When the SNMP layer logged its own warning for the same failure (`error walking object ID` or `could not connect to host`), that line comes just before this one and belongs to it. | The device's ports can still be the far end of a cable another device reports, when that report gives the MAC of one of the device's interfaces as its chassis ID. |
-| `neighbor data could not be read; the device is sent without cables` | What was walked could not be turned into the device's neighbors and ports. | No cable goes out with this read, and the device is left out of matching until its next read. |
+| `neighbor walk failed; the device is sent without cables` | The LLDP tables could not be read whole (the device did not answer, or kept answering with an SNMP error status, the walk failed or ended short, or its time ran out), or another device answered them, one with another `sysName` than the crawl read (see **What it needs**). When the SNMP layer logged its own warning for the same failure (`error walking object ID` or `could not connect to host`), that line comes just before this one and belongs to it. | The device's ports can still be the far end of a cable another device reports, when that report gives the MAC of one of the device's interfaces as its chassis ID. |
+| `neighbor data could not be read; the device is sent without cables` | What was walked could not be turned into the device's neighbors and ports, or an SNMP error status ended a table that its ports' names, types or devices come from (`error` names the table). | No cable goes out with this read, and the device is left out of matching until its next read. |
 | `neighbor table over the row limit; the device is sent without cables` | The device has more than 10,000 LLDP neighbor rows. The neighbor walk reads each column of the LLDP remote table only up to one row past the limit, so `rows` is then one more than `limit`, and, when the table had more rows than that, the SNMP layer's `error walking object ID` line for that table comes just before; otherwise `rows` says how many. It is read as a device whose neighbors were not read. | As for a failed neighbor walk. |
 | `cables not accepted` | The cable request failed, or Diode reported an error for it (`error`, and the number of cables in `cables`). The read's `cables` line has `sent=0`. | The cables are sent again at the pause after the device's next read. |
 | `cable step failed; the device was sent without cables` | The cable step itself failed. | As for neighbor data that could not be read. |
@@ -799,9 +799,13 @@ the table with the rows collected before it, kept and logged as a warning: an
 agent delivering an OID it already delivered, and a table reaching 500,000
 rows. A table the walk cannot finish for any other reason, the device going
 silent or answering with something other than SNMP, fails the target, as it
-always did. An SNMP error status ends a table without failing it. The policy's
-`timeout` bounds the whole walk: once it expires, the walk stops at the next
-row and the target fails.
+always did. An SNMP error status ends a table without failing it. With
+`discover_cables` on, a request answered with one is first sent again, up to
+`retries` times, and a table it still ends is logged as a warning; the device
+is then sent without cables if its neighbors, or the names, types or stack
+members of its ports, come from that table. The policy's `timeout` bounds the
+whole walk: once it expires, the walk stops at the next row and the target
+fails.
 
 A request that gets no usable answer, either none within `snmp_timeout` or
 one that cannot be decoded or authenticated, is sent again, up to `retries`

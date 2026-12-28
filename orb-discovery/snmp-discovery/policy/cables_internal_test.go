@@ -161,7 +161,8 @@ type walkScript struct {
 	panic  bool
 	block  bool // waits for the walk's context to end and returns its error
 	// err fails the walk: returned with the rows when it is one of the bounds
-	// a walk can end short at, as the SNMP client does, and alone otherwise.
+	// a walk can end short at, as the SNMP client does, and alone otherwise. An
+	// error the agent answered with goes unsaid unless the walk is to tell.
 	err error
 }
 
@@ -197,7 +198,9 @@ func (w *scriptedWalker) Walk(ctx context.Context, oid string, identifierSize in
 	case s.block:
 		<-ctx.Done()
 		return nil, ctx.Err()
-	case s.err == nil, errors.Is(s.err, snmp.ErrWalkTruncated), errors.Is(s.err, snmp.ErrWalkRepeated):
+	case errors.Is(s.err, snmp.ErrWalkErrored) && !snmp.EveryRow(ctx):
+		return rows, nil
+	case s.err == nil, errors.Is(s.err, snmp.ErrWalkTruncated), errors.Is(s.err, snmp.ErrWalkRepeated), errors.Is(s.err, snmp.ErrWalkErrored):
 		return rows, s.err
 	}
 	return nil, s.err
@@ -413,6 +416,72 @@ func TestQueryTargetNeighborTruncationIsNotRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+// When an SNMP error ended a table that a port's device, name or type comes
+// from, the device is sent as it was read, and not its cables. Any other table
+// leaves the cables as they are, and with cables off the crawl does not ask.
+func TestQueryTargetPortTablesReadInPartAreNoNeighborRead(t *testing.T) {
+	const inPart = "table walk ended at an SNMP error; keeping what was collected"
+	noCables := strings.Replace(neighborPolicy, "discover_cables: true", "discover_cables: false", 1)
+	crawl := func(t *testing.T, policyYAML, oid string) (*scriptedWalker, *neighborRead, *lockedBuffer) {
+		rows := swA()
+		rows[oidSysObjectID] = snmp.PDU{Type: gosnmp.ObjectIdentifier, Value: ".1.3.6.1.4.1.9.1.1"} // for the vendor's own tables
+		w := &scriptedWalker{rowWalker: rowWalker{rows: rows}, script: map[string]walkScript{oid: {err: snmp.ErrWalkErrored}}}
+		r, logs := newNeighborRunner(t, policyYAML, w)
+		entities, read, err := queryNeighbors(t, r)
+		require.NoError(t, err)
+		requireDevice(t, entities, "sw-a")
+		return w, read, logs
+	}
+	for oid, whole := range map[string]bool{
+		".1.3.6.1.2.1.1.5.0":            false, // sysName
+		".1.3.6.1.2.1.2.2.1.2":          false, // ifDescr
+		".1.3.6.1.2.1.2.2.1.3":          false, // ifType
+		".1.3.6.1.2.1.31.1.1.1.1":       false, // ifName
+		".1.3.6.1.2.1.47.1.1.1.1.4":     false, // entPhysicalContainedIn
+		".1.3.6.1.2.1.47.1.1.1.1.5":     false, // entPhysicalClass
+		".1.3.6.1.2.1.47.1.1.1.1.6":     false, // entPhysicalParentRelPos
+		".1.3.6.1.2.1.47.1.1.1.1.7":     false, // entPhysicalName
+		".1.3.6.1.2.1.47.1.1.1.1.11":    false, // entPhysicalSerialNum
+		".1.3.6.1.2.1.47.1.3.2.1.2":     false, // entAliasMappingIdentifier
+		".1.3.6.1.2.1.1.4.0":            true,  // sysContact
+		".1.3.6.1.2.1.4.20.1.1":         true,  // ipAdEntAddr
+		".1.3.6.1.2.1.31.1.1.1.18":      true,  // ifAlias
+		".1.3.6.1.2.1.17.7.1.4.5.1.1":   true,  // dot1qPvid
+		".1.3.6.1.4.1.9.9.68.1.2.2.1.2": true,  // vmVlan, one of the vendor's
+	} {
+		t.Run(oid, func(t *testing.T) {
+			w, read, logs := crawl(t, neighborPolicy, oid)
+			assert.Len(t, recordsWithMessage(t, logs, inPart), 1)
+			failed := recordsWithMessage(t, logs, neighborReadFailed)
+			if whole {
+				require.NotNil(t, read)
+				assert.True(t, read.lldpRead)
+				assert.Empty(t, failed)
+			} else {
+				assert.Nil(t, read)
+				assert.False(t, slices.ContainsFunc(w.walked(), func(oid string) bool { return strings.HasPrefix(oid, oidLLDP) }))
+				require.Len(t, failed, 1)
+				assert.Equal(t, "an SNMP error ended the walk of "+oid, failed[0]["error"])
+			}
+
+			_, read, logs = crawl(t, noCables, oid)
+			assert.Nil(t, read)
+			assert.Empty(t, recordsWithMessage(t, logs, inPart))
+			assert.Empty(t, recordsWithMessage(t, logs, neighborReadFailed))
+		})
+	}
+}
+
+// The crawl walks each of portTables under that object ID, by which it names a
+// table it read in part.
+func TestPortTablesAreTablesOfTheCrawl(t *testing.T) {
+	w := &scriptedWalker{rowWalker: rowWalker{rows: swA()}}
+	r, _ := newNeighborRunner(t, neighborPolicy, w)
+	_, _, err := queryNeighbors(t, r)
+	require.NoError(t, err)
+	assert.Subset(t, w.walked(), portTables)
 }
 
 // sharedAddress is an address more than one device answers: each SNMP session
@@ -2248,6 +2317,51 @@ func TestAWeakReportHoldsBackALinkWhicheverReadFinishesFirst(t *testing.T) {
 		assert.Equal(t, map[string]string{hostA + "/Ethernet1": "contradicted", hostC + "/Ethernet3": "not_confirmed"},
 			noCableReasons(t, lab.logs), "reads in order %v", order)
 	}
+}
+
+// Gi2/0/1 is a port of a stack's second member. A read whose walk of
+// entPhysicalClass an SNMP error ended before that member's row has it on the
+// first: the device goes out so, and no cable on that port does, neither from
+// that read nor, as the far end, from sw-b's.
+func TestAStackReadInPartMovesNoCable(t *testing.T) {
+	const class = ".1.3.6.1.2.1.47.1.1.1.1.5"
+	stack := lldpAgent("stack", chassisA,
+		lldpPort{ifIndex: 1, name: "Gi1/0/1", mac: "00:00:5e:00:53:11"},
+		lldpPort{ifIndex: 2, name: "Gi2/0/1", mac: "00:00:5e:00:53:12", hears: []lldpHeard{heard("sw-b", chassisB, "Ethernet1")}})
+	for i, chassis := range []string{"1", "1000"} {
+		stack[".1.3.6.1.2.1.47.1.1.1.1.4."+chassis] = snmp.PDU{Type: gosnmp.Integer, Value: 0}
+		stack[class+"."+chassis] = snmp.PDU{Type: gosnmp.Integer, Value: 3}
+		stack[".1.3.6.1.2.1.47.1.1.1.1.6."+chassis] = snmp.PDU{Type: gosnmp.Integer, Value: i + 1}
+		stack[".1.3.6.1.2.1.47.1.1.1.1.11."+chassis] = snmp.PDU{Type: gosnmp.OctetString, Value: fmt.Sprintf("SN%d", i+1)}
+	}
+	first := maps.Clone(stack)
+	delete(first, class+".1000")
+	whole := &rowWalker{rows: stack}
+	inPart := &scriptedWalker{rowWalker: rowWalker{rows: first}, script: map[string]walkScript{class: {err: snmp.ErrWalkErrored}}}
+	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{
+		hostA: nil,
+		hostB: lldpAgent("sw-b", chassisB, lldpPort{ifIndex: 1, name: "Ethernet1", mac: "00:00:5e:00:53:21", hears: []lldpHeard{heard("stack", chassisA, "Gi2/0/1")}}),
+	})
+	for _, round := range []struct {
+		stack snmp.Walker
+		want  [][2]string
+	}{
+		{inPart, nil},
+		{whole, [][2]string{{"stack-2/Gi2/0/1", "sw-b/Ethernet1"}, {"stack-2/Gi2/0/1", "sw-b/Ethernet1"}}}, // one from each read
+		{inPart, nil},
+	} {
+		lab.agents.set(hostA, round.stack)
+		sent := len(lab.client.recorded())
+		lab.read(0)
+		lab.read(1)
+		lab.pause()
+		var got [][2]string
+		for _, c := range cablesIn(lab.client.recorded()[sent:]...) {
+			got = append(got, endNames(t, c))
+		}
+		assert.Equal(t, round.want, got)
+	}
+	assert.Len(t, recordsWithMessage(t, lab.logs, neighborReadFailed), 2)
 }
 
 // Reads store what they heard and send no cable: the cables of the reads
