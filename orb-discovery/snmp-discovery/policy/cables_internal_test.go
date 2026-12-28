@@ -2228,6 +2228,62 @@ func TestAReadStartsWhileThePauseMatches(t *testing.T) {
 	assert.Len(t, cablesIn(lab.client.recorded()...), 2, "the paused reads' cables")
 }
 
+// A read queued on the round's lock just behind a pause, while the lock
+// starves, gets the lock whenever the pause lets it go: Go's mutex hands a
+// starving lock to the waiter at the front of its queue. The pause holds the
+// round's lock from its check until the store is locked, and the store stays
+// busy here, so a read that starts before the store is released started
+// before the pause checked, and the pause then matches nothing.
+func TestAReadQueuedBehindThePauseWaitsForTheStore(t *testing.T) {
+	for range 3 {
+		lab, h := newMatchingHoldLab(t)
+		c := &lab.r.cables
+		pause := c.pause
+		h.armed.Store(true)
+		busy := make(chan struct{})
+		go func() {
+			defer close(busy)
+			lab.r.neighborStore.Match(lab.key(2))
+		}()
+		h.held(t)
+
+		c.mu.Lock()
+		paused := make(chan struct{})
+		go func() {
+			defer close(paused)
+			lab.r.paused(pause)
+		}()
+		time.Sleep(2 * time.Millisecond)
+		started := make(chan struct{})
+		go func() {
+			lab.r.readStarted()
+			close(started)
+		}()
+		time.Sleep(3 * time.Millisecond)
+		// The pause wakes after waiting over 1 ms and finds the lock taken
+		// back, so the lock starves with the pause at the front of its queue.
+		c.mu.Unlock()
+		if c.mu.TryLock() {
+			time.Sleep(2 * time.Millisecond)
+			c.mu.Unlock()
+		}
+		early := false
+		select {
+		case <-started:
+			early = true
+		case <-time.After(200 * time.Millisecond):
+		}
+		close(h.release)
+		<-busy
+		<-paused
+		<-started
+		lab.r.readEnded()
+		sent := len(cablesIn(lab.client.recorded()...))
+		require.Contains(t, []int{0, 2}, sent)
+		require.False(t, early && sent > 0, "a read queued behind the pause started before the pause had the store, and the pause matched the reads")
+	}
+}
+
 // A policy stopped before its reads pause sends none of their cables.
 func TestStopBeforeThePauseSendsNoCable(t *testing.T) {
 	withCablePause(t, 20*time.Millisecond)
