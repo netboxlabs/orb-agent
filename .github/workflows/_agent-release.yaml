@@ -50,7 +50,7 @@ env:
   # renovate: datasource=docker depName=netboxlabs/pktvisor
   PKTVISOR_TAG: 5.0.0-alpine@sha256:bb00244d9e22ca1251c4d9dc00743807d5de91b93b7a7e00f6bac7bb98c48fce
   # renovate: datasource=docker depName=netboxlabs/opentelemetry-infinity
-  OTEL_TAG: v0.167.0@sha256:e47b386e24480fb0f181d597ed0021f83c6014ead670c2b101d21ae1d50775ae
+  OTEL_TAG: v0.167.0@sha256:7ca858c8b4f0ad8a2886d3d9cd35d00df9aa2780fdf806a41249b41f09dbb460
 
 jobs:
   get-next-version:
