@@ -1214,6 +1214,7 @@ func TestAStreamThatNeverSyncsEndsTheAttempt(t *testing.T) {
 				case err := <-errs:
 					require.Error(t, err)
 					assert.Equal(t, tc.silent, errors.Is(err, ErrStreamSilent), "silence is reported as such and a stall is not: %v", err)
+					assert.Equal(t, !tc.silent, errors.Is(err, ErrStreamStalled), "a stall is reported as such: %v", err)
 					assert.Eventually(t, func() bool { return srv.streamsOpen.Load() == 0 }, 10*time.Second, 20*time.Millisecond,
 						"the attempt is torn down")
 					return
@@ -1271,6 +1272,7 @@ func assertOrdinaryClose(t *testing.T, notes <-chan Notification, errs <-chan er
 			}
 			require.Error(t, err)
 			assert.False(t, errors.Is(err, ErrStreamSilent), "a stream that synced is not silent: %v", err)
+			assert.True(t, errors.Is(err, ErrStreamEnded), "the close is reported as the target ending the stream: %v", err)
 			assert.Equal(t, codes.Unknown, status.Code(err), "the close carries no code a consumer reads as a refusal: %v", err)
 			return
 		case <-deadline:

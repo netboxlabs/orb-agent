@@ -602,7 +602,7 @@ there is no reason for a device no profile matches, as SNMP has.
 
 | `reason` | The attempt failed because |
 |---|---|
-| `unreachable` | The collector could not reach the target, or it did not answer in time: the connection refused, no route to it, a name that does not resolve, a TLS handshake that failed, a stream the device dropped, or gRPC's `Unavailable` or `DeadlineExceeded`. |
+| `unreachable` | The collector could not reach the target, or it did not answer in time: the connection refused, no route to it, a name that does not resolve, a TLS handshake that failed, a stream whose initial dump stalled or that served nothing in time, a stream the device ended, or gRPC's `Unavailable` or `DeadlineExceeded`. |
 | `auth_failed` | The target refused the credential: gRPC's `Unauthenticated` or `PermissionDenied`. |
 | `error` | Anything else, such as a target that answered and refused what was asked of it. |
 

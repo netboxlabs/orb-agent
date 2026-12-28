@@ -83,6 +83,15 @@ var ErrAfterData = errors.New("after the stream served data")
 // nothing.
 var ErrStreamSilent = errors.New("the stream served nothing")
 
+// ErrStreamStalled marks a stream whose initial dump stopped before its sync
+// response: the target served some of it, then nothing more within the probe
+// deadline. The same rung reconnects through it.
+var ErrStreamStalled = errors.New("the initial dump of a stream stalled before its sync response")
+
+// ErrStreamEnded marks a stream the target ended after accepting it, with no
+// error of its own to read. The same rung reconnects through it.
+var ErrStreamEnded = errors.New("a stream of the attempt ended")
+
 // Mode is a delivery mode.
 type Mode string
 

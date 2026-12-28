@@ -688,7 +688,7 @@ func (c *Collector) consume(ctx context.Context, notes <-chan gnmi.Notification,
 			// returned plain, for the loop to record, back off from and open
 			// another stream on the same rung.
 			if productive {
-				return errors.New("the initial dump stalled before its sync response")
+				return gnmi.ErrStreamStalled
 			}
 			return refused(errors.New("the stream sent nothing within the probe deadline"))
 		case err, ok := <-errs:
@@ -715,7 +715,7 @@ func (c *Collector) consume(ctx context.Context, notes <-chan gnmi.Notification,
 				if !synced && !productive {
 					return refused(errors.New("stream closed"))
 				}
-				return errors.New("stream closed")
+				return gnmi.ErrStreamEnded
 			}
 			if n.SyncDone && len(n.Updates) == 0 && len(n.Deletes) == 0 {
 				reconcile(n)
