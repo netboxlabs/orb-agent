@@ -162,7 +162,7 @@ func TestParseSNMPTrimMatchesMapper(t *testing.T) {
 
 // Some agents send an ID with the NUL that ends its text as a C string. It is
 // no part of the ID, so the ID reads as one sent without it. Bytes that are not
-// text, or that may be a MAC, stay as they came.
+// text, or that may be a number or a MAC, stay as they came.
 func TestParseSNMPDropsTheNULThatEndsAnID(t *testing.T) {
 	const noSubtype = 0
 	kinds := []struct {
@@ -188,7 +188,9 @@ func TestParseSNMPDropsTheNULThatEndsAnID(t *testing.T) {
 		}{
 			{"a locally assigned text", 7, "1/25\x00", "1/25"},
 			{"a text of six bytes", 7, "Eth12\x00", "Eth12"},
-			{"a text of one character", 7, "5\x00", "5"},
+			{"an interface name of one character", 5, "5\x00", "5"},
+			{"a text of two characters", 7, "p1\x00", "p1"},
+			{"a text of two characters without a subtype", noSubtype, "p1\x00", "p1"},
 			{"a text with spaces", 7, " port 1 \x00", " port 1 "},
 			{"a text without a subtype", noSubtype, "Ethernet1\x00", "Ethernet1"},
 			{"a short text without a subtype", noSubtype, "Te1\x00", "Te1"},
@@ -198,6 +200,8 @@ func TestParseSNMPDropsTheNULThatEndsAnID(t *testing.T) {
 			{"a MAC of text and a NUL", k.macSubtype, "ABCDE\x00", "ABCDE\x00"},
 			{"six bytes without a subtype", noSubtype, "ABCDE\x00", "ABCDE\x00"},
 			{"seven bytes that are no MAC", k.macSubtype, "Eth1/1\x00", "Eth1/1\x00"},
+			{"a number in two bytes", 7, "5\x00", "5\x00"},
+			{"a number in two bytes without a subtype", noSubtype, "5\x00", "5\x00"},
 			{"a number in four bytes", 7, "1\x00\x00\x00", "1\x00\x00\x00"},
 			{"a NUL inside", 7, "1\x0025\x00", "1\x0025\x00"},
 			{"a byte that is no text", 7, "1/25\x01\x00", "1/25\x01\x00"},

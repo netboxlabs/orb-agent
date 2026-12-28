@@ -134,8 +134,10 @@ func SameID(a, b ID, macSubtype int) bool {
 
 // withoutFinalNUL drops the NUL that ends the text of an ID as a C string: some
 // agents send it and others do not. It drops one, since a number held in
-// several bytes can end in more. Bytes that may be a MAC stay: under macSubtype
-// only the text of a MAC loses it, and six bytes without a subtype keep it.
+// several bytes can end in more. Under a local or no subtype one character and
+// a NUL stay, since they can be a number in two bytes, the low one first. Bytes
+// that may be a MAC stay: under macSubtype only the text of a MAC loses it, and
+// six bytes without a subtype keep it.
 func (id ID) withoutFinalNUL(macSubtype int) ID {
 	text, ended := strings.CutSuffix(id.Value, "\x00")
 	if !ended || text == "" || !printable(text) {
@@ -146,8 +148,8 @@ func (id ID) withoutFinalNUL(macSubtype int) ID {
 		if _, ok := MACFromText(text); !ok {
 			return id
 		}
-	case 0:
-		if len(id.Value) == 6 {
+	case 0, PortSubtypeLocal:
+		if len(text) == 1 || id.Subtype == 0 && len(id.Value) == 6 {
 			return id
 		}
 	}
