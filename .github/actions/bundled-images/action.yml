@@ -85,7 +85,9 @@ runs:
             echo "::error::$name must be tag@sha256:<digest>, got '$ref'"
             exit 1
           fi
-          if ! got=$(docker buildx imagetools inspect "$image:$tag" --format '{{.Manifest.Digest}}'); then
+          # buildx 0.23 prints its default view for any format starting with
+          # {{.Manifest, so printf is what makes it print only the digest.
+          if ! got=$(docker buildx imagetools inspect "$image:$tag" --format '{{printf "%s" .Manifest.Digest}}'); then
             echo "::$MOVED::could not resolve $image:$tag"
             [ "$MOVED" = warning ] || failed=1
           elif [ "$got" != "$pinned" ]; then
