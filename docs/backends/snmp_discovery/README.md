@@ -52,6 +52,8 @@ orb:
         agent_name: agent01
 ```
 
+The `target` in this example is for a self-hosted Diode server. For NetBox Enterprise on Embedded Cluster, or on Helm with the Gateway API, use `grpcs://<host>` with no path: from 2.6.0, a target that ends in `/diode` fails there. For NetBox Enterprise behind an nginx Ingress, use `grpcs://<host>/diode`. See [Client Target](https://netboxlabs.com/docs/enterprise/helm/configuration/diode/#client-target).
+
 ### Backend
 Backend-level settings apply to the `snmp_discovery` process as a whole (distinct from per-policy `config`).
 

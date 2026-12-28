@@ -127,7 +127,7 @@ Shared Diode connection settings used by all discovery backends.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `target` | string | Yes* | Diode server gRPC endpoint, e.g. `grpc://host:8080/diode` |
+| `target` | string | Yes* | Diode server gRPC endpoint, e.g. `grpc://host:8080/diode`. For NetBox Enterprise, see [Client Target](https://netboxlabs.com/docs/enterprise/helm/configuration/diode/#client-target). |
 | `client_id` | string | Yes* | Diode client ID |
 | `client_secret` | string | Yes* | Diode client secret |
 | `agent_name` | string | No | Label attached to all ingested data |
