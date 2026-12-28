@@ -281,6 +281,9 @@ func (m *Manager) validatePolicy(policy config.Policy) error {
 		}
 	}
 
+	if err := validateRetries(policy.Config.Retries); err != nil {
+		return err
+	}
 	if err := validateVrfTenants(policy); err != nil {
 		return err
 	}
