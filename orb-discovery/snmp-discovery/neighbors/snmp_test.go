@@ -203,6 +203,7 @@ func TestParseSNMPDropsTheNULThatEndsAnID(t *testing.T) {
 			{"a number in two bytes", 7, "5\x00", "5\x00"},
 			{"a number in two bytes without a subtype", noSubtype, "5\x00", "5\x00"},
 			{"a number in four bytes", 7, "1\x00\x00\x00", "1\x00\x00\x00"},
+			{"a number in four bytes that reads as two characters", 7, "12\x00\x00", "12\x00\x00"},
 			{"a NUL inside", 7, "1\x0025\x00", "1\x0025\x00"},
 			{"a byte that is no text", 7, "1/25\x01\x00", "1/25\x01\x00"},
 			{"bytes that are not UTF-8", 7, "1/25\xff\x00", "1/25\xff\x00"},

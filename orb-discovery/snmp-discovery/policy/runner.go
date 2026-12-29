@@ -1169,7 +1169,7 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 	var lldp mapping.ObjectIDValueMap
 	var lldpWalked bool
 	if cables {
-		cables, err = r.portsReadWhole(ctx, log, host, oids)
+		cables, err = r.portsReadWhole(ctx, log, host, genericOIDs, oids)
 		if err != nil {
 			return nil, nil, nil, err
 		}

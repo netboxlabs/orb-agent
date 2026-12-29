@@ -421,9 +421,10 @@ func TestQueryTargetNeighborTruncationIsNotRead(t *testing.T) {
 }
 
 // A port table is in doubt when it does not reach the last row of its group: an
-// SNMP error ended it, or the process that serves it left the agent. One that
-// has rows is read again ahead of one that has none: it tells that the MIB is
-// there by then.
+// SNMP error ended it, or the process that serves it left the agent. When one has
+// no row, one that has some is read again ahead of the others and after them: it
+// tells that the MIB is there. The last row comes with them when one table at
+// least is sure to have it: each has rows, and no error ended one.
 func TestPortTablesInDoubt(t *testing.T) {
 	const (
 		ifDescr, ifType, ifSpeed        = ".1.3.6.1.2.1.2.2.1.2", ".1.3.6.1.2.1.2.2.1.3", ".1.3.6.1.2.1.2.2.1.5"
@@ -468,12 +469,13 @@ func TestPortTablesInDoubt(t *testing.T) {
 		oids   mapping.ObjectIDValueMap
 		inPart []string // the tables an SNMP error ended
 		want   []string
+		last   string // comes with the tables of want but the alias map
 		err    string
 	}
 	cases := map[string]doubt{
 		"every row":                   {oids: device(one)},
 		"every row of a stack":        {oids: device(stack), want: []string{entAlias}},
-		"a stack without the map":     {oids: without(device(stack), entAlias), want: []string{entClass, entAlias}},
+		"a stack without the map":     {oids: without(device(stack), entAlias), want: []string{entClass, entAlias, entClass}, last: "1000"},
 		"one chassis without the map": {oids: without(device(one), entAlias), inPart: []string{entAlias}},
 
 		// A MIB no table of which has a row is asked for once more.
@@ -487,11 +489,14 @@ func TestPortTablesInDoubt(t *testing.T) {
 		"bridge ports ended by an error":       {oids: without(device(one), bridgePort+".3"), inPart: []string{bridgePort}, want: []string{bridgePort}},
 		"every bridge port, and an error":      {oids: device(one), inPart: []string{bridgePort}, want: []string{bridgePort}},
 
-		"every column ends at one interface":               {oids: without(device(one), rows(interfaces, ".10")...), inPart: interfaces, want: interfaces},
-		"every column ends at one entity":                  {oids: without(device(one), rows(entities, ".1000")...), inPart: entities, want: entities},
-		"all but one column end at one entity":             {oids: without(device(one), rows(entities[1:], ".1000")...), inPart: entities[1:], want: entities[1:]},
-		"every column ends at one entity, some empty":      {oids: without(device(one), append(rows(entities, ".1000"), rows(entities[2:], ".")...)...), inPart: entities[:2], want: entities},
-		"one column without its last row, one without any": {oids: without(device(one), ifName+".10", ifDescr+"."), want: []string{ifName, ifDescr}},
+		"every column ends at one interface":                             {oids: without(device(one), rows(interfaces, ".10")...), inPart: interfaces, want: interfaces},
+		"every column ends at one entity":                                {oids: without(device(one), rows(entities, ".1000")...), inPart: entities, want: entities},
+		"all but one column end at one entity":                           {oids: without(device(one), rows(entities[1:], ".1000")...), inPart: entities[1:], want: entities[1:]},
+		"every column ends at one entity, some empty":                    {oids: without(device(one), append(rows(entities, ".1000"), rows(entities[2:], ".")...)...), inPart: entities[:2], want: slices.Concat(entities[:1], entities, entities[:1])},
+		"one column without its last row, one without any":               {oids: without(device(one), ifName+".10", ifDescr+"."), want: []string{ifType, ifDescr, ifName, ifType}},
+		"two columns without their last row, one of them after an error": {oids: without(device(one), ifName+".10", ifMAC+".10"), inPart: []string{ifMAC}, want: []string{ifMAC, ifName}},
+		"two columns that end early, each at its own row":                {oids: without(device(one), ifName+".10", ifMAC+".9", ifMAC+".10"), want: []string{ifMAC, ifName}, last: "10"},
+		"a stack with one column cut":                                    {oids: without(device(stack), entName+".1000"), want: []string{entName, entAlias}, last: "1000"},
 	}
 	for _, table := range []string{ifSpeed, ifAlias, entDescr, sysContact, ".1.3.6.1.2.1.17.7.1.4.5.1.1"} {
 		cases["a table no port needs: "+table] = doubt{oids: without(device(one), table), inPart: []string{table}}
@@ -508,8 +513,15 @@ func TestPortTablesInDoubt(t *testing.T) {
 			}
 			for state, inPart := range map[string][]string{" ended by an error": {table}, " ended without one": nil} {
 				cases["with every row, "+table+state] = doubt{oids: device(one), inPart: inPart}
-				cases["without its last row, "+table+state] = doubt{oids: without(device(one), table+last), inPart: inPart, want: []string{table}}
-				cases["without any row, "+table+state] = doubt{oids: without(device(one), table+"."), inPart: inPart, want: []string{witness, table}}
+				cut := doubt{oids: without(device(one), table+last), inPart: inPart, want: []string{table}}
+				if inPart == nil {
+					cut.last = strings.TrimPrefix(last, ".")
+					if table == entClass {
+						cut.want = append(cut.want, entAlias) // it may be a stack
+					}
+				}
+				cases["without its last row, "+table+state] = cut
+				cases["without any row, "+table+state] = doubt{oids: without(device(one), table+"."), inPart: inPart, want: []string{witness, table, witness}}
 			}
 			missing := device(one)
 			delete(missing, table+first)
@@ -524,7 +536,17 @@ func TestPortTablesInDoubt(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tc.want, got)
+			var tables []string
+			for _, d := range got {
+				tables = append(tables, d.oid)
+				assert.Equal(t, rowsOf(tc.oids, d.oid), d.rows, d.oid)
+				last := tc.last
+				if d.oid == entAlias {
+					last = ""
+				}
+				assert.Equal(t, last, d.last, d.oid)
+			}
+			assert.Equal(t, tc.want, tables)
 		})
 	}
 }
@@ -565,34 +587,47 @@ func (w *secondReadWalker) Walk(ctx context.Context, oid string, identifierSize 
 	return w.scriptedWalker.Walk(ctx, oid, identifierSize)
 }
 
-// A port table in doubt is read again: the same rows are what the device gives.
-// When they differ, or cannot be read, its ports may be named or placed wrongly:
-// the device is sent, walks no neighbors, and is no other device's far end.
+// A port table in doubt is read again: the same rows are what the device gives,
+// and when it now reaches the last row the crawl knows of, the rows are what the
+// crawl missed. When they are others, or cannot be read, its ports may be named
+// or placed wrongly: the device is sent, walks no neighbors, and is no other
+// device's far end.
 func TestQueryTargetReadsPortTablesInDoubtAgain(t *testing.T) {
 	const ifDescr, ifName = ".1.3.6.1.2.1.2.2.1.2", ".1.3.6.1.2.1.31.1.1.1.1"
-	// sw-a gives its second interface no ifName.
-	rows := func() map[string]snmp.PDU {
-		rows := swA(ethernet1(hearsSwB), lldpPort{ifIndex: 2, name: "Ethernet2", mac: "00:00:5e:00:53:12"})
-		delete(rows, ifName+".2")
+	// ifNames gives sw-a's interfaces 1 to 3 an ifName each, or none.
+	ifNames := func(names ...string) map[string]snmp.PDU {
+		rows := swA(ethernet1(hearsSwB), lldpPort{ifIndex: 2, name: "Ethernet2", mac: "00:00:5e:00:53:12"}, lldpPort{ifIndex: 3, name: "Ethernet3", mac: "00:00:5e:00:53:13"})
+		for i := range 3 {
+			oid := ifName + "." + strconv.Itoa(i+1)
+			delete(rows, oid)
+			if i < len(names) && names[i] != "" {
+				rows[oid] = snmp.PDU{Type: gosnmp.OctetString, Value: names[i]}
+			}
+		}
 		return rows
 	}
+	rows := func() map[string]snmp.PDU { return ifNames("Ethernet1", "Ethernet2") }
+	later := ifNames("Ethernet1", "Ethernet2")
+	later[ifName+".10"] = snmp.PDU{Type: gosnmp.OctetString, Value: "Ethernet10"}
 	answer := func(rows map[string]snmp.PDU) func(context.Context, string, int) (map[string]snmp.PDU, error) {
 		return (&rowWalker{rows: rows}).Walk
 	}
 	fail := func(err error) func(context.Context, string, int) (map[string]snmp.PDU, error) {
 		return func(context.Context, string, int) (map[string]snmp.PDU, error) { return nil, err }
 	}
-	renamed := rows()
-	renamed[ifName+".1"] = snmp.PDU{Type: gosnmp.OctetString, Value: []byte("Eth1")}
 	for _, tc := range []struct {
 		name      string
 		second    func(ctx context.Context, oid string, identifierSize int) (map[string]snmp.PDU, error)
 		wantError string // empty when the neighbors are read
 	}{
 		{name: "the same rows", second: answer(rows())},
-		{name: "a row more", second: answer(swA(ethernet1(hearsSwB), lldpPort{ifIndex: 2, name: "Ethernet2", mac: "00:00:5e:00:53:12"})), wantError: "a second read of " + ifName + " gave other rows"},
+		{name: "every row", second: answer(ifNames("Ethernet1", "Ethernet2", "Ethernet3"))},
+		{name: "every row, but for an interface gone since", second: answer(ifNames("Ethernet1", "", "Ethernet3"))},
+		{name: "a row of a later interface, the last one gone since", second: answer(later)},
+		{name: "a row less", second: answer(ifNames("Ethernet1")), wantError: "a second read of " + ifName + " gave other rows"},
 		{name: "no rows", second: answer(nil), wantError: "a second read of " + ifName + " gave other rows"},
-		{name: "another name", second: answer(renamed), wantError: "a second read of " + ifName + " gave other rows"},
+		{name: "another name", second: answer(ifNames("Eth1", "Ethernet2")), wantError: "a second read of " + ifName + " gave other rows"},
+		{name: "every row, and another name", second: answer(ifNames("Eth1", "Ethernet2", "Ethernet3")), wantError: "a second read of " + ifName + " gave other rows"},
 		{name: "an SNMP error", second: fail(snmp.ErrWalkErrored), wantError: "a second read of " + ifName + ": " + snmp.ErrWalkErrored.Error()},
 		{name: "no answer", second: fail(errors.New("request timeout (after 0 retries)")), wantError: "a second read of " + ifName + ": request timeout (after 0 retries)"},
 		{name: "a panic", second: func(context.Context, string, int) (map[string]snmp.PDU, error) { panic("second read failure") }, wantError: "panic: second read failure"},
@@ -633,24 +668,32 @@ func TestQueryTargetReadsPortTablesInDoubtAgain(t *testing.T) {
 		})
 	}
 
-	t.Run("a process that comes back during the second read", func(t *testing.T) {
-		crawled := swA()
-		maps.DeleteFunc(crawled, func(oid string, _ snmp.PDU) bool { return strings.HasPrefix(oid, ifDescr+".") })
-		away := true
-		w := &secondReadWalker{scriptedWalker: scriptedWalker{rowWalker: rowWalker{rows: crawled}}, second: func(ctx context.Context, oid string, identifierSize int) (map[string]snmp.PDU, error) {
-			if away {
-				away = false
-				return nil, nil
-			}
-			return (&rowWalker{rows: swA()}).Walk(ctx, oid, identifierSize)
-		}}
-		logs := &lockedBuffer{}
-		r, _ := newPolicyRunner(t, neighborPolicy, w.dial, &recordingClient{}, jsonLogger(logs))
-		_, read, err := queryNeighbors(t, r)
-		require.NoError(t, err)
-		assert.Nil(t, read)
-		assert.Len(t, recordsWithMessage(t, logs, neighborReadFailed), 1)
-	})
+	// The crawl found no ifDescr. The second read finds none either, since the
+	// process is away once more: when it starts, or when it ends.
+	crawled := swA()
+	maps.DeleteFunc(crawled, func(oid string, _ snmp.PDU) bool { return strings.HasPrefix(oid, ifDescr+".") })
+	for name, away := range map[string]func(read int) bool{
+		"a process that comes back during the second read":   func(read int) bool { return read == 1 },
+		"a process that leaves again during the second read": func(read int) bool { return read > 1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			reads := 0
+			w := &secondReadWalker{scriptedWalker: scriptedWalker{rowWalker: rowWalker{rows: crawled}}, second: func(ctx context.Context, oid string, identifierSize int) (map[string]snmp.PDU, error) {
+				if strings.HasPrefix(oid, ".1.3.6.1.2.1.2.") {
+					if reads++; away(reads) {
+						return nil, nil
+					}
+				}
+				return (&rowWalker{rows: swA()}).Walk(ctx, oid, identifierSize)
+			}}
+			logs := &lockedBuffer{}
+			r, _ := newPolicyRunner(t, neighborPolicy, w.dial, &recordingClient{}, jsonLogger(logs))
+			_, read, err := queryNeighbors(t, r)
+			require.NoError(t, err)
+			assert.Nil(t, read)
+			assert.Len(t, recordsWithMessage(t, logs, neighborReadFailed), 1)
+		})
+	}
 
 	// Only tables without a row are in doubt here: no answer is not none again.
 	t.Run("a second read that hangs, and panics once it is given up on", func(t *testing.T) {
@@ -691,6 +734,57 @@ func TestQueryTargetReadsPortTablesInDoubtAgain(t *testing.T) {
 		assert.Nil(t, read)
 		assert.Empty(t, recordsWithMessage(t, logs, neighborReadFailed))
 	})
+}
+
+// The rows a second read adds are as the crawl would have read them, whatever the
+// size of the table's index in the mapping.
+func TestASecondReadGivesTheCrawlItsRows(t *testing.T) {
+	rows := withChassis(swA(ethernet1(hearsSwB), lldpPort{ifIndex: 2, name: "Ethernet2", mac: "00:00:5e:00:53:12"}), "1")
+	for column, v := range map[string]snmp.PDU{ // a module in the chassis
+		"4":  {Type: gosnmp.Integer, Value: 1},
+		"5":  {Type: gosnmp.Integer, Value: 9},
+		"6":  {Type: gosnmp.Integer, Value: 1},
+		"7":  {Type: gosnmp.OctetString, Value: "Module 1"},
+		"11": {Type: gosnmp.OctetString, Value: "SN2"},
+	} {
+		rows[oidEntPhysical+column+".2"] = v
+	}
+	whole := &rowWalker{rows: rows}
+	for _, g := range portTables {
+		if len(g.tables) == 1 {
+			continue // no other table tells its last row
+		}
+		for _, table := range g.tables {
+			t.Run(table, func(t *testing.T) {
+				cut := maps.Clone(rows)
+				delete(cut, table+".2")
+				w := &secondReadWalker{scriptedWalker: scriptedWalker{rowWalker: rowWalker{rows: cut}}, second: whole.Walk}
+				logs := &lockedBuffer{}
+				r, _ := newPolicyRunner(t, neighborPolicy, w.dial, &recordingClient{}, jsonLogger(logs))
+				logs.Reset()
+				sizes := map[string]int{}
+				for _, g := range portTables {
+					for i, table := range g.tables {
+						sizes[table] = i%2 + 1
+					}
+				}
+				crawl := func(dial snmp.ClientFactory) (*snmp.Host, mapping.ObjectIDValueMap) {
+					host := snmp.NewHost(hostA, 161, 0, time.Second, &config.Authentication{}, r.logger, dial)
+					oids, err := host.Walk(snmp.WithEveryRow(r.ctx), sizes)
+					require.NoError(t, err)
+					return host, oids
+				}
+				_, want := crawl((&scriptedWalker{rowWalker: *whole}).dial)
+				host, oids := crawl(w.dial)
+				require.NotEqual(t, want, oids)
+				ok, err := r.portsReadWhole(r.ctx, r.logger, host, sizes, oids)
+				require.NoError(t, err)
+				assert.True(t, ok)
+				assert.Equal(t, want, oids)
+				assert.Empty(t, recordsWithMessage(t, logs, neighborReadFailed))
+			})
+		}
+	}
 }
 
 // A row the device cannot read ends every table that has it at an SNMP error, in
@@ -2670,7 +2764,8 @@ func withChassis(rows map[string]snmp.PDU, entities ...string) map[string]snmp.P
 // Gi2/0/1 is a port of a stack's second member. A read that lost that member's
 // row of entPhysicalClass, or the inventory whole, has it on the first: the
 // device goes out so, and no cable on that port does, neither from that read
-// nor, as the far end, from sw-b's.
+// nor, as the far end, from sw-b's. When a second read gives the row, the port
+// is on its member and so are the cables.
 func TestAStackReadInPartMovesNoCable(t *testing.T) {
 	stack := withChassis(lldpAgent("stack", chassisA,
 		lldpPort{ifIndex: 1, name: "Gi1/0/1", mac: "00:00:5e:00:53:11"},
@@ -2681,6 +2776,7 @@ func TestAStackReadInPartMovesNoCable(t *testing.T) {
 	gone := maps.Clone(stack)
 	maps.DeleteFunc(gone, func(oid string, _ snmp.PDU) bool { return strings.HasPrefix(oid, oidEntPhysical) })
 
+	const restarted = "the process that serves it restarted"
 	for name, inPart := range map[string]func() snmp.Walker{
 		"an SNMP error": func() snmp.Walker {
 			return &scriptedWalker{rowWalker: rowWalker{rows: cut}, script: map[string]walkScript{oidEntPhysical + "5": {err: snmp.ErrWalkErrored}}}
@@ -2688,7 +2784,7 @@ func TestAStackReadInPartMovesNoCable(t *testing.T) {
 		"the process that serves it ended": func() snmp.Walker {
 			return &secondReadWalker{scriptedWalker: scriptedWalker{rowWalker: rowWalker{rows: cut}}, second: (&rowWalker{rows: gone}).Walk}
 		},
-		"the process that serves it restarted": func() snmp.Walker {
+		restarted: func() snmp.Walker {
 			return &secondReadWalker{scriptedWalker: scriptedWalker{rowWalker: rowWalker{rows: cut}}, second: (&rowWalker{rows: stack}).Walk}
 		},
 		"the process that serves it ended after the crawl's first table": func() snmp.Walker {
@@ -2705,13 +2801,20 @@ func TestAStackReadInPartMovesNoCable(t *testing.T) {
 				hostA: nil,
 				hostB: lldpAgent("sw-b", chassisB, lldpPort{ifIndex: 1, name: "Ethernet1", mac: "00:00:5e:00:53:21", hears: []lldpHeard{heard("stack", chassisA, "Gi2/0/1")}}),
 			})
+			link := [2]string{"stack-2/Gi2/0/1", "sw-b/Ethernet1"}
+			whole := [][2]string{link, link} // one from each read
+			var fromPart [][2]string
+			failed := 2
+			if name == restarted {
+				fromPart, failed = whole, 0
+			}
 			for _, round := range []struct {
 				stack snmp.Walker
 				want  [][2]string
 			}{
-				{inPart(), nil},
-				{&rowWalker{rows: stack}, [][2]string{{"stack-2/Gi2/0/1", "sw-b/Ethernet1"}, {"stack-2/Gi2/0/1", "sw-b/Ethernet1"}}}, // one from each read
-				{inPart(), nil},
+				{inPart(), fromPart},
+				{&rowWalker{rows: stack}, whole},
+				{inPart(), fromPart},
 			} {
 				lab.agents.set(hostA, round.stack)
 				sent := len(lab.client.recorded())
@@ -2724,8 +2827,49 @@ func TestAStackReadInPartMovesNoCable(t *testing.T) {
 				}
 				assert.Equal(t, round.want, got)
 			}
-			assert.Len(t, recordsWithMessage(t, lab.logs, neighborReadFailed), 2)
+			assert.Len(t, recordsWithMessage(t, lab.logs, neighborReadFailed), failed)
 		})
+	}
+}
+
+// Only the map of its parts to its interfaces tells that the stack's eth2 is on
+// the second member. The crawl lost that member's row and, while the process was
+// away, the map. A second read of the row alone would make the device a stack
+// with every port on the first member.
+func TestAStackASecondReadShowsNeedsItsMap(t *testing.T) {
+	const aliasMap = ".1.3.6.1.2.1.47.1.3.2.1.2"
+	stack := withChassis(lldpAgent("stack", chassisA,
+		lldpPort{ifIndex: 1, name: "eth1", mac: "00:00:5e:00:53:11"},
+		lldpPort{ifIndex: 2, name: "eth2", mac: "00:00:5e:00:53:12", hears: []lldpHeard{heard("sw-b", chassisB, "Ethernet1")}}),
+		"1", "1000")
+	stack[aliasMap+".1.0"] = snmp.PDU{Type: gosnmp.ObjectIdentifier, Value: ".1.3.6.1.2.1.2.2.1.1.1"}
+	stack[aliasMap+".1000.0"] = snmp.PDU{Type: gosnmp.ObjectIdentifier, Value: ".1.3.6.1.2.1.2.2.1.1.2"}
+	cut := maps.Clone(stack)
+	maps.DeleteFunc(cut, func(oid string, _ snmp.PDU) bool {
+		return oid == oidEntPhysical+"5.1000" || strings.HasPrefix(oid, aliasMap)
+	})
+	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{
+		hostA: nil,
+		hostB: lldpAgent("sw-b", chassisB, lldpPort{ifIndex: 1, name: "Ethernet1", mac: "00:00:5e:00:53:21", hears: []lldpHeard{heard("stack", chassisA, "eth2")}}),
+	})
+	link := [2]string{"stack-2/eth2", "sw-b/Ethernet1"}
+	for _, round := range []struct {
+		stack snmp.Walker
+		want  [][2]string
+	}{
+		{&secondReadWalker{scriptedWalker: scriptedWalker{rowWalker: rowWalker{rows: cut}}, second: (&rowWalker{rows: stack}).Walk}, nil},
+		{&rowWalker{rows: stack}, [][2]string{link, link}},
+	} {
+		lab.agents.set(hostA, round.stack)
+		sent := len(lab.client.recorded())
+		lab.read(0)
+		lab.read(1)
+		lab.pause()
+		var got [][2]string
+		for _, c := range cablesIn(lab.client.recorded()[sent:]...) {
+			got = append(got, endNames(t, c))
+		}
+		assert.Equal(t, round.want, got)
 	}
 }
 

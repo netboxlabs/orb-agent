@@ -1,7 +1,6 @@
 package policy
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -79,19 +78,27 @@ func portTablesFirst() []string {
 	return first
 }
 
+// tableInDoubt is a table of portTables that may miss rows the device has.
+type tableInDoubt struct {
+	oid  string
+	rows map[string]string // as the crawl read them
+	last string            // the last row of its group, when the crawl can tell it
+}
+
 // tablesInDoubt gives the tables of portTables that may miss rows the device
 // has. An SNMP error ends a table; inPart are those it ended. The exit of the
 // process that serves a MIB ends one too, and no request sees that. Either way
 // the last rows are missing, so a table is in doubt when it lacks the last row
 // of its group, as an error-ended table alone in its group always does. In a
-// stack the map from entities to interfaces always is: no other table has its
-// rows. Of a group without a row the first table is, since the MIB may be back.
+// stack, or what a second read may show to be one, the map from entities to
+// interfaces always is: no other table has its rows. Of a group without a row the
+// first table is, since the MIB may be back.
 //
-// Some tables never have a row, and a MIB that is gone has none, so one that has
-// some comes first: read again, it tells that the MIB is there. The error is set
-// when a group has none after an SNMP error.
-func tablesInDoubt(oids mapping.ObjectIDValueMap, inPart []string) ([]string, error) {
-	var doubt []string
+// Some tables never have a row, and a MIB that is gone has none. So one that has
+// some comes ahead of those and after them: read again, it tells that the MIB is
+// there. The error is set when a group has none after an SNMP error.
+func tablesInDoubt(oids mapping.ObjectIDValueMap, inPart []string) ([]tableInDoubt, error) {
+	var doubt []tableInDoubt
 	for _, g := range portTables {
 		rows := map[string]map[string]string{}
 		var errored, last string
@@ -112,7 +119,7 @@ func tablesInDoubt(oids mapping.ObjectIDValueMap, inPart []string) ([]string, er
 		case withRows < 0 && errored != "":
 			return nil, fmt.Errorf("an SNMP error ended %s before its first row", errored)
 		case withRows < 0:
-			doubt = append(doubt, g.tables[0])
+			doubt = append(doubt, tableInDoubt{oid: g.tables[0], rows: rows[g.tables[0]]})
 			continue
 		}
 
@@ -120,17 +127,46 @@ func tablesInDoubt(oids mapping.ObjectIDValueMap, inPart []string) ([]string, er
 			_, reached := rows[table][last]
 			return reached
 		})
-		if g.inStack != "" && chassisIn(rows[oidEntPhysicalClass]) > 1 {
+		// A MIB that leaves the agent and comes back cuts one table. So with rows in
+		// each, and none ended by an error, one at least is whole and tells the last.
+		if errored != "" || slices.ContainsFunc(g.tables, func(table string) bool { return len(rows[table]) == 0 }) {
+			last = ""
+		}
+		if g.inStack != "" && (chassisIn(rows[oidEntPhysicalClass]) > 1 || last != "" && slices.Contains(again, oidEntPhysicalClass)) {
 			again = append(again, g.inStack)
 			rows[g.inStack] = rowsOf(oids, g.inStack)
 		}
-		slices.SortStableFunc(again, func(a, b string) int { return cmp.Compare(len(rows[b]), len(rows[a])) })
-		if len(again) > 0 && len(rows[again[0]]) == 0 {
-			again = slices.Insert(again, 0, g.tables[withRows])
+		if slices.ContainsFunc(again, func(table string) bool { return len(rows[table]) == 0 }) {
+			again = append(slices.Insert(again, 0, g.tables[withRows]), g.tables[withRows])
 		}
-		doubt = append(doubt, again...)
+		for _, table := range again {
+			d := tableInDoubt{table, rows[table], last}
+			if table == g.inStack {
+				d.last = ""
+			}
+			doubt = append(doubt, d)
+		}
 	}
 	return doubt, nil
+}
+
+// settledBy reports whether a second read tells the rows of the table: it gave
+// those of the crawl again, or more and got to the last row of the group. Then the
+// MIB is back, or interfaces came up during the crawl, as sessions do on an access
+// router at any time; some may be gone too. A row that changed may be another
+// interface's by now, and tells nothing.
+func (t tableInDoubt) settledBy(again map[string]string) bool {
+	if maps.Equal(t.rows, again) {
+		return true
+	}
+	reached := false
+	for index, value := range again {
+		if crawled, ok := t.rows[index]; ok && crawled != value {
+			return false
+		}
+		reached = reached || neighbors.CompareIndex(index, t.last) >= 0
+	}
+	return reached && t.last != ""
 }
 
 // rowsOf gives the values of one table by row.
@@ -158,17 +194,20 @@ func chassisIn(classes map[string]string) int {
 // portsReadWhole is false, with a warning, when the crawl may miss rows of
 // portTables: a port could then be sent under another name, or on another member
 // of a stack, and its cable would stay there. It reads the tables in doubt
-// again: the same rows twice are what the device gives. err is set only when the
-// policy stopped.
-func (r *Runner) portsReadWhole(ctx context.Context, log *slog.Logger, host *snmp.Host, oids mapping.ObjectIDValueMap) (whole bool, err error) {
+// again, each with the index size sizes gives it, and adds to oids the rows the
+// crawl missed. err is set only when the policy stopped.
+func (r *Runner) portsReadWhole(ctx context.Context, log *slog.Logger, host *snmp.Host, sizes map[string]int, oids mapping.ObjectIDValueMap) (whole bool, err error) {
 	doubt, failed := tablesInDoubt(oids, host.InPart())
 	if failed == nil && len(doubt) > 0 {
 		res, err := r.walkAside(ctx, log, func(ctx context.Context) (mapping.ObjectIDValueMap, error) {
 			again := mapping.ObjectIDValueMap{}
 			for _, table := range doubt {
-				rows, err := host.WalkComplete(ctx, map[string]int{table: 1})
+				rows, err := host.WalkComplete(ctx, map[string]int{table.oid: sizes[table.oid]})
 				if err != nil {
-					return nil, fmt.Errorf("a second read of %s: %w", table, err)
+					return nil, fmt.Errorf("a second read of %s: %w", table.oid, err)
+				}
+				if !table.settledBy(rowsOf(rows, table.oid)) {
+					return nil, fmt.Errorf("a second read of %s gave other rows", table.oid)
 				}
 				maps.Copy(again, rows)
 			}
@@ -178,11 +217,7 @@ func (r *Runner) portsReadWhole(ctx context.Context, log *slog.Logger, host *snm
 			return false, err
 		}
 		failed = res.err
-		for _, table := range doubt {
-			if failed == nil && !maps.Equal(rowsOf(oids, table), rowsOf(res.oids, table)) {
-				failed = fmt.Errorf("a second read of %s gave other rows", table)
-			}
-		}
+		maps.Copy(oids, res.oids)
 	}
 	if failed != nil {
 		warnFailed(log, neighborReadFailedMsg, failed)

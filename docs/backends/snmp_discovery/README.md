@@ -813,10 +813,16 @@ leaves the agent, its tables end early with no error at all. So a table of these
 that an error cut short, that lacks the last row the others of its MIB have, or
 that has no rows is read again after the walk. In a stack the table that maps
 its parts to its interfaces (`entAliasMappingTable`) always is. The same rows
-twice are what the device has; other rows, or a second read that fails, and the
-device is sent without cables on that run. A stack that serves no ENTITY-MIB
-from before the walk until after it cannot be told from a single device: that
-run sends all its interfaces, and their cables, on one device.
+twice are what the device has. A second read that gets to that last row gives
+the rows the walk missed, and the device is sent with them. So a device whose
+interfaces come and go all the time, as sessions do on an access router, keeps
+its cables. This needs rows in each table of the MIB, no error that ended one,
+and no row that changed between the two reads. In any other case the device is
+sent without cables on that run.
+
+A stack that serves no ENTITY-MIB from before the walk until after it cannot be
+told from a single device: that run sends all its interfaces, and their cables,
+on one device.
 
 A request that gets no usable answer, either none within `snmp_timeout` or
 one that cannot be decoded or authenticated, is sent again, up to `retries`
