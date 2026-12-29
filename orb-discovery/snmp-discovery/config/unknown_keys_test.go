@@ -66,7 +66,7 @@ policies:
 	require.Contains(t, out, "nope_option")
 }
 
-// `discover modules: full` is a valid YAML mapping key, and yaml.v3 reports it
+// `discover modules: full` is a valid YAML mapping key, and go-yaml reports it
 // with the space intact. Requiring a single non-whitespace token skipped the
 // entry, hiding the very mistake this warning exists to surface.
 func TestKeyContainingWhitespaceIsReported(t *testing.T) {

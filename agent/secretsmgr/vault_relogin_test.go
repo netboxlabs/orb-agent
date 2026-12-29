@@ -506,23 +506,39 @@ func TestVaultManager_ALoginRevokesTheTokenItReplaces(t *testing.T) {
 
 // TestVaultManager_ATokenALoginReplacedIsRenewedNoMore has the agent log in
 // again in place of a token Vault still accepts, and refuses to let revoke
-// itself: the token replaced is renewed no more, so it ends at its TTL.
+// itself. An in-flight renewal is allowed to finish, but no further renewal
+// is made, so the token ends at its TTL.
 func TestVaultManager_ATokenALoginReplacedIsRenewedNoMore(t *testing.T) {
 	vault := newVaultStandIn(t)
 	vault.renewable(2, time.Hour)
 	vault.deny("snmp")
+	vault.renewalHeld = make(chan struct{}, 1)
+	vault.releaseRenewal = make(chan struct{})
+	release := sync.OnceFunc(func() { close(vault.releaseRenewal) })
+	t.Cleanup(release)
 	vm, _ := startVaultManager(t, vault, appRole)
+	select {
+	case <-vault.renewalHeld:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the initial renewal did not start")
+	}
 	vault.withoutDefaultPolicy()
 
 	_, err := vm.fetch(communityRef)
 	require.Error(t, err)
 	require.Equal(t, 2, vault.loginCount())
-	replacedAt := time.Now()
+	release()
+	var lastOldRenewal time.Time
+	require.Eventually(t, func() bool {
+		lastOldRenewal = vault.lastRenewal("tok-1")
+		return !lastOldRenewal.IsZero()
+	}, 10*time.Second, 20*time.Millisecond, "the in-flight renewal completes")
+	require.Eventually(t, func() bool { return vault.renewedSince("tok-2", time.Time{}) },
+		10*time.Second, 20*time.Millisecond, "the token from the new login is renewed")
 
 	time.Sleep(3 * time.Second)
 	assert.False(t, vault.revokedToken("tok-1"), "Vault refused the revoke")
-	assert.False(t, vault.renewedSince("tok-1", replacedAt), "the token replaced is renewed no more")
-	assert.True(t, vault.renewedSince("tok-2", replacedAt), "the token from the new login is")
+	assert.False(t, vault.renewedSince("tok-1", lastOldRenewal), "the token replaced is renewed no more")
 }
 
 // TestVaultManager_StopsAWatcherWhileItsRenewalWaitsForLogin has a renewal
@@ -797,6 +813,9 @@ type vaultStandIn struct {
 	revoked   map[string]bool
 	denied    map[string]bool
 	refusedRd int
+
+	renewalHeld    chan struct{}
+	releaseRenewal chan struct{}
 }
 
 func newVaultStandIn(t *testing.T) *vaultStandIn {
@@ -824,9 +843,13 @@ func (s *vaultStandIn) unwrapCount() int   { s.mu.Lock(); defer s.mu.Unlock(); r
 
 // renewedSince reports whether Vault renewed the token after at.
 func (s *vaultStandIn) renewedSince(token string, at time.Time) bool {
+	return s.lastRenewal(token).After(at)
+}
+
+func (s *vaultStandIn) lastRenewal(token string) time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.renewed[token].After(at)
+	return s.renewed[token]
 }
 
 // hangOn has Vault answer no request to path until the agent gives up on it.
@@ -931,6 +954,17 @@ func (s *vaultStandIn) validLocked(token string) bool {
 }
 
 func (s *vaultStandIn) serve(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/v1/auth/token/renew-self" && r.Header.Get("X-Vault-Token") == "tok-1" && s.releaseRenewal != nil {
+		select {
+		case s.renewalHeld <- struct{}{}:
+		default:
+		}
+		select {
+		case <-s.releaseRenewal:
+		case <-r.Context().Done():
+			return
+		}
+	}
 	s.mu.Lock()
 	if r.URL.Path == "/v1/auth/token/revoke-self" {
 		s.revokeHdr = r.Header.Clone()

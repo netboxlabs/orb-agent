@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/netboxlabs/orb-agent/orb-telemetry/snmp-telemetry/collector"
 	"github.com/netboxlabs/orb-agent/orb-telemetry/snmp-telemetry/config"
@@ -214,7 +214,9 @@ func (m *Manager) ParsePolicies(data []byte) (map[string]config.Policy, error) {
 	if err := yaml.Unmarshal(data, &payload); err != nil {
 		return nil, err
 	}
-	config.WarnUnknownPolicyKeys(data, m.logger)
+	if err := config.UnknownPolicyKeys(data); err != nil {
+		return nil, err
+	}
 
 	if len(payload.Policies) == 0 {
 		return nil, errors.New("no policies found in the request")

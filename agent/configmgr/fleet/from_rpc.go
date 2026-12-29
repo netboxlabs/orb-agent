@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"sync"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/netboxlabs/orb-agent/agent/backend"
 	"github.com/netboxlabs/orb-agent/agent/config"
@@ -38,6 +38,16 @@ type Resetter interface {
 // implement it, so bundle delivery is a no-op when files delivery is inactive.
 type bundleInstaller interface {
 	HandlePackages(ctx context.Context, payload messages.PackagesCredentialsRPCPayload)
+}
+
+// bundleListRequester is implemented by the fleet files-manager type
+// (*filesmgr.FleetFilesManager): it sends a bundle_list_req through
+// publishFunc, asking Fleet to deliver the agent's bundle list again on its
+// inbox, without changing the publisher the files manager keeps for its own
+// refreshes. A non-fleet files manager does not implement it, so no request is
+// sent when files delivery is inactive.
+type bundleListRequester interface {
+	RequestBundleList(ctx context.Context, publishFunc func(ctx context.Context, payload []byte) error)
 }
 
 // Messaging handles the messages from the MQTT broker
@@ -241,6 +251,12 @@ func (messaging *Messaging) handleGroupMemberships(ctx context.Context, groupMem
 	err := messaging.sendAgentPoliciesRequest(ctx, orgID, agentID, topicActions.Publish)
 	if err != nil {
 		messaging.logger.Error("failed to send agent policies request", "error", err)
+	}
+	// Only after the subscribes above, never before them: see
+	// sendBundleListRequest. A message that only removed groups has nothing
+	// new to fetch.
+	if len(groupMemberships.Groups) > 0 {
+		messaging.sendBundleListRequest(ctx, orgID, agentID, topicActions.Publish)
 	}
 }
 

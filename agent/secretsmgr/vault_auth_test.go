@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 func TestNewAuthentication(t *testing.T) {
@@ -50,8 +50,29 @@ func TestNewAuthentication(t *testing.T) {
 	}
 }
 
+// TestNewAuthentication_AMissingFieldIsNamed leaves out a field each auth
+// method requires: the error names it, rather than a type error no value
+// explains.
+func TestNewAuthentication_AMissingFieldIsNamed(t *testing.T) {
+	for _, tc := range []struct {
+		method, field string
+		args          map[string]any
+	}{
+		{"token", "token", map[string]any{}},
+		{"approle", "role_id", map[string]any{"secret_id": "s"}},
+		{"userpass", "password", map[string]any{"username": "u"}},
+		{"kubernetes", "role", map[string]any{}},
+		{"ldap", "username", map[string]any{"password": "p"}},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			_, err := newAuthentication(tc.method, tc.args)
+			assert.EqualError(t, err, "failed to unmarshal '"+tc.method+"' auth_args: missing required field '"+tc.field+"'")
+		})
+	}
+}
+
 // TestNewAuthentication_AMistypedValueIsNamedNotQuoted gives a Vault login a
-// value of the wrong type, as a string for AppRole's wrapping_token. yaml.v3's
+// value of the wrong type, as a string for AppRole's wrapping_token. go-yaml's
 // type error quotes the value, whole when it has 10 characters or less, and
 // it can be a credential put in the wrong field: the error names the field
 // and the type it takes instead.
@@ -107,19 +128,25 @@ func TestNewAuthentication_AMistypedValueIsNamedNotQuoted(t *testing.T) {
 	}
 }
 
-// TestNewAuthentication_ATypeErrorNoFieldExplainsQuotesNoValue gives a Vault
-// login a value of the wrong type under a YAML merge key, which sets a field
-// the agent cannot trace back to one key: the error still quotes no value.
-func TestNewAuthentication_ATypeErrorNoFieldExplainsQuotesNoValue(t *testing.T) {
+// TestNewAuthentication_AMergeKeyInTheArgsIsAPlainKey pins that a "<<" key
+// left in auth_args, as JSON or a quoted YAML key writes one, is a key like
+// any other: the value under it is not merged into the login. The YAML
+// encoder quotes such a key, so the decoder does not read it as a merge.
+func TestNewAuthentication_AMergeKeyInTheArgsIsAPlainKey(t *testing.T) {
 	auth, err := newAuthentication("approle", map[string]any{
 		"role_id": "r", "secret_id": "s",
 		"<<": map[string]any{"wrapping_token": "mrgS3cr3t"},
 	})
-	assert.Nil(t, auth)
-	if assert.Error(t, err) {
-		assert.NotContains(t, err.Error(), "mrgS3cr3t", "the error quotes no value")
-		assert.Contains(t, err.Error(), "a value has the wrong type")
-	}
+	assert.NoError(t, err)
+	assert.Equal(t, &AuthAppRole{RoleID: "r", SecretID: "s"}, auth)
+}
+
+// TestMistypedArgs_ATypeErrorNoFieldExplainsQuotesNoValue pins the message
+// for a type error that no single auth_args value explains: it quotes no
+// value.
+func TestMistypedArgs_ATypeErrorNoFieldExplainsQuotesNoValue(t *testing.T) {
+	assert.Equal(t, "a value has the wrong type",
+		mistypedArgs(&AuthAppRole{}, map[string]any{"role_id": "r", "secret_id": "s"}))
 }
 
 func TestTokenAuth_Authenticate(t *testing.T) {

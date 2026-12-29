@@ -1308,9 +1308,11 @@ const maxLineRest = 256
 
 // finishLine returns text cut at byte n, a character's start, or at the end
 // of the line n is in when that end is at most maxLineRest bytes on, and
-// whether it was cut. A YAML type error is the decoder's wording only on a
-// line of its own, whole, so an aggregate error cut inside one would have the
-// words of its last line masked as a short value's.
+// whether it was cut. A YAML type error is the decoder's wording only whole,
+// so an aggregate error cut inside one would have its words masked as a short
+// value's. go-yaml v3 writes each on a line of its own; v4 lists them on one
+// line, and the text read past the cut keeps the one there whole (see
+// redact.CutValues).
 func finishLine(text string, n int) (string, bool) {
 	rest := text[n:]
 	if i := strings.IndexByte(rest[:min(len(rest), maxLineRest+1)], '\n'); i >= 0 {

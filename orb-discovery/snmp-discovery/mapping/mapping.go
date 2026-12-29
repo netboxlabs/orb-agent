@@ -76,6 +76,14 @@ type EntityRegistry struct {
 	// disputed, so the name did not type them virtual; see
 	// dottedNameDisputed.
 	disputedUnits map[*diode.Interface]struct{}
+
+	// namedByIfName holds the ifIndexes of interfaces named by ifName
+	// because their name repeats on the target; see nameRepeatedInterfaces.
+	namedByIfName map[ObjectIDIndex]struct{}
+
+	// rateTypes holds the interfaces typed by the Ethernet rate, with that
+	// type; see resolveInterfaceType.
+	rateTypes map[*diode.Interface]string
 }
 
 // NewEntityRegistry creates a new EntityRegistry
@@ -121,6 +129,14 @@ func (r *EntityRegistry) markDisputedUnit(iface *diode.Interface) {
 		r.disputedUnits = make(map[*diode.Interface]struct{})
 	}
 	r.disputedUnits[iface] = struct{}{}
+}
+
+// recordRateType records that iface was typed typ by the Ethernet rate.
+func (r *EntityRegistry) recordRateType(iface *diode.Interface, typ string) {
+	if r.rateTypes == nil {
+		r.rateTypes = make(map[*diode.Interface]string)
+	}
+	r.rateTypes[iface] = typ
 }
 
 // IsInterfaceVerified reports whether the given Interface was marked
@@ -442,6 +458,13 @@ type ObjectIDMapper struct {
 // cancelled scan also aborts the lookup.
 func (m *ObjectIDMapper) SetContext(ctx context.Context) {
 	m.ctx = ctx
+}
+
+// RateTypes returns the interfaces typed by the Ethernet rate, with that
+// type, which a transceiver in the port turns into a cage; see
+// TypeTransceiverPorts.
+func (m *ObjectIDMapper) RateTypes() map[*diode.Interface]string {
+	return m.registry.rateTypes
 }
 
 // InterfacesByIfIndex returns a map keyed by *diode.Interface entity
@@ -902,6 +925,7 @@ func (m *ObjectIDMapper) MapObjectIDsToEntity(objectIDs ObjectIDValueMap) []diod
 		sortedIndexes = append(sortedIndexes, index)
 	}
 	slices.SortFunc(sortedIndexes, compareOIDsNumerically)
+	rows := make([]mappingRow, 0, len(sortedIndexes))
 	for _, index := range sortedIndexes {
 		value := objectIDIndexMap[index]
 		m.logger.Debug("mapping object ID index", "object_id_index", index, "values", value.Values)
@@ -914,7 +938,13 @@ func (m *ObjectIDMapper) MapObjectIDsToEntity(objectIDs ObjectIDValueMap) []diod
 			}
 			continue
 		}
-		newEntity := entry.MapToEntity(value.Values, m.registry, m.defaults, m.logger)
+		rows = append(rows, mappingRow{index: index, values: value.Values, entry: entry})
+	}
+	// Before any row is mapped, so every step that reads an interface's
+	// name sees the one that is sent.
+	m.nameRepeatedInterfaces(rows)
+	for _, row := range rows {
+		newEntity := row.entry.MapToEntity(row.values, m.registry, m.defaults, m.logger)
 		if newEntity != nil {
 			uniqueEntities[newEntity] = true
 		}

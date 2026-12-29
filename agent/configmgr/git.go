@@ -21,7 +21,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/transport/ssh"
 	"github.com/go-git/go-git/v5/storage/memory"
 	"github.com/google/uuid"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/netboxlabs/orb-agent/agent/backend"
 	"github.com/netboxlabs/orb-agent/agent/config"
@@ -346,7 +346,8 @@ func (gc *gitConfigManager) schedule(cfg config.Config, backends map[string]back
 			RemoteName:      "origin",
 			Auth:            gc.authMethod,
 			InsecureSkipTLS: gc.config.SkipTLS,
-			RefSpecs:        []gitconfig.RefSpec{"refs/heads/*:refs/heads/*"},
+			// The leading + lets a force-pushed or reset branch update the local ref.
+			RefSpecs: []gitconfig.RefSpec{"+refs/heads/*:refs/heads/*"},
 		})
 		if err != nil && err != gitv5.NoErrAlreadyUpToDate {
 			gc.logger.Error("Failed to fetch latest changes", "error", gc.maskURLIn(gc.annotateAuthError(err)))

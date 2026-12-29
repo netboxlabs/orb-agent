@@ -258,6 +258,7 @@ Current supported defaults:
 | ├─ description | str  | VLAN description          |
 | ├─ comments   | str  | VLAN comments              |
 | ├─ tags       | list | VLAN tags                  |
+| ├─ names      | map  | Name sent for a VLAN ID whatever the device reports, for example `1: "default"`. See [VLAN names](#vlan-names) below. In a per-device `override_defaults`, the map replaces the policy's as a whole |
 
 ##### VRF tenant
 A VRF map accepts only the keys above, and its tenant map only `name`, `group`, `description`, `comments` and `tags`. Any other key is refused, so a misspelt key such as `rd`, `tenant` or `group` is not silently dropped.
@@ -317,6 +318,26 @@ Only one `scope_*` may be set; a map with none behaves like the bare name. Rack 
 
 **The group's VID ranges must cover every VLAN discovery sends into it.** NetBox refuses a VLAN whose VID is outside them, and Diode then rejects every interface change that references that VLAN. VLAN 1 is the usual case: most switches report it on many ports, so with ranges starting at 2 those interfaces are never created or updated. Widen the ranges in NetBox.
 
+##### VLAN names
+
+Switches can report one VLAN under different names, for example VLAN 1 as `default` on one model and as `Default` or `DEFAULT_VLAN` on another. Diode finds the existing VLAN by its VLAN ID before its name, so each switch writes its own name back and the VLAN is renamed on every run. `vlan.names` sets the name sent for a VLAN ID, whatever the switch reports:
+
+```yaml
+defaults:
+  vlan:
+    names:
+      1: "default"
+```
+
+- Every policy that writes these VLANs needs the same map, and so does any other agent or backend that writes them: one without it writes the switch's name back. Policies in one YAML file can share one map through an anchor.
+- It renames only VLANs discovery already sends, the `VLAN<vid>` placeholder included, and adds none: with `create_unknown_vlans: false`, a VLAN the device does not report is still left out.
+- Interfaces and prefixes that reference the VLAN carry the configured name too.
+- Keys are VLAN IDs from 1 to 4094, such as `100` or `"100"`. Write them without a leading zero: YAML reads `0100` as the octal number 64, so `0100: servers` names VLAN 64.
+- Names are text of up to 64 characters, with no control characters; quote one YAML would read as a number or as true or false, such as `"0100"` or `"true"`. Two VLAN IDs cannot share a name, as NetBox allows a name only once in a VLAN group.
+- A policy with a key that is not a VLAN ID from 1 to 4094, or with a name that breaks these rules, is refused.
+- In a per-device `override_defaults`, a map replaces the policy's as a whole; an empty one leaves the policy's in place.
+- Give each VLAN ID a name no other VLAN in its group has. When the group has no VLAN with that ID, Diode looks the VLAN up by its name next, and would change the VLAN ID of the one that has it.
+
 ### Scope
 The scope defines a list of devices that can be accessed and pulled data. 
 
@@ -328,7 +349,7 @@ The scope defines a list of devices that can be accessed and pulled data.
 | driver | string | no  | If defined, connect using the specified NAPALM driver. Facts that show the driver does not fit the device, a hostname holding CLI error output or neither a hostname nor a serial number, fail the run and nothing is ingested, unless no device name is sent (`emit_device_name: false` with a `netbox_id` or `device.asset_tag`). If not set, the standard NAPALM drivers are tried (or the `discovery_drivers` list if configured), in order, until one identifies the device, and a driver picked this way whose facts are later refused is discovered again on the next run. When a driver's login is refused and another driver reads the device's facts with the same credentials, the refused driver is tried once more. This covers drivers that log in over SSH or NETCONF (`ios`, `iosxr`, `iosxr_netconf`, `junos`, `nxos_ssh`, `eos` with `transport: ssh`, and SSH or NETCONF drivers listed in `discovery_drivers`) and `nxos` over NX-API. Drivers that log in over another HTTP API, such as `eos` over eAPI, `paloalto_panos`, `aruba_aoscx`, `aruba_osswitch` and `cisco_asa`, report a refusal as a plain connection error and are not retried. |
 | timeout | integer | no | Seconds the driver waits on the device, 60 by default. Used by most drivers that talk to an API or NETCONF, such as `nxos`, `eos` over eAPI and `junos`, and as the per-command wait by `iosxr`. The other SSH drivers ignore it: see [Timeouts](./optional_args.md#timeouts). |
 | optional_args | map | no  | Arguments for the driver and its SSH connection, such as `ssh_config_file` for jumphosts or `read_timeout_override` for devices that are slow to answer. See [Optional Arguments](./optional_args.md). |
-| override_defaults | map | no | Allows overriding of any defaults for a specific device in the scope. Fields merge with the policy's, except that a VLAN group the override sets, and a tenant or VRF it names differently, replace the policy's as a whole (see [VRF tenant](#vrf-tenant)) |
+| override_defaults | map | no | Allows overriding of any defaults for a specific device in the scope. Fields merge with the policy's, except that a VLAN group or `vlan.names` map the override sets, and a tenant or VRF it names differently, replace the policy's as a whole (see [VRF tenant](#vrf-tenant)) |
 | netbox_id | integer | no | NetBox device primary key. When set, the diode plugin matches the device by PK instead of by name. The device is then sent no site or role the policy does not set, so it keeps its own, and a `location` goes without a site, so it is looked up by its name in any site; the plugin refuses the device if it finds no location of that name or is given a rack. Without a site, a `vlan.group` with no `scope_*`, or with `scope_location`, goes without a scope too, rather than in the placeholder site, so its VLANs stay apart from the ones targets without `netbox_id` send there; a location without its site would be looked up by its name in any site, and cannot be created. Without `netbox_id` the device may be new, so it is sent the placeholder `undefined` for site and role. A configured site or role is sent either way. On a switch stack only the master is matched by `netbox_id`, so the other members still get the placeholder site and role. Ignored when hostname is a subnet or IP range. |
 
 #### Subnet and range expansion
@@ -552,6 +573,30 @@ In this example:
 - The `credentials` section defines reusable credentials using the anchor `&ios_credentials`.
 - The `<<: *ios_credentials` alias is used to include the credentials in multiple devices within the `scope` section.
 
+## Device type model and the chassis part number
+
+The device type model is the `model` the driver's `get_facts()` reports, unless `defaults.device.model` (in the policy or in a target's `override_defaults`) pins one. Where a platform reports a description that no catalog device type carries, the driver reports the chassis's orderable part number from the device inventory instead. A Nexus 93180YC-FX, for example, is sent as `N9K-C93180YC-FX` rather than `Nexus9000 C93180YC-FX Chassis`, and an Aruba 6300M as `JL658A` rather than `6300M 24-port SFP+ 4-port SFP56`. [Supported Platforms](./supported_platforms.md#chassis-part-number) lists these drivers. Drivers whose reported model already matches catalog device types, such as `ios` (`C9300-48P`) and `junos` (`MX480`), are unchanged. `cumulus_linux` reports the switch EEPROM's product name, without the leading `M` NVIDIA writes there (`MSN3700C` is sent as `SN3700C`), which is the model NDX's NVIDIA device types carry. The community device-type library files most of these switches under `Mellanox`, so they bind there only once moved to `NVIDIA`. A Cumulus switch discovered before this change moves from the `M`-named device type to the catalog type on its first run; pin `override_defaults.device.model` to keep the old one.
+
+NetBox Diode plugin 1.18.0 and later binds a part number to an existing device type that carries it, such as one imported from NDX or the community device-type library, and leaves that type's model as it is. In order, for device types of the discovered device's manufacturer:
+
+1. A device type whose model is the part number is used.
+2. A device type whose slug is the part number in slug form, such as `n9k-c93180yc-fx`, is used. Unless it carries the part number, its model is renamed to the part number.
+3. The one device type that carries the part number is used. Device types named after a placeholder such as `Unknown` are not counted.
+4. If none, or two or more, carry it, the plugin creates a device type named after the part number.
+
+The plugin's [matching criteria](https://github.com/netboxlabs/diode-netbox-plugin/blob/develop/docs/matching-criteria-documentation.md) give the full rules.
+
+These drivers send the model the device reports when the part number cannot be read: the firmware does not support the command, its reply cannot be read, or, over SSH, the account's role may not run it. That is logged as a warning once per device. An inventory that lists no chassis part number sends the reported model too. To send another model for a device, pin it with `override_defaults.device.model` on a scope entry for that address (on a subnet or range entry the override applies to every address in it).
+
+Upgrading from a release that sent the reported model:
+
+- Upgrade the Diode plugin to 1.18.0 or later first. An older plugin binds nothing by part number, so these devices get a device type named after the part number, and that type's model match keeps winning over the catalog type after the plugin is upgraded.
+- On their first run, these devices move to the device type the list above picks, which can be a new one named after the part number. Whatever NetBox assigns by device type, such as config contexts, then follows the new type.
+- A device that two agents discover, one upgraded and one not, moves between the two device types on alternate runs. Upgrade agents that share devices together.
+- To keep a device type you curated, set its part number to the chassis part number before upgrading. Devices then bind to it, as long as no other device type of that manufacturer has the part number as its model, or in slug form as its slug, or carries that part number.
+- Without catalog device types, the types created are named after the part number. If you later import NDX or community-library types whose model is not the part number, move the devices off the types discovery created and delete them, or the model match keeps winning over the catalog type. Renaming them is not enough: their slug still matches, and the plugin renames them back. A catalog type whose model is the part number is the same device type as the one discovery created (NetBox allows one per manufacturer and model), so keep that one.
+- To keep the previous model for a device, pin it with `override_defaults.device.model`.
+
 ## Switch stacks / Virtual Chassis
 
 When a driver implements stack-member discovery and the target reports 2+ members with serials, device-discovery emits a NetBox `VirtualChassis` plus one `Device` per member, and routes each interface and IP address to the correct member based on the interface name prefix (e.g. `GigabitEthernet1/0/1` → member 1, `GigabitEthernet2/0/12` → member 2). Standalone switches, devices not in stack mode, and members without a serial (which Diode cannot resolve) fall back to the existing single-`Device` path with no change in behaviour.
@@ -639,7 +684,7 @@ The tables below show which fields are populated automatically from the device v
 | Field | Source | Notes |
 |-------|--------|-------|
 | Name | `get_facts()` → `hostname` | Auto-collected |
-| Model | `get_facts()` → `model` | Auto-collected; overridable via `defaults.device.model` |
+| Model | `get_facts()` → `model` | Auto-collected; overridable via `defaults.device.model`. Some drivers report the chassis part number; see [Device type model and the chassis part number](#device-type-model-and-the-chassis-part-number) |
 | Manufacturer | `get_facts()` → `vendor` | Auto-collected; overridable via `defaults.device.manufacturer` |
 | Platform | `get_facts()` → `os_version` + driver name | Format: `"<DRIVER> <os_version>"`, or `defaults.device.platform_name_template`. Overridable via `defaults.device.platform`. Use `platform_omit_version: true` to use only the driver name. `defaults.device.platform_parent` puts it under a parent platform |
 | Serial number | `get_facts()` → `serial_number` | Auto-collected |

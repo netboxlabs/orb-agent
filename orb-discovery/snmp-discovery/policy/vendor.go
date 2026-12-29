@@ -49,6 +49,14 @@ var defaultVendorMatchers = []VendorMatcher{
 			".1.3.6.1.4.1.14988.", // MikroTik (RouterOS and SwOS)
 		},
 	},
+	{
+		// Cumulus Linux, whatever hardware it runs on. Its agent reports the
+		// bare enterprise number as sysObjectID, with no product arc.
+		Vendor: "cumulus",
+		SysObjectIDPrefixes: []string{
+			".1.3.6.1.4.1.40310.", // Cumulus Networks
+		},
+	},
 	// Future vendors append here.
 }
 
@@ -82,10 +90,13 @@ func sysObjectIDMatches(sysObjectID string, prefixes []string) bool {
 	// carries no padding at all. Sharing the one sanitizer every other reader
 	// of a device string uses is worth more than hand-rolling an ends-only
 	// trim for a case no real agent reaches.
+	//
+	// Prefixes match whole arcs: the sysObjectID is the prefix itself, as on
+	// Cumulus Linux, or lies under it.
 	sysObjectID = strings.TrimPrefix(mapping.TrimSNMPString(sysObjectID), ".")
 	for _, p := range prefixes {
-		p = strings.TrimPrefix(p, ".")
-		if strings.HasPrefix(sysObjectID, p) {
+		p = strings.Trim(p, ".")
+		if sysObjectID == p || strings.HasPrefix(sysObjectID, p+".") {
 			return true
 		}
 	}

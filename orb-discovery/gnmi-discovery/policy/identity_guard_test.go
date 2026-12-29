@@ -118,7 +118,7 @@ func TestPaddedHostnameIsSentUnchanged(t *testing.T) {
 	require.Equal(t, " sw1 ", *dev.Name)
 }
 
-// primaryIPDevice is the device copy nested in the Device's primary IP.
+// primaryIPDevice is the device nested in the Device's primary IP.
 func primaryIPDevice(t *testing.T, dev *diode.Device) *diode.Device {
 	t.Helper()
 	require.NotNil(t, dev.PrimaryIp4)
@@ -129,7 +129,7 @@ func primaryIPDevice(t *testing.T, dev *diode.Device) *diode.Device {
 }
 
 // A device matched by netbox_id alone, with no usable hostname, can still be
-// matched where it is nested in its primary IP: the copy there carries the
+// matched where it is nested in its primary IP: the device there carries the
 // same source_match, and nothing else from the Device's metadata.
 func TestPrimaryIPDeviceCarriesSourceMatchWithoutAName(t *testing.T) {
 	for name, hostname := range map[string]string{"absent": noHostname, "empty": "", "blank": "   "} {
@@ -145,7 +145,7 @@ func TestPrimaryIPDeviceCarriesSourceMatchWithoutAName(t *testing.T) {
 			nested := primaryIPDevice(t, dev)
 			require.Nil(t, nested.Name)
 			require.Equal(t, diode.Metadata{"source_match": diode.Metadata{"netbox_id": 7}}, nested.Metadata)
-			require.Contains(t, dev.Metadata, "run_id", "the Device's own metadata is not shared with the copy")
+			require.Contains(t, dev.Metadata, "run_id", "the Device's own metadata is not shared with the nested device")
 		})
 	}
 }

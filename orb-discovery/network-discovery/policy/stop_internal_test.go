@@ -9,12 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Ullaakut/nmap/v3"
 	"github.com/go-co-op/gocron/v2"
 	"github.com/netboxlabs/diode-sdk-go/diode"
 	"github.com/netboxlabs/diode-sdk-go/diode/v1/diodepb"
@@ -96,10 +98,23 @@ type fakeClient struct {
 	ingesting chan struct{}
 	release   chan struct{}
 	err       error
+
+	mu  sync.Mutex
+	got []diode.Entity
 }
 
-func (c *fakeClient) Ingest(ctx context.Context, _ []diode.Entity, _ ...diode.IngestOption) (*diodepb.IngestResponse, error) {
+// entities returns every entity the client was asked to ingest.
+func (c *fakeClient) entities() []diode.Entity {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.got)
+}
+
+func (c *fakeClient) Ingest(ctx context.Context, entities []diode.Entity, _ ...diode.IngestOption) (*diodepb.IngestResponse, error) {
 	c.ingests.Add(1)
+	c.mu.Lock()
+	c.got = append(c.got, entities...)
+	c.mu.Unlock()
 	defer c.returned.Add(1)
 	if c.release != nil {
 		c.ingesting <- struct{}{}
@@ -251,7 +266,7 @@ func TestScanStoppedWithItsPolicyIsNotAFailure(t *testing.T) {
 	}
 	require.Len(t, stopped, 1)
 	assert.Equal(t, "p1", stopped[0]["policy"])
-	assert.Equal(t, "signal: killed", stopped[0]["error"], "the scan did not end with its nmap killed")
+	assert.Equal(t, nmap.ErrScanInterrupt.Error(), stopped[0]["error"], "the scan did not end interrupted by its stop")
 
 	runs := m.runStore.GetRunsForPolicy("p1")
 	require.Len(t, runs, 1)

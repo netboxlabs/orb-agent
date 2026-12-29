@@ -2,7 +2,6 @@
 package mapping
 
 import (
-	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,15 +11,13 @@ import (
 
 // TestResolveInterfaceType_Priority tests the 5-tier priority system
 func TestResolveInterfaceType_Priority(t *testing.T) {
-	logger := slog.Default()
-
 	t.Run("Tier 1: User pattern overrides all", func(t *testing.T) {
 		// User says all GigabitEthernet should be 100gbase-x (unusual but valid)
 		userPatterns := []config.InterfacePattern{
 			{Match: `^GigabitEthernet\d+`, Type: "100gbase-x-qsfp28"},
 		}
 		merged := MergePatterns(userPatterns, true)
-		matcher, err := NewPatternMatcher(merged, logger)
+		matcher, err := NewPatternMatcher(merged)
 		assert.NoError(t, err)
 
 		speed := int64(1000000) // 1 Gbps in Kbps
@@ -41,7 +38,7 @@ func TestResolveInterfaceType_Priority(t *testing.T) {
 	t.Run("Tier 2: SNMP ifType beats built-in pattern", func(t *testing.T) {
 		// No user patterns, only built-ins
 		merged := MergePatterns(nil, true)
-		matcher, err := NewPatternMatcher(merged, logger)
+		matcher, err := NewPatternMatcher(merged)
 		assert.NoError(t, err)
 
 		// Interface name matches built-in pattern for "lag"
@@ -60,7 +57,7 @@ func TestResolveInterfaceType_Priority(t *testing.T) {
 
 	t.Run("Tier 2: Speed-based detection for Ethernet", func(t *testing.T) {
 		merged := MergePatterns(nil, true)
-		matcher, err := NewPatternMatcher(merged, logger)
+		matcher, err := NewPatternMatcher(merged)
 		assert.NoError(t, err)
 
 		speed := int64(10000000) // 10 Gbps in Kbps
@@ -80,7 +77,7 @@ func TestResolveInterfaceType_Priority(t *testing.T) {
 	t.Run("Tier 3: Built-in pattern fallback", func(t *testing.T) {
 		// No user patterns, only built-ins
 		merged := MergePatterns(nil, true)
-		matcher, err := NewPatternMatcher(merged, logger)
+		matcher, err := NewPatternMatcher(merged)
 		assert.NoError(t, err)
 
 		// Interface name matches built-in, SNMP ifType unknown
@@ -126,14 +123,12 @@ func TestResolveInterfaceType_Priority(t *testing.T) {
 }
 
 func TestResolveInterfaceType_EdgeCases(t *testing.T) {
-	logger := slog.Default()
-
 	t.Run("Empty interface name skips pattern matching", func(t *testing.T) {
 		userPatterns := []config.InterfacePattern{
 			{Match: `.*`, Type: "should-not-match"},
 		}
 		merged := MergePatterns(userPatterns, true)
-		matcher, err := NewPatternMatcher(merged, logger)
+		matcher, err := NewPatternMatcher(merged)
 		assert.NoError(t, err)
 
 		// Empty name with known SNMP ifType
@@ -167,7 +162,7 @@ func TestResolveInterfaceType_EdgeCases(t *testing.T) {
 
 	t.Run("Zero speed value", func(t *testing.T) {
 		merged := MergePatterns(nil, true)
-		matcher, err := NewPatternMatcher(merged, logger)
+		matcher, err := NewPatternMatcher(merged)
 		assert.NoError(t, err)
 
 		speed := int64(0)
@@ -187,7 +182,7 @@ func TestResolveInterfaceType_EdgeCases(t *testing.T) {
 
 	t.Run("Nil speed pointer", func(t *testing.T) {
 		merged := MergePatterns(nil, true)
-		matcher, err := NewPatternMatcher(merged, logger)
+		matcher, err := NewPatternMatcher(merged)
 		assert.NoError(t, err)
 
 		result := ResolveInterfaceType(
@@ -205,15 +200,13 @@ func TestResolveInterfaceType_EdgeCases(t *testing.T) {
 }
 
 func TestResolveInterfaceType_RealWorldScenarios(t *testing.T) {
-	logger := slog.Default()
-
 	t.Run("Cisco switch with custom mgmt pattern", func(t *testing.T) {
 		// User wants to override management interface detection
 		userPatterns := []config.InterfacePattern{
 			{Match: `^mgmt-`, Type: "1000base-t"},
 		}
 		merged := MergePatterns(userPatterns, true)
-		matcher, err := NewPatternMatcher(merged, logger)
+		matcher, err := NewPatternMatcher(merged)
 		assert.NoError(t, err)
 
 		result := ResolveInterfaceType(
@@ -230,7 +223,7 @@ func TestResolveInterfaceType_RealWorldScenarios(t *testing.T) {
 
 	t.Run("Juniper interface with SNMP speed", func(t *testing.T) {
 		merged := MergePatterns(nil, true)
-		matcher, err := NewPatternMatcher(merged, logger)
+		matcher, err := NewPatternMatcher(merged)
 		assert.NoError(t, err)
 
 		speed := int64(10000000) // 10G
@@ -249,7 +242,7 @@ func TestResolveInterfaceType_RealWorldScenarios(t *testing.T) {
 
 	t.Run("GigabitEthernet at 10Mbps falls back to name pattern, not 'other'", func(t *testing.T) {
 		merged := MergePatterns(nil, true)
-		matcher, err := NewPatternMatcher(merged, logger)
+		matcher, err := NewPatternMatcher(merged)
 		assert.NoError(t, err)
 
 		speed := int64(10000) // 10 Mbps in kbps
@@ -267,7 +260,7 @@ func TestResolveInterfaceType_RealWorldScenarios(t *testing.T) {
 
 	t.Run("LAG interface from SNMP ifType", func(t *testing.T) {
 		merged := MergePatterns(nil, true)
-		matcher, err := NewPatternMatcher(merged, logger)
+		matcher, err := NewPatternMatcher(merged)
 		assert.NoError(t, err)
 
 		result := ResolveInterfaceType(

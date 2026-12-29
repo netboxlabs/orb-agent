@@ -44,7 +44,7 @@ func startHTTPBridgeConfig(t *testing.T, cfg BridgeConfig) (*BridgeServer, *fake
 	require.NoError(t, err)
 	bridge.initialBackoff = 5 * time.Millisecond
 	fp := &fakePublisher{}
-	bridge.SetPublisher(fp)
+	bridge.SetPublisher(withoutHealth(fp))
 	bridge.SetIngestTopic("ingest")
 	bridge.SetTelemetryTopic("telemetry")
 	require.NoError(t, bridge.Start(context.Background()))
@@ -246,6 +246,8 @@ func TestHTTP_QueueFull_Returns429WithRetryAfter(t *testing.T) {
 	pub := &blockingPublisher{entered: make(chan struct{}, 1), release: make(chan struct{})}
 	bridge.SetPublisher(pub)
 	bridge.SetTelemetryTopic("telemetry")
+	// Keep the agent's own first sample out of the single-slot queue.
+	<-bridge.connected
 	require.NoError(t, bridge.Start(context.Background()))
 	t.Cleanup(func() {
 		close(pub.release)

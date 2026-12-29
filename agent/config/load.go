@@ -8,13 +8,12 @@ import (
 	"strconv"
 
 	"github.com/go-viper/mapstructure/v2"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
-// Load reads the --config file(s) with the existing yaml.v3 decode (unchanged
-// from the legacy cmd/main loop) and then applies the generic ORB_* env overlay
-// on top, in precedence order file < env. ${VAR} placeholders are left literal
-// for the managers to resolve lazily.
+// Load reads the --config file(s) with a go-yaml struct decode and then
+// applies the generic ORB_* env overlay on top, in precedence order file < env.
+// ${VAR} placeholders are left literal for the managers to resolve lazily.
 func Load(files []string, logger *slog.Logger) (Config, error) {
 	return loadWithEnv(files, logger, os.Environ)
 }
@@ -24,9 +23,9 @@ func Load(files []string, logger *slog.Logger) (Config, error) {
 func loadWithEnv(files []string, logger *slog.Logger, environ func() []string) (Config, error) {
 	var cfg Config
 
-	// Layer 1: files, via the legacy yaml.v3 struct decode. This preserves
-	// multi-file replace semantics, type-aware string scalars (no octal/hex/bool
-	// coercion), and YAML 1.1 bool leniency — byte-identical to today.
+	// Layer 1: files, via a go-yaml struct decode. This keeps multi-file
+	// replace semantics, type-aware string scalars (no octal/hex/bool
+	// coercion), and YAML 1.1 bool leniency.
 	for _, f := range files {
 		if err := decodeFile(f, &cfg); err != nil {
 			return Config{}, err
@@ -125,8 +124,8 @@ func intKindBitSize(k reflect.Kind) int {
 	}
 }
 
-// decodeFile decodes one YAML config file into cfg using the same yaml.v3 path
-// as the legacy cmd/main loader (a later file's values replace earlier ones).
+// decodeFile decodes one YAML config file into cfg with go-yaml; a later
+// file's values replace earlier ones.
 func decodeFile(path string, cfg *Config) (err error) {
 	file, err := os.Open(path)
 	if err != nil {

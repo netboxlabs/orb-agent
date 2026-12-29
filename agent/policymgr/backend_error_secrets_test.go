@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/netboxlabs/orb-agent/agent/backend"
 	"github.com/netboxlabs/orb-agent/agent/config"
@@ -20,7 +20,7 @@ import (
 
 // TestFailedApplyErrorLeavesOutTheResolvedSecret applies, to every backend the
 // agent sends a policy's body to, a policy that puts a secret reference in a
-// field the backend reads as an int. The backend refuses it with yaml.v3's
+// field the backend reads as an int. The backend refuses it with go-yaml's
 // type error, which quotes the value: whole up to 10 characters, its first 7
 // beyond. Neither the log, at any level, nor the policy's stored reason, which
 // the heartbeat sends to Fleet, may carry the part quoted, and the reason
@@ -94,14 +94,14 @@ func assertReasonLeavesOutSecret(t *testing.T, mgr policymgr.PolicyManager, poli
 	}
 	require.NotNil(t, stored, "the policy is stored")
 	require.Equal(t, policies.FailedToApply, stored.State, "the backend refused the policy: %s", stored.BackendErr)
-	assert.Contains(t, stored.BackendErr, "cannot unmarshal", "the reason still names the type error")
+	assert.Contains(t, stored.BackendErr, "cannot construct", "the reason still names the type error")
 	assert.Contains(t, stored.BackendErr, "into int", "the reason still names the type wanted")
 	assert.Contains(t, stored.BackendErr, "the secret reference at config.retries", "the reason names the field")
 	assert.NotContains(t, stored.BackendErr, quoted, "the reason, sent in every heartbeat, leaves out the value")
 }
 
 // typeErrorRefusal answers a posted policy as a backend does whose policy type
-// reads retries as an int: it decodes the field with yaml.v3, as the Go
+// reads retries as an int: it decodes the field with go-yaml, as the Go
 // backends do, and answers 400 with the decode error under each key a backend
 // client reads the message from.
 type typeErrorRefusal struct {
@@ -188,7 +188,7 @@ func TestFailedApplyErrorMasksAShortSecretOnlyWhereTheErrorQuotesIt(t *testing.T
 					reason = p.BackendErr
 				}
 			}
-			assert.Regexp(t, "^400 yaml: unmarshal errors:\n  line \\d+: cannot unmarshal !!str `\\*{8}` into int"+
+			assert.Regexp(t, "^400 yaml: construct errors: line \\d+: cannot construct !!str `\\*{8}` into int"+
 				regexp.QuoteMeta(" (the error quotes the value of the secret reference at config.retries, masked as ********)")+"$", reason)
 			assert.Empty(t, logs.linesWith(from, "`"+secret+"`"), "no log record carries the quoted value")
 		})

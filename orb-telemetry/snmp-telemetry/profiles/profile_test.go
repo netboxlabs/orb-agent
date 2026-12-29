@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 func TestIndexTransform_DeserializedFromBundledJuniperProfile(t *testing.T) {
@@ -350,7 +350,7 @@ metrics:
 	}
 }
 
-// yaml.v3 resolves a null value before it reaches an Unmarshaler, so the
+// go-yaml resolves a null value before it reaches an Unmarshaler, so the
 // guard is reached only by a caller handing over the node itself. It is here
 // because an enum written with nothing under it is an empty enum, not a
 // profile to skip.

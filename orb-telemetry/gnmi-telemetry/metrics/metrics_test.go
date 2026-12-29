@@ -124,8 +124,8 @@ func TestEndpointOptions_IPLiteral(t *testing.T) {
 		"a bare IP:port must reach the configured address, not the SDK default")
 }
 
-// TestEndpointOptions_GRPCSchemeURL verifies that a scheme-bearing endpoint
-// still takes the WithEndpointURL path and dials the host from the URL.
+// TestEndpointOptions_GRPCSchemeURL verifies that a grpc:// endpoint, the form
+// the docs use, dials the host from the URL.
 func TestEndpointOptions_GRPCSchemeURL(t *testing.T) {
 	assert.True(t, dialTarget(t, func(addr string) string { return "grpc://" + addr }),
 		"a grpc:// URL must reach the address it names")
@@ -424,9 +424,10 @@ func TestHealthNamesAreTheInstrumentsThisPackageRegisters(t *testing.T) {
 	GetExportsFailed().Add(ctx, 1)
 
 	reserved := HealthNames()
-	assert.Contains(t, reserved, TargetUp, "the collector's own gauge is reserved with them")
+	assert.Contains(t, reserved, TargetUp, "the collector's own gauges are reserved with them")
+	assert.Contains(t, reserved, TargetLastSuccess)
 	for _, suffix := range reserved {
-		if suffix == TargetUp {
+		if suffix == TargetUp || suffix == TargetLastSuccess {
 			continue
 		}
 		assert.True(t, hasMetric(t, reader, "gnmi."+suffix),

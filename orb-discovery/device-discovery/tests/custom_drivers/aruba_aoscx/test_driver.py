@@ -300,3 +300,121 @@ def test_orphan_optic_out_of_roster_member_dropped_with_warning(caplog):
     assert any(
         "3/1/1" in r.message and "not in VSF set" in r.message for r in warnings
     ), "expected a warning naming the dropped orphan optic and its out-of-roster member"
+
+
+# ---------------------------------------------------------------------------
+# chassis part number as the get_facts model
+# ---------------------------------------------------------------------------
+
+
+def _facts_with_subsystems(tmp_path: Path, subsystems: dict) -> dict:
+    import json
+
+    (tmp_path / "system.json").write_text(json.dumps({"hostname": "cx-sw1"}), encoding="utf-8")
+    (tmp_path / "system_subsystems.json").write_text(json.dumps(subsystems), encoding="utf-8")
+    driver = TestAOSCXDriver()._build_driver(tmp_path)
+    driver.hostname = "cx-sw1"
+    return driver.get_facts()
+
+
+def test_get_facts_model_is_the_chassis_part_number_of_a_modular_switch(tmp_path):
+    """An 8400's model is its chassis JL number, not a line card's, whatever order the subsystems come in."""
+    facts = _facts_with_subsystems(
+        tmp_path,
+        {
+            "line_card,1/1": {"product_info": {"part_number": "JL363A", "serial_number": "SGPNLC0001", "product_name": "8400X 32p"}},
+            "chassis,1": {"product_info": {"part_number": "JL375A", "serial_number": "SGPNCH0001", "product_name": "8400 Chassis"}},
+        },
+    )
+    assert (facts["model"], facts["serial_number"]) == ("JL375A", "SGPNCH0001")
+
+
+def test_get_facts_keeps_the_product_name_without_a_chassis_part_number(tmp_path):
+    """A chassis row with a blank part number keeps the product name, as before."""
+    facts = _facts_with_subsystems(
+        tmp_path,
+        {"chassis,1": {"product_info": {"part_number": "  ", "serial_number": "SGPNCH0002", "product_name": "6300M 24G 4SFP56"}}},
+    )
+    assert facts["model"] == "6300M 24G 4SFP56"
+
+
+def test_get_facts_never_sends_a_line_card_part_number(tmp_path):
+    """Without a chassis row the fallback subsystem's product name is kept: its JL number is not the chassis's."""
+    facts = _facts_with_subsystems(
+        tmp_path,
+        {"line_card,1/1": {"product_info": {"part_number": "JL363A", "serial_number": "SGPNLC0002", "product_name": "8400X 32p"}}},
+    )
+    assert facts["model"] == "8400X 32p"
+
+
+def test_chassis_members_keep_the_product_name_when_subsystems_fail(caplog):
+    """Without get_facts' subsystems, a failed read keeps each member's VSF product name, with a warning."""
+    import logging
+    from unittest.mock import MagicMock
+
+    from custom_napalm.aruba_aoscx import _aoscx_get_chassis_members_impl
+
+    members = {"1": {"id": 1, "role": "conductor", "serial_number": "TW09PNR0009", "product_name": "6300M 24G 4SFP56", "status": "up"}}
+
+    def fake_get(path):
+        if path.startswith("system/subsystems"):
+            raise RuntimeError("HTTP 500")
+        return members if path.startswith("system/vsf_members") else {}
+
+    driver = MagicMock()
+    driver._get.side_effect = fake_get
+    with caplog.at_level(logging.DEBUG, logger="custom_napalm.aruba_aoscx"):
+        result = _aoscx_get_chassis_members_impl(driver)
+    assert [m["model"] for m in result["members"]] == ["6300M 24G 4SFP56"]
+    assert any(r.levelno == logging.WARNING and "subsystems" in r.getMessage() for r in caplog.records)
+
+
+def test_chassis_members_subsystems_warning_is_one_line(caplog):
+    """A failed read's error quotes the reply body; its line breaks cannot forge a log line."""
+    import logging
+    from unittest.mock import MagicMock
+
+    from custom_napalm.aruba_aoscx import _aoscx_get_chassis_members_impl
+
+    members = {"1": {"id": 1, "role": "conductor", "serial_number": "TW09PNR0009", "product_name": "6300M 24G 4SFP56", "status": "up"}}
+
+    def fake_get(path):
+        if path.startswith("system/subsystems"):
+            raise RuntimeError("REST GET returned HTTP 500: <html>\r\nforged line\n</html>")
+        return members if path.startswith("system/vsf_members") else {}
+
+    driver = MagicMock()
+    driver._get.side_effect = fake_get
+    with caplog.at_level(logging.DEBUG, logger="custom_napalm.aruba_aoscx"):
+        _aoscx_get_chassis_members_impl(driver)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and "subsystems" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "forged line" in warnings[0] and "\n" not in warnings[0] and "\r" not in warnings[0]
+
+
+def test_chassis_members_reuse_the_subsystems_get_facts_read(tmp_path):
+    """Members take their part numbers from get_facts' read, so a failing second read cannot flip them."""
+    import json
+
+    from custom_napalm.aruba_aoscx import _aoscx_get_chassis_members_impl
+
+    src = Path(__file__).parent / "mock_data" / "test_get_chassis_members" / "mixed_model_vsf_part_numbers"
+    for f in src.glob("*.json"):
+        (tmp_path / f.name).write_text(f.read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "system.json").write_text(json.dumps({"hostname": "cx-vsf1"}), encoding="utf-8")
+    driver = TestAOSCXDriver()._build_driver(tmp_path)
+    assert driver.get_facts()["model"] == "JL661A"
+
+    reads = []
+    real_get = driver._get
+
+    def get(path):
+        reads.append(path)
+        if path.startswith("system/subsystems"):
+            raise RuntimeError("HTTP 500")
+        return real_get(path)
+
+    driver._get = get
+    members = _aoscx_get_chassis_members_impl(driver)["members"]
+    assert [m["model"] for m in members] == ["JL661A", "JL659A", "6300M 24G 4SFP56"]
+    assert not [p for p in reads if p.startswith("system/subsystems")], "no second subsystems read"

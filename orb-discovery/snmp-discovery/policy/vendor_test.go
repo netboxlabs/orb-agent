@@ -29,6 +29,12 @@ func TestResolveVendor(t *testing.T) {
 		{"mikrotik swos", ".1.3.6.1.4.1.14988.2", "", "mikrotik"},
 		{"mikrotik no-dot prefix", "1.3.6.1.4.1.14988.1", "", "mikrotik"},
 		{"an arc that merely starts like mikrotik", ".1.3.6.1.4.1.149881.1", "", ""},
+		// Cumulus Linux reports its bare enterprise number, with no product arc.
+		{"cumulus bare enterprise", ".1.3.6.1.4.1.40310", "Cumulus-Linux 5.9.2", "cumulus"},
+		{"cumulus no-dot bare", "1.3.6.1.4.1.40310", "", "cumulus"},
+		{"cumulus subtree", ".1.3.6.1.4.1.40310.1.1", "", "cumulus"},
+		{"an arc that merely starts like cumulus", ".1.3.6.1.4.1.403101", "", ""},
+		{"cisco bare enterprise", ".1.3.6.1.4.1.9", "", "cisco"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

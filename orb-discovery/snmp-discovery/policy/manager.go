@@ -12,7 +12,7 @@ import (
 	"strings"
 
 	"github.com/netboxlabs/diode-sdk-go/diode"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/config"
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/data"
@@ -281,6 +281,9 @@ func (m *Manager) validatePolicy(policy config.Policy) error {
 		}
 	}
 
+	if err := validateRetries(policy.Config.Retries); err != nil {
+		return err
+	}
 	if err := validateVrfTenants(policy); err != nil {
 		return err
 	}

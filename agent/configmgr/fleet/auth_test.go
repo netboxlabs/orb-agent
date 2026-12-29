@@ -46,7 +46,7 @@ func TestFleetConfigManager_GetToken_Success(t *testing.T) {
 
 	// Act
 	ctx := context.Background()
-	token, err := authTokenManager.GetToken(ctx, server.URL, true, 60*time.Second, "test_client_id", "test_client_secret")
+	token, err := authTokenManager.GetToken(ctx, server.URL, SkipVerifyTLSPolicyForTest(), 60*time.Second, "test_client_id", "test_client_secret")
 
 	// Assert
 	require.NoError(t, err)
@@ -70,7 +70,7 @@ func TestFleetConfigManager_GetToken_HTTPError(t *testing.T) {
 
 	// Act
 	ctx := context.Background()
-	token, err := authTokenManager.GetToken(ctx, server.URL, true, 60*time.Second, "invalid_client", "invalid_secret")
+	token, err := authTokenManager.GetToken(ctx, server.URL, SkipVerifyTLSPolicyForTest(), 60*time.Second, "invalid_client", "invalid_secret")
 
 	// Assert
 	assert.Error(t, err)
@@ -95,7 +95,7 @@ func TestFleetConfigManager_GetToken_InvalidJSON(t *testing.T) {
 
 	// Act
 	ctx := context.Background()
-	token, err := authTokenManager.GetToken(ctx, server.URL, true, 60*time.Second, "test_client", "test_secret")
+	token, err := authTokenManager.GetToken(ctx, server.URL, SkipVerifyTLSPolicyForTest(), 60*time.Second, "test_client", "test_secret")
 
 	// Assert
 	assert.Error(t, err)
@@ -110,7 +110,7 @@ func TestFleetConfigManager_GetToken_NetworkError(t *testing.T) {
 
 	// Act with invalid URL
 	ctx := context.Background()
-	token, err := authTokenManager.GetToken(ctx, "http://invalid.nonexistent.url:99999", false, 60*time.Second, "test", "test")
+	token, err := authTokenManager.GetToken(ctx, "http://invalid.nonexistent.url:99999", TLSPolicy{}, 60*time.Second, "test", "test")
 
 	// Assert
 	assert.Error(t, err)
@@ -125,7 +125,7 @@ func TestFleetConfigManager_GetToken_InvalidURL(t *testing.T) {
 
 	// Act with malformed URL
 	ctx := context.Background()
-	token, err := authTokenManager.GetToken(ctx, "://invalid-url", false, 60*time.Second, "test", "test")
+	token, err := authTokenManager.GetToken(ctx, "://invalid-url", TLSPolicy{}, 60*time.Second, "test", "test")
 
 	// Assert
 	assert.Error(t, err)
@@ -183,7 +183,7 @@ func TestAuthTokenManager_GetToken_WithJWTExpClaim(t *testing.T) {
 
 	// Act
 	ctx := context.Background()
-	token, err := authTokenManager.GetToken(ctx, server.URL, true, 60*time.Second, "test_client_id", "test_client_secret")
+	token, err := authTokenManager.GetToken(ctx, server.URL, SkipVerifyTLSPolicyForTest(), 60*time.Second, "test_client_id", "test_client_secret")
 
 	// Assert
 	require.NoError(t, err)
@@ -222,7 +222,7 @@ func TestAuthTokenManager_GetToken_WithExpiresInFallback(t *testing.T) {
 	// Act
 	ctx := context.Background()
 	beforeTime := time.Now()
-	token, err := authTokenManager.GetToken(ctx, server.URL, true, 60*time.Second, "test_client_id", "test_client_secret")
+	token, err := authTokenManager.GetToken(ctx, server.URL, SkipVerifyTLSPolicyForTest(), 60*time.Second, "test_client_id", "test_client_secret")
 	afterTime := time.Now()
 
 	// Assert
@@ -264,7 +264,7 @@ func TestAuthTokenManager_GetTokenExpiryTime(t *testing.T) {
 	defer server.Close()
 
 	ctx := context.Background()
-	_, err := authTokenManager.GetToken(ctx, server.URL, true, 60*time.Second, "test_client_id", "test_client_secret")
+	_, err := authTokenManager.GetToken(ctx, server.URL, SkipVerifyTLSPolicyForTest(), 60*time.Second, "test_client_id", "test_client_secret")
 	require.NoError(t, err)
 
 	// Test with token
@@ -300,7 +300,7 @@ func TestAuthTokenManager_IsTokenExpired_ExpiredCases(t *testing.T) {
 	defer serverExpired.Close()
 
 	ctx := context.Background()
-	_, err := authTokenManager.GetToken(ctx, serverExpired.URL, true, 60*time.Second, "test_client_id", "test_client_secret")
+	_, err := authTokenManager.GetToken(ctx, serverExpired.URL, SkipVerifyTLSPolicyForTest(), 60*time.Second, "test_client_id", "test_client_secret")
 	require.NoError(t, err)
 
 	// Token is already expired (pastExpiry is 1 hour ago), so no wait needed
@@ -331,7 +331,7 @@ func TestAuthTokenManager_IsTokenExpired_ValidToken(t *testing.T) {
 	defer serverValid.Close()
 
 	ctx := context.Background()
-	_, err := authTokenManager.GetToken(ctx, serverValid.URL, true, 60*time.Second, "test_client_id", "test_client_secret")
+	_, err := authTokenManager.GetToken(ctx, serverValid.URL, SkipVerifyTLSPolicyForTest(), 60*time.Second, "test_client_id", "test_client_secret")
 	require.NoError(t, err)
 
 	assert.False(t, authTokenManager.IsTokenExpired())
@@ -364,7 +364,7 @@ func TestAuthTokenManager_IsTokenExpiringSoon(t *testing.T) {
 	defer serverSoon.Close()
 
 	ctx := context.Background()
-	_, err := authTokenManager.GetToken(ctx, serverSoon.URL, true, 60*time.Second, "test_client_id", "test_client_secret")
+	_, err := authTokenManager.GetToken(ctx, serverSoon.URL, SkipVerifyTLSPolicyForTest(), 60*time.Second, "test_client_id", "test_client_secret")
 	require.NoError(t, err)
 
 	// With 2 minute buffer, token expiring in 1 minute should be considered expiring soon.
@@ -391,7 +391,7 @@ func TestAuthTokenManager_IsTokenExpiringSoon(t *testing.T) {
 	defer serverFuture.Close()
 
 	authTokenManager2 := NewAuthTokenManager(logger)
-	_, err = authTokenManager2.GetToken(ctx, serverFuture.URL, true, 60*time.Second, "test_client_id", "test_client_secret")
+	_, err = authTokenManager2.GetToken(ctx, serverFuture.URL, SkipVerifyTLSPolicyForTest(), 60*time.Second, "test_client_id", "test_client_secret")
 	require.NoError(t, err)
 
 	// With 2 minute buffer, token expiring in ~55 minutes should not be considered expiring soon
@@ -425,7 +425,7 @@ func TestAuthTokenManager_GetToken_ShortLivedToken(t *testing.T) {
 	defer server.Close()
 
 	ctx := context.Background()
-	_, err := authTokenManager.GetToken(ctx, server.URL, true, 60*time.Second, "test_client_id", "test_client_secret")
+	_, err := authTokenManager.GetToken(ctx, server.URL, SkipVerifyTLSPolicyForTest(), 60*time.Second, "test_client_id", "test_client_secret")
 	require.NoError(t, err)
 
 	// 10% of 5min = 30s buffer → effective expiry ≈ now + 4m30s
@@ -465,7 +465,7 @@ func TestAuthTokenManager_GetToken_VeryShortLivedToken(t *testing.T) {
 	defer server.Close()
 
 	ctx := context.Background()
-	_, err := authTokenManager.GetToken(ctx, server.URL, true, 60*time.Second, "test_client_id", "test_client_secret")
+	_, err := authTokenManager.GetToken(ctx, server.URL, SkipVerifyTLSPolicyForTest(), 60*time.Second, "test_client_id", "test_client_secret")
 	require.NoError(t, err)
 
 	// 10% of 30s = 3s buffer → effective expiry ≈ now + 27s
@@ -503,7 +503,7 @@ func TestAuthTokenManager_ConcurrentAccess(t *testing.T) {
 
 	// Seed an initial token so readers see a non-nil lastToken from the start.
 	ctx := context.Background()
-	_, err := authTokenManager.GetToken(ctx, server.URL, true, 5*time.Second, "client", "secret")
+	_, err := authTokenManager.GetToken(ctx, server.URL, SkipVerifyTLSPolicyForTest(), 5*time.Second, "client", "secret")
 	require.NoError(t, err)
 
 	deadline := time.Now().Add(100 * time.Millisecond)
@@ -567,7 +567,7 @@ func TestAuthTokenManager_RefreshToken(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err = authTokenManager.GetToken(ctx, server.URL, true, 60*time.Second, "test_client_id", "test_client_secret")
+	_, err = authTokenManager.GetToken(ctx, server.URL, SkipVerifyTLSPolicyForTest(), 60*time.Second, "test_client_id", "test_client_secret")
 	require.NoError(t, err)
 
 	// Test refresh with stored credentials
@@ -620,7 +620,7 @@ func TestAuthTokenManager_GetFreshToken_ReturnsCachedWhenValid(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := mgr.GetToken(context.Background(), server.URL, true, 30*time.Second, "client", "secret")
+	_, err := mgr.GetToken(context.Background(), server.URL, SkipVerifyTLSPolicyForTest(), 30*time.Second, "client", "secret")
 	require.NoError(t, err)
 
 	// GetFreshToken should return the cached token without any HTTP call.
@@ -649,7 +649,7 @@ func TestAuthTokenManager_GetFreshToken_RefreshesWhenExpired(t *testing.T) {
 	}))
 	defer server1.Close()
 
-	_, err := mgr.GetToken(context.Background(), server1.URL, true, 30*time.Second, "client", "secret")
+	_, err := mgr.GetToken(context.Background(), server1.URL, SkipVerifyTLSPolicyForTest(), 30*time.Second, "client", "secret")
 	require.NoError(t, err)
 
 	// Now point to a server that returns a fresh token
@@ -690,7 +690,7 @@ func TestAuthTokenManager_GetFreshToken_PropagatesRefreshError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := mgr.GetToken(context.Background(), server.URL, true, 30*time.Second, "client", "secret")
+	_, err := mgr.GetToken(context.Background(), server.URL, SkipVerifyTLSPolicyForTest(), 30*time.Second, "client", "secret")
 	require.NoError(t, err)
 
 	// Point to a server that returns 500

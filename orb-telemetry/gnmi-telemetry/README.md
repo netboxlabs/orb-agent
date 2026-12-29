@@ -228,6 +228,14 @@ A policy names the targets to subscribe to and the credentials to reach them
 with. Everything under `scope` is inherited by every target, and any target may
 override a field with its own value.
 
+A key the backend does not know in `config`, `scope`, a target or `tls`
+refuses the request: `POST /api/v1/policies` answers 400, naming each such key
+by its path in the policy (`unknown policy key:
+scope.targets[0].authentication: "authentication" is not a key of a target`),
+and starts none of its policies. A path starts at the policy when the body
+holds one policy, and at `policies.<name>` when it holds several. Policy names
+and the keys inside `attributes` are free.
+
 ```yaml
 policies:
   core:
@@ -404,7 +412,7 @@ key, when:
   as a float or an unsigned integer, and either would export a different
   number from the one written;
 - a key is one the collector sets itself: `device_ip`, `netbox_id` and the
-  `mode` of `gnmi.target_up`; or `policy_name`, the policy scope key of earlier
+  `mode` and `reason` of `gnmi.target_up`; or `policy_name`, the policy scope key of earlier
   releases, which stays reserved;
 - a key is in the `orb` namespace: lowercase `orb` followed by a character
   that is not an ASCII letter or digit, such as `orb.site`, `orb_site` or
@@ -514,7 +522,8 @@ logs a warning naming both periods. A leaf the device streams on change is
 sent again once per `metrics_interval` while its value holds, because the
 device sends nothing until it changes and the series would otherwise go quiet
 downstream; `gnmi.target_up` is sent when it changes and otherwise once per
-`metrics_interval` too. A check that finds none of a policy's series to send,
+`metrics_interval` too, and `gnmi.target_last_success_timestamp_seconds` with
+it. A check that finds none of a policy's series to send,
 only the process's health counters, sends an export at most once a minute; the
 counters are cumulative, so the next export carries their totals, and the
 export made at shutdown is sent whatever it carries, so they leave with their
@@ -569,22 +578,54 @@ draws on the same allowance. Series are the product of the devices the
 policies name and the path keys their profiles promote, so policies over a
 wide prefix whose devices each have hundreds of interfaces are what approach
 it. An update refused by that bound is
-counted, not exported. `gnmi.target_up` draws on the same allowance, one series
-per target, so a target refused a slot keeps collecting and its up point alone
-stands down until a slot frees.
+counted, not exported. `gnmi.target_up` and
+`gnmi.target_last_success_timestamp_seconds` draw on the same allowance, one
+series each per target, so a target refused a slot keeps collecting and those
+two points alone stand down until a slot frees.
 
-Eight metrics describe the backend itself rather than a device:
+Nine metrics describe the backend itself rather than a device:
 
 | Metric | Kind | Attributes | Meaning |
 | --- | --- | --- | --- |
 | `gnmi.targets_active` | up-down counter | none | Targets with a running loop, across every policy. |
-| `gnmi.target_up` | gauge | `device_ip`, `mode`, the target's `attributes` (under the policy's scope) | 1 while the target has a live stream or poll, 0 while it is reconnecting. `mode` is the rung it settled on. |
+| `gnmi.target_up` | gauge | `device_ip`, `mode`, `netbox_id` when the target has one, the target's `attributes`, and `reason` when the value is 0 and an attempt has failed (under the policy's scope) | 1 while the target has a live stream or poll, 0 while it is reconnecting. `mode` is the rung it settled on. |
+| `gnmi.target_last_success_timestamp_seconds` | gauge | `device_ip`, `netbox_id` when the target has one, and the target's `attributes` (under the policy's scope) | When the target last collected, as a Unix time in seconds: the time of the export while its stream or poll is live and has answered, and the time the stream or poll ended once the target is down. |
 | `gnmi.subscription_reconnects_total` | counter | none | Reconnects after a stream ended or failed. Backoff runs from one second to a thirty second cap, and resets after an attempt that served: one that delivered data, or one whose stream answered the sync response closing its initial dump, which is all a subscription over an empty subtree ever carries. |
 | `gnmi.notifications_total` | counter | none | Notifications received from any target. |
 | `gnmi.updates_dropped_total` | counter | `reason` | Updates that produced no series: `unmatched_path` for a path no profile metric claims, `unconvertible_value` for a value the metric's type cannot take, `series_limit` for one refused by the cardinality bound, `schema_conflict` for one whose metric name is already exported with another kind or unit. |
 | `gnmi.mode_fallback_total` | counter | none | Delivery-mode downgrades, one per step down the ladder. |
 | `gnmi.profile_fallback_total` | counter | none | Dial attempts whose NOS or vendor matched no overlay and used `_base`. One target counts once per attempt, so a device that reconnects counts again. |
 | `gnmi.exports_failed_total` | counter | none | Exports that still failed after the OTLP exporter's own retries. The updates they carried are not sent again, so this is where their loss shows; the count leaves with the next export that gets through. An export the receiver took in part (an OTLP partial success) is not counted. |
+
+`reason` says why the target's last attempt failed, never with the error's
+text: a label value is a series, and an error's text is unbounded. It is one
+of three values, and a 0 before the target's first attempt has ended carries
+none. Every target is served by a profile (`_base` when no other matches), so
+there is no reason for a device no profile matches, as SNMP has.
+
+| `reason` | The attempt failed because |
+|---|---|
+| `unreachable` | The collector could not reach the target, or it did not answer in time: the connection refused, no route to it, a name that does not resolve, a TLS handshake that failed, a stream whose initial dump stalled or that served nothing in time, a stream the device ended, or gRPC's `Unavailable` or `DeadlineExceeded`. |
+| `auth_failed` | The target refused the credential: gRPC's `Unauthenticated` or `PermissionDenied`. |
+| `error` | Anything else, such as a target that answered and refused what was asked of it. |
+
+The agent's status API (`/api/v1/status`) carries the same `reason` beside
+the target's `last_error`.
+
+`gnmi.target_last_success_timestamp_seconds` says since when a target has
+been down. It is sent with `gnmi.target_up`: while the target is collecting
+it follows the clock, and once the target is down it holds the time the
+stream or poll ended, for as long as the target stays down. It carries
+neither `mode` nor `reason`, so a target is one series whatever becomes of
+it, and `time() - gnmi_target_last_success_timestamp_seconds` is how long ago
+the target last collected.
+
+- A stream or poll the target accepted counts once it has answered: with a
+  notification, or with the sync response that closes its initial dump.
+- A target that has not collected since its policy started has none.
+- The time is kept by the running policy. A policy that is edited or applied
+  again, or a backend that restarts, starts without it and sends the gauge
+  again once the target collects. What was already exported stays downstream.
 
 `unmatched_path` is expected in small numbers: a subscription is to a subtree,
 so a device that serves more leaves under it than the profile names counts one
@@ -659,7 +700,8 @@ subscriptions:
   instrument name longer than 255 and the exported name carries the `gnmi.`
   prefix. It must be unique within the resolved profile, and may not be
   one of the health metric names the backend registers for itself
-  (`targets_active`, `target_up`, `subscription_reconnects_total`,
+  (`targets_active`, `target_up`, `target_last_success_timestamp_seconds`,
+  `subscription_reconnects_total`,
   `notifications_total`, `updates_dropped_total`, `mode_fallback_total`,
   `profile_fallback_total`, `exports_failed_total`), because the backend
   exports each of those itself.

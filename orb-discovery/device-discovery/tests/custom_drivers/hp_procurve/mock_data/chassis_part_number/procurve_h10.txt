@@ -1,0 +1,3 @@
+; J4899B Configuration Editor; Created on release #H.10.83
+
+hostname "pc-sw1"

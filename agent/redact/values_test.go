@@ -119,7 +119,7 @@ func TestValues(t *testing.T) {
 			want:   "400 yaml: unmarshal errors:\n  line 4: cannot unmarshal !!str `********` into int",
 		},
 		{
-			name:   "the first 7 bytes yaml.v3 quotes of a value over 10",
+			name:   "the first 7 bytes go-yaml quotes of a value over 10",
 			text:   "line 4: cannot unmarshal !!str `Pl41n-r...` into int",
 			values: []string{long},
 			want:   "line 4: cannot unmarshal !!str `********...` into int",
@@ -137,7 +137,7 @@ func TestValues(t *testing.T) {
 			want:   "a=******** b=******** c=********",
 		},
 		{
-			// yaml.v3 quotes the first 7 bytes, which end inside "€"; gin's
+			// go-yaml quotes the first 7 bytes, which end inside "€"; gin's
 			// JSON answer replaces each of its 2 bytes there with U+FFFD.
 			name:   "the first 7 bytes of a value, cut inside a character and sent as JSON",
 			text:   "line 4: cannot unmarshal !!str `" + jsonRoundTrip(t, "Hello€world123"[:7]) + "...` into int",
@@ -352,7 +352,7 @@ func TestValues(t *testing.T) {
 			want:   "400 core: invalid policy: policy-level: invalid security level ********",
 		},
 		{
-			// yaml.v3 quotes a value of up to 10 bytes whole, new lines and all.
+			// go-yaml quotes a value of up to 10 bytes whole, new lines and all.
 			name:   "a short value that is a word of a YAML type error quoting a value with a new line",
 			text:   "yaml: unmarshal errors:\n  line 4: cannot unmarshal !!str `a\nb` into int",
 			values: []string{"a\nb", "int"},
@@ -437,11 +437,25 @@ func TestValues(t *testing.T) {
 			want:   `[input_value='pw="********"', input_type=str]`,
 		},
 		{
-			// U+1C89 is in Unicode 16, which Python 3.14 prints and Go 1.26's
-			// Unicode 15 tables don't assign.
+			// U+0378 is unassigned in Go's Unicode 17 tables. A Python whose
+			// Unicode assigns it prints it as it is.
 			name:   "a short value Python quotes with a character newer than Go's Unicode tables",
-			text:   `[input_value='\x07` + "Ᲊ" + `', input_type=str]`,
-			values: []string{"\x07Ᲊ"},
+			text:   `[input_value='\x07` + "\u0378" + `', input_type=str]`,
+			values: []string{"\x07\u0378"},
+			want:   `[input_value='********', input_type=str]`,
+		},
+		{
+			// U+20C1 is in Unicode 17, which Go's tables assign and Python
+			// 3.14's Unicode 16 doesn't, so Python 3.14 escapes it.
+			name:   "a short value Python quotes with a character Unicode 17 added, below U+10000",
+			text:   `[input_value='\x07\u20c1', input_type=str]`,
+			values: []string{"\x07\u20c1"},
+			want:   `[input_value='********', input_type=str]`,
+		},
+		{
+			name:   "a short value Python quotes with a character Unicode 17 added, past U+FFFF",
+			text:   `[input_value='\x07\U0001fa8a', input_type=str]`,
+			values: []string{"\x07\U0001FA8A"},
 			want:   `[input_value='********', input_type=str]`,
 		},
 		{
@@ -730,17 +744,18 @@ func TestValuesWorkGrowsWithTheTextAndTheValue(t *testing.T) {
 // at every byte of the text would take time in proportion to the text times
 // the value.
 func TestValuesWorkGrowsWithTheTextInTheErrorWording(t *testing.T) {
-	const w = "yaml: unmarshal errors:"
-	text, v := strings.Repeat(w, 20000), strings.Repeat(w, 4000)
-	done := make(chan string, 1)
-	go func() { done <- Values(text, []string{v}) }()
-	select {
-	case got := <-done:
-		if got != text {
-			t.Errorf("the error's own wording is masked: %.80q", got)
+	for _, w := range []string{"yaml: unmarshal errors:", "yaml: construct errors:"} {
+		text, v := strings.Repeat(w, 20000), strings.Repeat(w, 4000)
+		done := make(chan string, 1)
+		go func() { done <- Values(text, []string{v}) }()
+		select {
+		case got := <-done:
+			if got != text {
+				t.Errorf("the error's own wording is masked: %.80q", got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("masking a %d KiB value of %q in %d KiB of it took more than 5 s", len(v)>>10, w, len(text)>>10)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("masking a 92 KiB value of the error's wording in 460 KiB of it took more than 5 s")
 	}
 }
 
@@ -754,6 +769,7 @@ func TestRunStartsFollowTheirDefinition(t *testing.T) {
 	// Pieces of the wording errorWording knows, so values meet it.
 	wording := []string{
 		"400 ", "yaml: unmarshal errors:\n  ", "line 4: cannot unmarshal !!str `", "` into int", "yaml: line 4: ",
+		"yaml: construct errors: ", "line 4: cannot construct !!str `", "; line 5: ",
 		"map[error:Input should be a valid boolean field:p.a type:bool_type]",
 	}
 	word := func(alphabet []rune, n int) string {
@@ -944,7 +960,7 @@ func TestErrorWording(t *testing.T) {
 			wording: "                                                 ",
 		},
 		{
-			// yaml.v3 quotes a value of up to 10 bytes whole, new lines and
+			// go-yaml quotes a value of up to 10 bytes whole, new lines and
 			// all.
 			text:    "  line 4: cannot unmarshal !!str `a\nb` into int",
 			wording: "  " + strings.Repeat("^", 32) + "   " + strings.Repeat("^", 10),
@@ -968,6 +984,51 @@ func TestErrorWording(t *testing.T) {
 			text:    "  line 4: cannot unmarshal !!str `a` into int\n  line 5: cannot unmarshal !!str `b` into int",
 			wording: "  " + strings.Repeat("^", 32) + " " + strings.Repeat("^", 10) + "   " + strings.Repeat("^", 32) + " " + strings.Repeat("^", 10),
 		},
+		{
+			// go-yaml v4 lists its errors on one line.
+			text:    "400 yaml: construct errors: line 4: cannot construct !!str `int` into int",
+			wording: "    " + strings.Repeat("^", 23) + " " + strings.Repeat("^", 32) + "   " + strings.Repeat("^", 10),
+		},
+		{
+			text:    "yaml: construct errors: line 1: cannot construct !!str `a` into int; line 2: cannot construct !!map into []string",
+			wording: strings.Repeat("^", 23) + " " + strings.Repeat("^", 32) + " " + strings.Repeat("^", 10) + "  " + strings.Repeat("^", 44),
+		},
+		{
+			// An error of the backend's own in the list: only the line it
+			// starts with is go-yaml's.
+			text:    "yaml: construct errors: line 1: cannot construct !!str `a` into int; line 2: vrf has no \"x\" key; <unknown position>: y",
+			wording: strings.Repeat("^", 23) + " " + strings.Repeat("^", 32) + " " + strings.Repeat("^", 10) + "  " + strings.Repeat("^", 8) + strings.Repeat(" ", 20) + strings.Repeat("^", 20) + " ",
+		},
+		{
+			// A type error that text other than the next error follows is not
+			// go-yaml's, as in a JSON body kept whole; the line it starts
+			// with still is.
+			text:    "yaml: construct errors: line 1: cannot construct !!str `a` into int; more",
+			wording: strings.Repeat("^", 23) + " " + strings.Repeat("^", 8) + strings.Repeat(" ", 41),
+		},
+		{
+			text:    "{\"detail\":\"yaml: construct errors: line 1: cannot construct !!str `a` into int\"}",
+			wording: strings.Repeat(" ", 11) + strings.Repeat("^", 23) + " " + strings.Repeat("^", 8) + strings.Repeat(" ", 37),
+		},
+		{
+			// Nor one that does not start the list or follow an error in it.
+			text:    "Invalid: line 1: cannot construct !!str `a` into int",
+			wording: strings.Repeat(" ", 52),
+		},
+		{
+			text:    "yaml: construct errors: line 4: cannot construct !!str `a\nbcdef...` into map[string]interface {}",
+			wording: strings.Repeat("^", 23) + " " + strings.Repeat("^", 32) + strings.Repeat(" ", 10) + strings.Repeat("^", 30),
+		},
+		{
+			// A value that reads as the start of an error in the list is still
+			// the value.
+			text:    "yaml: construct errors: line 1: cannot construct !!str `; line 4: ` into int",
+			wording: strings.Repeat("^", 23) + " " + strings.Repeat("^", 32) + strings.Repeat(" ", 10) + strings.Repeat("^", 10),
+		},
+		{
+			text:    "yaml: construct errors: line 4: cannot construct !!str `012345678\na` into int",
+			wording: strings.Repeat("^", 23) + " " + strings.Repeat("^", 8) + strings.Repeat(" ", 45),
+		},
 	} {
 		var got strings.Builder
 		for _, w := range errorWording(tc.text) {
@@ -983,14 +1044,43 @@ func TestErrorWording(t *testing.T) {
 	}
 }
 
-// The Python forms were checked character by character against the agent
-// image's Python 3.14 (Unicode 16) with Go's Unicode 15 tables. A form keeps a
-// character Go's tables don't assign as it is, as Python prints it. Nothing
-// covers the other way: a Go that knows a newer Unicode than Python prints a
-// character Python escapes. Check the forms again before changing this.
-func TestPythonFormsAssumeGoUnicode15(t *testing.T) {
-	if unicode.Version != "15.0.0" {
+// The Python forms were checked character by character against Python 3.14
+// (Unicode 16) and Python 3.15 (Unicode 17) with Go's Unicode 17 tables. One
+// form keeps a character Go's tables don't assign as it is, as a newer Python
+// prints it. Another escapes the characters Unicode 17 added, as Python 3.14
+// does. A Go with newer Unicode tables needs a table of what they add: check
+// the forms again before changing this.
+func TestPythonFormsAssumeGoUnicode17(t *testing.T) {
+	if unicode.Version != "17.0.0" {
 		t.Errorf("Go's Unicode tables are %s: check pythonRepr against the agent image's Python", unicode.Version)
+	}
+}
+
+// unicode17Added holds the 4,803 code points DerivedAge-17.0.0.txt dates to
+// Unicode 17.0, every one of which Go's Unicode 17 tables print.
+func TestUnicode17AddedTable(t *testing.T) {
+	count := 0
+	var last rune = -1
+	check := func(lo, hi, stride rune) {
+		if stride != 1 || lo > hi || lo <= last {
+			t.Errorf("range %U..%U stride %d is not a sorted range of stride 1 after %U", lo, hi, stride, last)
+		}
+		last = hi
+		for r := lo; r <= hi; r++ {
+			count++
+			if !unicode.IsPrint(r) {
+				t.Errorf("%U is not printable in Go's tables", r)
+			}
+		}
+	}
+	for _, rg := range unicode17Added.R16 {
+		check(rune(rg.Lo), rune(rg.Hi), rune(rg.Stride))
+	}
+	for _, rg := range unicode17Added.R32 {
+		check(rune(rg.Lo), rune(rg.Hi), rune(rg.Stride))
+	}
+	if count != 4803 {
+		t.Errorf("unicode17Added holds %d code points, want 4803", count)
 	}
 }
 
@@ -1013,7 +1103,7 @@ func lineValues(m *Masker) []string {
 }
 
 // TestCutMasksWhatTheWholeTextMasks cuts texts that quote values whole,
-// truncated as pydantic and yaml.v3 quote them, by a tail alone, run into
+// truncated as pydantic and go-yaml quote them, by a tail alone, run into
 // another value or into the error's wording, at every kind of place: every
 // byte before the cut that masking the whole text masks, MaskCut masks too.
 // Values are also drawn from the wording, so a run of it meets the cut.
@@ -1021,10 +1111,11 @@ func TestCutMasksWhatTheWholeTextMasks(t *testing.T) {
 	r := rand.New(rand.NewSource(909))
 	wording := []string{
 		"yaml: unmarshal errors:\n  ", "line 4: cannot unmarshal !!str `", "` into int\n", "yaml: line 4: ",
+		"yaml: construct errors: ", "line 4: cannot construct !!str `", "` into int", "; line 5: ",
 		"map[error:Input should be a valid boolean field:p.a type:bool_type]",
 		"[map[error:Field required field:policies.p1.scope.0.hostname type:missing] ",
 	}
-	alphabets := []string{"abcdefghijklmnopqrstuvwxyz0123456789-", "ab", "aab-", "ab密é", "aab\n ", "int marshal"}
+	alphabets := []string{"abcdefghijklmnopqrstuvwxyz0123456789-", "ab", "aab-", "ab密é", "aab\n ", "int marshal", "line; `a"}
 	lengths := []int{3, 6, 7, 8, 24, 25, 49, 50, 300}
 	value := func(alphabet string, n int) string {
 		var b strings.Builder

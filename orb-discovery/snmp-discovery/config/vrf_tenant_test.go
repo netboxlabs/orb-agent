@@ -5,7 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 func parseDefaults(t *testing.T, doc string) (Defaults, error) {
@@ -25,14 +25,14 @@ func TestVrfParameters_Tenant(t *testing.T) {
 
 func TestVrfParameters_UnknownKeys(t *testing.T) {
 	for _, tc := range []struct{ name, doc, err string }{
-		{name: "vrf", doc: "  ip_address:\n    vrf:\n      name: v\n      tennant: acme\n", err: `vrf has no "tennant" key`},
-		{name: "vrf tenant", doc: "  prefix:\n    vrf:\n      name: v\n      tenant:\n        name: acme\n        grup: g\n", err: `vrf.tenant has no "grup" key`},
-		{name: "merged", doc: "  ip_address:\n    vrf:\n      <<: {name: v, tennant: acme}\n", err: `vrf has no "tennant" key`},
-		{name: "aliased tenant", doc: "  tenant: &t {name: acme, grup: g}\n  ip_address:\n    vrf:\n      name: v\n      tenant: *t\n", err: `vrf.tenant has no "grup" key`},
+		{name: "vrf", doc: "  ip_address:\n    vrf:\n      name: v\n      tennant: acme\n", err: `line 4: vrf has no "tennant" key`},
+		{name: "vrf tenant", doc: "  prefix:\n    vrf:\n      name: v\n      tenant:\n        name: acme\n        grup: g\n", err: `line 4: vrf.tenant has no "grup" key`},
+		{name: "merged", doc: "  ip_address:\n    vrf:\n      <<: {name: v, tennant: acme}\n", err: `line 4: vrf has no "tennant" key`},
+		{name: "aliased tenant", doc: "  tenant: &t {name: acme, grup: g}\n  ip_address:\n    vrf:\n      name: v\n      tenant: *t\n", err: `line 5: vrf.tenant has no "grup" key`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := parseDefaults(t, tc.doc)
-			assert.EqualError(t, err, tc.err)
+			assert.EqualError(t, err, "yaml: construct errors: "+tc.err)
 		})
 	}
 

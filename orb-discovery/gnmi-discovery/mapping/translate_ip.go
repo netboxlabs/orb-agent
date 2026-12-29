@@ -207,7 +207,8 @@ func translateIPs(profile *Profile, snap map[string]any, dev *diode.Device, defa
 // detachForPrimaryIP by pointing the assigned interface at a Device copy with
 // PrimaryIp4/6 cleared and its relationship pointers stripped — matching
 // snmp-discovery's detachForPrimaryIP. The rich IPAddress and Interface still
-// ride as top-level entities; only this embedded snapshot is pruned.
+// ride as top-level entities; only this embedded snapshot is pruned, and
+// PruneNestedRefs later replaces its interface with a stub of the final Device.
 func AssignPrimaryIP(entities []diode.Entity, hostIP string) *diode.IPAddress {
 	if hostIP == "" || len(entities) == 0 {
 		return nil
@@ -253,7 +254,9 @@ func AssignPrimaryIP(entities []diode.Entity, hostIP string) *diode.IPAddress {
 // cleared, and its relationship pointers (Parent/Bridge/Lag/Module) stripped, so
 // nothing transitively reaches a Device that still carries a primary IP. Mirrors
 // snmp-discovery's detachForPrimaryIP. The standalone emitted IPAddress and
-// Interface entities keep their full graph; only this snapshot is pruned.
+// Interface entities keep their full graph; only this snapshot is pruned. The
+// Device copy only has to hold until PruneNestedRefs replaces the interface
+// with a stub.
 func detachForPrimaryIP(ip *diode.IPAddress, owner *diode.Device) *diode.IPAddress {
 	if ip == nil {
 		return nil

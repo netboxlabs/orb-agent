@@ -21,12 +21,14 @@ jobs:
       TRIVY_DISABLE_VEX_NOTICE: "true"
 
     steps:
-      # The scan needs .trivyignore.yaml from the repo. Nothing else here does,
-      # since the image is pulled rather than built.
-      - name: Check out the ignore file
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      # The scans need .trivyignore.yaml and the scan-unpacked action from the
+      # repo. Nothing else here does, since the image is pulled rather than built.
+      - name: Check out the ignore file and the scan action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .trivyignore.yaml
+          sparse-checkout: |
+            .trivyignore.yaml
+            .github/actions/scan-unpacked/
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -36,7 +38,7 @@ jobs:
         run: docker pull "$IMAGE_REF"
 
       - name: Scan for vulnerabilities
-        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ env.IMAGE_REF }}
           format: json
@@ -47,6 +49,15 @@ jobs:
           ignore-unfixed: true
           trivyignores: .trivyignore.yaml
           exit-code: "0"
+
+      # otlpinf is UPX-packed, so the image scan cannot read its Go modules.
+      - name: Scan the unpacked otlpinf binary
+        uses: ./.github/actions/scan-unpacked
+        with:
+          image: ${{ env.IMAGE_REF }}
+          binary: /usr/local/bin/otlpinf
+          report: trivy-output.json
+          ignorefile: .trivyignore.yaml
 
       - name: Build rescan summary
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -92,6 +103,6 @@ jobs:
 
       - name: Upload SARIF to GitHub Code Scanning
         if: "!cancelled()"
-        uses: github/codeql-action/upload-sarif@0d579ffd059c29b07949a3cce3983f0780820c98 # v4.32.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: trivy-results.sarif

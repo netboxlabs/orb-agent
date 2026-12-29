@@ -26,10 +26,14 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # HEAD^1 of a pull request's merge commit is the base it merges into,
+          # which "Read the release pins" compares with.
+          fetch-depth: 2
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Extract Go version from go.mod
         run: echo "GO_VERSION=$(grep '^go ' go.mod | awk '{print $2}')" >> $GITHUB_ENV
@@ -53,8 +57,19 @@ jobs:
         id: backend-versions
         uses: ./.github/actions/resolve-backend-versions
 
+      # A release bundles the pktvisor and opentelemetry-infinity images pinned
+      # in _agent-release.yaml, not the Dockerfile's develop tags. A pull request
+      # that changes a pin builds and scans with the pins, so a bump is scanned
+      # before it merges, and fails if a pin it changes names the wrong digest.
+      - name: Read the release pins
+        id: bundled
+        if: github.event_name == 'pull_request'
+        uses: ./.github/actions/bundled-images
+        with:
+          base: HEAD^1
+
       - name: Build image
-        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: agent/docker/Dockerfile
@@ -75,11 +90,19 @@ jobs:
             WORKER_VERSION=${{ steps.backend-versions.outputs.worker }}
             SNMP_TELEMETRY_VERSION=${{ steps.backend-versions.outputs.telemetry }}
             GNMI_TELEMETRY_VERSION=${{ steps.backend-versions.outputs.gnmi-telemetry }}
+            ${{ steps.bundled.outputs.build-args }}
           tags: orb-agent:scan
 
+      # The scan fails only when it cannot run; findings are judged in "Fail on
+      # blocking vulnerabilities". The usual cause is the vulnerability DB
+      # download hitting HTTP 429 on Trivy's default registry. A 429 with no
+      # registry error body is not a temporary error to Trivy, so it never tries
+      # its next registry. A failed scan runs again against other registries.
       - name: Scan image for vulnerabilities
-        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
-        with:
+        id: scan
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with: &scan-inputs
           image-ref: orb-agent:scan
           format: json
           output: trivy-output.json
@@ -90,6 +113,22 @@ jobs:
           trivyignores: .trivyignore.yaml
           exit-code: "0"
           list-all-pkgs: "true"
+
+      - name: Scan image for vulnerabilities with another DB registry
+        if: steps.scan.outcome == 'failure'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2,public.ecr.aws/aquasecurity/trivy-db:2
+        with: *scan-inputs
+
+      # otlpinf is UPX-packed, so the image scan cannot read its Go modules.
+      - name: Scan the unpacked otlpinf binary
+        uses: ./.github/actions/scan-unpacked
+        with:
+          image: orb-agent:scan
+          binary: /usr/local/bin/otlpinf
+          report: trivy-output.json
+          ignorefile: .trivyignore.yaml
 
       - name: Build scan summary
         id: scan-summary
@@ -147,6 +186,7 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           COMMIT_SHA: ${{ github.sha }}
+          PINNED: ${{ steps.bundled.outputs.changed }}
         with:
           script: |
             const fs = require('fs');
@@ -158,7 +198,10 @@ jobs:
 
             const commitSha = process.env.COMMIT_SHA;
             const marker = '<!-- trivy-scan-results -->';
-            const body = `${marker}\n${heading}\n\n**Image:** \`orb-agent:scan\`\n\n${table}\n*Commit: ${commitSha}*`;
+            const bundled = process.env.PINNED === 'true'
+              ? ', bundling the pktvisor and opentelemetry-infinity pins in `_agent-release.yaml`'
+              : '';
+            const body = `${marker}\n${heading}\n\n**Image:** \`orb-agent:scan\`${bundled}\n\n${table}\n*Commit: ${commitSha}*`;
 
             const { data: comments } = await github.rest.issues.listComments({
               owner: context.repo.owner,
@@ -194,7 +237,7 @@ jobs:
 
       - name: Upload SBOM artifact
         if: "!cancelled()"
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sbom-${{ github.sha }}
           path: sbom.cdx.json
@@ -206,6 +249,6 @@ jobs:
 
       - name: Upload SARIF to GitHub Code Scanning
         if: "!cancelled()"
-        uses: github/codeql-action/upload-sarif@0d579ffd059c29b07949a3cce3983f0780820c98 # v4.32.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: trivy-results.sarif

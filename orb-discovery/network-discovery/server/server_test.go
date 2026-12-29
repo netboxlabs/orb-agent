@@ -49,11 +49,11 @@ func TestServerConfigureAndStart(t *testing.T) {
 	err := metrics.SetupMetricsExport(ctx, logger, "localhost:4317", 10)
 	assert.NoError(t, err, "metrics.SetupMetricsExport should not return an error")
 
-	srv := server.NewServer("localhost", 8080, logger, policyManager, "1.0.0")
+	srv := server.NewServer("localhost", 0, logger, policyManager, "1.0.0")
 	serverErrCh := srv.Start()
 	t.Cleanup(func() {
 		srv.Stop()
-		<-serverErrCh
+		assert.NoError(t, <-serverErrCh)
 	})
 
 	// Check /status endpoint
@@ -177,7 +177,7 @@ func TestServerCreateInvalidPolicy(t *testing.T) {
 			contentType:   "application/x-yaml",
 			body:          []byte(`invalid`),
 			returnCode:    http.StatusBadRequest,
-			returnMessage: `yaml: unmarshal errors:`,
+			returnMessage: `yaml: construct errors:`,
 		},
 		{
 			desc:        "no policies found",

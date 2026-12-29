@@ -8,6 +8,7 @@ through the shared NX-OS field-normalizer + generic classifier.
 ``get_interfaces_ip()`` reads the addresses of every VRF, not only the default one.
 """
 
+import json
 import logging
 import re
 
@@ -29,6 +30,7 @@ from custom_napalm._modules import (
 from custom_napalm._modules import (
     to_payload as _modules_to_payload,
 )
+from custom_napalm._part_number import model_from_part_number
 from custom_napalm._vlan import SwitchportInfo, classify_switchport, parse_vlan_range_string
 
 logger = logging.getLogger(__name__)
@@ -109,18 +111,19 @@ def _nxos_unquote(value: object) -> str:
 
 
 def _flatten_table(payload: dict | None, table_key: str, row_key: str) -> list[dict]:
-    """Normalize NX-API TABLE_x / ROW_x envelopes (single-row scalar vs list)."""
-    if not payload or table_key not in payload:
+    """Normalize NX-API TABLE_x / ROW_x envelopes (single-row scalar vs list, one table vs a list of them)."""
+    if not isinstance(payload, dict) or table_key not in payload:
         return []
     table = payload[table_key]
-    rows = table.get(row_key) if isinstance(table, dict) else None
-    if rows is None:
-        return []
-    if isinstance(rows, dict):
-        return [rows]
-    if isinstance(rows, list):
-        return [r for r in rows if isinstance(r, dict)]
-    return []
+    tables = table if isinstance(table, list) else [table]
+    flat: list[dict] = []
+    for one in tables:
+        rows = one.get(row_key) if isinstance(one, dict) else None
+        if isinstance(rows, dict):
+            flat.append(rows)
+        elif isinstance(rows, list):
+            flat.extend(r for r in rows if isinstance(r, dict))
+    return flat
 
 
 def _nxos_parse_inventory(
@@ -627,3 +630,41 @@ class NXOSDriver(NapalmNXOSDriver):
         only when neither a slot bay nor a transceiver was recognized.
         """
         return _nxos_get_modules_impl(self)
+
+    def get_facts(self) -> dict:
+        """
+        Return NAPALM's facts with the chassis part number as the model.
+
+        ``show version`` reports a description (``Nexus9000 C93180YC-FX Chassis``)
+        that no catalog device type carries; the ``show inventory`` Chassis PID
+        (``N9K-C93180YC-FX``) is the part number catalog types carry. The reported
+        model is kept when the PID cannot be read.
+        """
+        facts = super().get_facts()
+        facts["model"] = model_from_part_number(
+            "nxos", self.hostname, facts.get("model") or "", self._read_chassis_part_number
+        )
+        return facts
+
+    def _read_chassis_part_number(self) -> str | None:
+        """
+        Return the PID of the ``show inventory`` Chassis row, e.g. ``N9K-C93180YC-FX``.
+
+        None when the inventory lists no chassis PID. Raises ValueError when
+        the reply has no rows or is not JSON. NX-API errors propagate, as they
+        do from NAPALM's get_facts, which reads the same inventory first.
+        """
+        try:
+            payload = self.device.show("show inventory", raw_text=False)
+        except ValueError as e:
+            # NX-API decodes every HTTP body as JSON, so an error page raises
+            # JSONDecodeError here: a transport error, not an unreadable inventory.
+            raise ConnectionError(f"NX-API show inventory reply is not JSON: {e}") from e
+        if isinstance(payload, str):
+            # Some NX-API releases return the JSON body as a string, as NAPALM allows for.
+            # A body that is not JSON raises json.JSONDecodeError, a ValueError.
+            payload = json.loads(payload) if payload.strip() else {}
+        rows = _flatten_table(payload, "TABLE_inv", "ROW_inv")
+        if not rows:
+            raise ValueError("show inventory returned no rows")
+        return _nxos_chassis_pid(rows)

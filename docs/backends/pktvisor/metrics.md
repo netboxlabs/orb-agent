@@ -300,6 +300,9 @@ what the Prometheus summary convention implies.
 ## Flow metrics
 [Check how to activate/deactivate flow metrics](handlers/flow.md)
 
+`flow_records_unknown_sampling_rate` and `flow_top_sampling_rates` need an orb-agent release
+later than 2.18.0; see [`sample_rate_scaling`](handlers/flow.md#sample_rate_scaling).
+
 | Metric                                                                                 | Prometheus Name                   | Metric Groups               |
 |----------------------------------------------------------------------------------------|-----------------------------------|-----------------------------|
 | Conversations cardinality                                                              | flow_cardinality_conversations    | cardinality + conversations |
@@ -333,6 +336,7 @@ what the Prometheus summary convention implies.
 | Count of out UDP by packets                                                            | flow_out_udp_packets              | counters + by_packets       |
 | Count of total flows records seen that did not match the configured filter(s) (if any) | flow_records_filtered             | counters                    |
 | Count of total flows records that match the configured filter(s) (if any)              | flow_records_flows                | counters                    |
+| Count of flow records with no known sampling rate                                     | flow_records_unknown_sampling_rate | counters                    |
 | Top ASNs by IP by bytes                                                                | flow_top_asn_bytes                | top_geo + by_bytes          |
 | Top ASNs by IP by packets                                                              | flow_top_asn_packets              | top_geo + by_packets        |
 | Top source IP addresses and port by bytes                                              | flow_top_conversations_bytes      | conversations + by_bytes    |
@@ -367,6 +371,7 @@ what the Prometheus summary convention implies.
 | Top out source IP addresses by packets                                                 | flow_top_out_src_ips_packets      | top_ips + by_packets        |
 | Top out source ports by bytes                                                          | flow_top_out_src_ports_bytes      | top_ports + by_bytes        |
 | Top out source ports by packets                                                        | flow_top_out_src_ports_packets    | top_ports + by_packets      |
+| Top sampling rates of flow records (1 packet sampled in this many), by number of records | flow_top_sampling_rates           | counters                    |
 | Top in DSCP by bytes                                                                   | flow_top_in_dscp_bytes            | top_tos + by_bytes          |
 | Top out DSCP by bytes                                                                  | flow_top_out_dscp_bytes           | top_tos + by_bytes          |
 | Top in ECN by bytes                                                                    | flow_top_in_ecn_bytes             | top_tos + by_bytes          |
@@ -379,26 +384,31 @@ what the Prometheus summary convention implies.
 ## Netprobe Metrics
 [Check how to activate/deactivate netprobe metrics](handlers/netprobe.md)
 
+Under [`availability`](handlers/netprobe.md#availability) without `counters`, a target's
+failure counters are written only in a window where they are above 0.
+`netprobe_dns_response_failures` and `netprobe_top_rcodes` are written for `doh` and `dns`
+targets only.
+
 | Metric                                                                         | Prometheus Name                       | Metric Groups                        |
 |--------------------------------------------------------------------------------|---------------------------------------|--------------------------------------|
 | Quantiles of Net Probe quantile in microseconds                                | netprobe_response_quantiles_us        | quantiles                            |
 | Total sum of Net Probe quantile in microseconds                                | netprobe_response_quantiles_us_sum    | quantiles                            |
 | Count of Net Probe quantile in microseconds                                    | netprobe_response_quantiles_us_count  | quantiles                            |
-| Total Net Probe attempts                                                       | netprobe_attempts                     | counters                             |
-| Total Net Probe failures when performed DNS lookup                             | netprobe_dns_lookup_failures          | counters                             |
-| Total Net Probe failures when performing a TCP socket connection               | netprobe_connect_failures             | counters                             |
-| Total Net Probe timeout transactions                                           | netprobe_packets_timeout              | counters                             |
+| Total Net Probe attempts                                                       | netprobe_attempts                     | counters or availability             |
+| Total Net Probe failures when performed DNS lookup                             | netprobe_dns_lookup_failures          | counters or availability             |
+| Total Net Probe failures when performing a TCP socket connection               | netprobe_connect_failures             | counters or availability             |
+| Total Net Probe timeout transactions                                           | netprobe_packets_timeout              | counters or availability             |
 | Maximum response time measured in the reporting interval                       | netprobe_response_max_us              | counters + (quantiles or histograms) |
 | Minimum response time measured in the reporting interval                       | netprobe_response_min_us              | counters + (quantiles or histograms) |
-| Total Net Probe successes                                                      | netprobe_successes                    | counters                             |
+| Total Net Probe successes                                                      | netprobe_successes                    | counters or availability             |
 | Cumulative counters for the buckets of Net Probe histogram in microseconds     | netprobe_response_histogram_us_bucket | histograms                           |
 | Count of events of Net Probe histogram in microseconds                         | netprobe_response_histogram_us_count  | histograms                           |
-| Total HTTP/DoH responses whose HTTP status failed the configured status checks | netprobe_http_status_failures         | counters                             |
-| Total HTTP responses whose status passed but a response assertion failed       | netprobe_content_failures             | counters                             |
-| Top HTTP status codes                                                          | netprobe_top_status_codes             | counters                             |
-| Total DoH responses with a success HTTP status but a bad DNS response          | netprobe_dns_response_failures        | counters                             |
+| Total HTTP/DoH responses whose HTTP status failed the configured status checks | netprobe_http_status_failures         | counters or availability             |
+| Total HTTP responses whose status passed but a response assertion failed       | netprobe_content_failures             | counters or availability             |
+| Top HTTP status codes                                                          | netprobe_top_status_codes             | counters or availability             |
+| Total DNS responses, over UDP or over DoH with a success HTTP status, that were not NOERROR or did not parse | netprobe_dns_response_failures        | counters or availability             |
 | Top DNS response codes observed                                                | netprobe_top_rcodes                   | counters                             |
-| Earliest notAfter in the target's presented TLS certificate chain              | netprobe_tls_cert_expiry_epoch_sec    | counters                             |
+| Earliest notAfter in the target's presented TLS certificate chain              | netprobe_tls_cert_expiry_epoch_sec    | counters or availability             |
 | Quantiles of response size in bytes                                            | netprobe_response_size_bytes          | quantiles                            |
 | Total sum of response size in bytes                                            | netprobe_response_size_bytes_sum      | quantiles                            |
 | Count of response size in bytes                                                | netprobe_response_size_bytes_count    | quantiles                            |

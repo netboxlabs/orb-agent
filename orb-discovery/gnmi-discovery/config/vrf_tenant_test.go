@@ -1,11 +1,12 @@
 package config
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 func parseDefaults(t *testing.T, doc string) (Defaults, error) {
@@ -30,13 +31,16 @@ func TestTenantParameters_Forms(t *testing.T) {
 }
 
 func TestTenantParameters_UnknownKeys(t *testing.T) {
-	for _, doc := range []string{
-		"vrf:\n  tenant:\n    name: acme\n    grup: customers\n",
-		"ip_address:\n  tenant:\n    <<: {name: acme, grup: customers}\n",
-		"base: &t {name: acme, grup: customers}\nprefix:\n  tenant: *t\n",
+	for _, tc := range []struct {
+		doc  string
+		line int // the tenant's mapping, or the anchor an alias names
+	}{
+		{"vrf:\n  tenant:\n    name: acme\n    grup: customers\n", 3},
+		{"ip_address:\n  tenant:\n    <<: {name: acme, grup: customers}\n", 3},
+		{"base: &t {name: acme, grup: customers}\nprefix:\n  tenant: *t\n", 1},
 	} {
-		_, err := parseDefaults(t, doc)
-		assert.EqualError(t, err, `tenant has no "grup" key`, doc)
+		_, err := parseDefaults(t, tc.doc)
+		assert.EqualError(t, err, fmt.Sprintf(`yaml: construct errors: line %d: tenant has no "grup" key`, tc.line), tc.doc)
 	}
 	_, err := parseDefaults(t, "vrf:\n  tenant: [acme]\n")
 	assert.ErrorContains(t, err, "tenant: expected string or mapping")

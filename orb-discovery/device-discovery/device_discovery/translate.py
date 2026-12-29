@@ -342,6 +342,8 @@ def translate_vlan(vid: str, vlan_name: str, defaults: Defaults) -> VLAN | None:
             group = translate_vlan_group(group, defaults.site)
 
     clean_name = " ".join(vlan_name.strip().split())
+    if defaults.vlan and defaults.vlan.names and vid_int in defaults.vlan.names:
+        clean_name = defaults.vlan.names[vid_int]
     vlan = VLAN(
         vid=vid_int,
         name=clean_name,
@@ -439,10 +441,10 @@ def _ensure_vlan(
     """
     Return the cached VLAN for ``vid``, or synthesize a stub when allowed.
 
-    Stubs use the placeholder name ``"VLAN<vid>"`` because NetBox's
-    ipam.vlan.name field is required (non-blank). Operators or sibling
-    switches can later overwrite the placeholder with a real name via the
-    same vid+group matcher.
+    Stubs use the name ``vlan.names`` gives the VID, else the placeholder
+    ``"VLAN<vid>"``, as NetBox's ipam.vlan.name field is required
+    (non-blank). Operators or sibling switches can later overwrite the
+    placeholder with a real name via the same vid+group matcher.
     """
     if vid in cache:
         return cache[vid]

@@ -31,7 +31,7 @@ func TestDerivePrefixes_DedupesPerNetworkAndVrf(t *testing.T) {
 	require.Len(t, prefixes, 3)
 	got := make([]string, 0, 3)
 	for _, p := range prefixes {
-		got = append(got, *(p.(*diode.Prefix)).Prefix)
+		got = append(got, *p.(*diode.Prefix).Prefix)
 	}
 	assert.Equal(t, []string{"10.0.0.0/24", "10.1.0.0/24", "2001:db8::/64"}, got)
 }
@@ -165,7 +165,7 @@ func TestDerivePrefixes_SkipsZeroMaskAndV4Mapped(t *testing.T) {
 	}
 	prefixes := DerivePrefixes(entities, nil, nil, nil, &config.Defaults{}, &config.Options{}, slog.Default())
 	require.Len(t, prefixes, 1)
-	assert.Equal(t, "10.0.0.0/24", *(prefixes[0].(*diode.Prefix)).Prefix)
+	assert.Equal(t, "10.0.0.0/24", *prefixes[0].(*diode.Prefix).Prefix)
 }
 
 func TestDerivePrefixes_NamelessPrefixVrfDropsWithoutPanic(t *testing.T) {
@@ -332,7 +332,7 @@ func TestDerivePrefixes_KeepsOrdinaryNetworks(t *testing.T) {
 				nil, nil, nil, &config.Defaults{}, &config.Options{}, slog.Default(),
 			)
 			require.Len(t, prefixes, 1)
-			assert.Equal(t, tc.want, *(prefixes[0].(*diode.Prefix)).Prefix)
+			assert.Equal(t, tc.want, *prefixes[0].(*diode.Prefix).Prefix)
 		})
 	}
 }
@@ -349,7 +349,7 @@ func TestDerivePrefixes_SkippedAddressDoesNotDropSiblings(t *testing.T) {
 	require.Len(t, prefixes, 2)
 	got := make([]string, 0, 2)
 	for _, p := range prefixes {
-		got = append(got, *(p.(*diode.Prefix)).Prefix)
+		got = append(got, *p.(*diode.Prefix).Prefix)
 	}
 	assert.Equal(t, []string{"172.24.0.0/24", "2001:db8::/64"}, got)
 }
@@ -373,7 +373,7 @@ func TestDerivePrefixes_EmitHostPrefixesOptsBackIn(t *testing.T) {
 				nil, nil, nil, &config.Defaults{}, opts, slog.Default(),
 			)
 			require.Len(t, prefixes, 1)
-			assert.Equal(t, tc.want, *(prefixes[0].(*diode.Prefix)).Prefix)
+			assert.Equal(t, tc.want, *prefixes[0].(*diode.Prefix).Prefix)
 		})
 	}
 }
@@ -418,7 +418,7 @@ func TestDerivePrefixes_HostPrefixesStaySuppressedWithNilOptions(t *testing.T) {
 		nil, nil, nil, &config.Defaults{}, nil, slog.Default(),
 	)
 	require.Len(t, prefixes, 1)
-	assert.Equal(t, "172.24.0.0/24", *(prefixes[0].(*diode.Prefix)).Prefix)
+	assert.Equal(t, "172.24.0.0/24", *prefixes[0].(*diode.Prefix).Prefix)
 }
 
 func TestDerivePrefixes_LinkLocalJudgedOnAddressNotMaskedNetwork(t *testing.T) {
@@ -454,7 +454,7 @@ func TestDerivePrefixes_WideMaskIPv4LinkLocalStillDerived(t *testing.T) {
 		nil, nil, nil, &config.Defaults{}, &config.Options{}, slog.Default(),
 	)
 	require.Len(t, prefixes, 1)
-	assert.Equal(t, "169.254.0.0/16", *(prefixes[0].(*diode.Prefix)).Prefix)
+	assert.Equal(t, "169.254.0.0/16", *prefixes[0].(*diode.Prefix).Prefix)
 }
 
 // An rd-bearing VRF is resolved by its rd alone, since the plugin's two

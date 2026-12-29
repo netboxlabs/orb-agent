@@ -197,6 +197,17 @@ entries:
     vendor: "mikrotik"
     description: "MIKROTIK-MIB mtxrSerialNumber (chassis serial on RouterOS, whose ENTITY-MIB chassis row carries none)"
 
+  # ENTITY-MIB entPhysicalMfgName, on Cumulus Linux only. Cumulus reports its
+  # own enterprise number on every switch it runs on, so the chassis row's
+  # maker is what says whether the hardware is NVIDIA's. Consumed by
+  # mapping.CumulusHardwareManufacturer after stack translation.
+  - oid: ".1.3.6.1.2.1.47.1.1.1.1.12"
+    entity: "chassis_inventory"
+    field: "mfgName"
+    identifier_size: 2
+    vendor: "cumulus"
+    description: "ENTITY-MIB entPhysicalMfgName (whether a Cumulus Linux switch runs on NVIDIA hardware)"
+
   # IEEE8023-LAG-MIB dot3adAggPortTable — link-aggregation membership.
   # Indexed by the member port's ifIndex; each column names the aggregator
   # by ifIndex (0 = not attached). Consumed by mapping.AttachLagMembership

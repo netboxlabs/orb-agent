@@ -918,7 +918,7 @@ func NewInterfaceMapper(logger *slog.Logger, patterns []config.InterfacePattern,
 	// Create pattern matcher if we have any patterns (user or built-in)
 	if len(mergedPatterns) > 0 {
 		var err error
-		patternMatcher, err = NewPatternMatcher(mergedPatterns, logger)
+		patternMatcher, err = NewPatternMatcher(mergedPatterns)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create pattern matcher: %w", err)
 		}
@@ -1115,7 +1115,11 @@ func (m *InterfaceMapper) Map(values map[ObjectIDIndex]*ObjectIDValue, mappingEn
 	// Resolve Interface.Name from the two SNMP sources once, after the
 	// property loop, so the choice is explicit and order-independent.
 	// Done before type resolution below, which reads interfaceEntity.Name.
-	if name := resolveInterfaceName(m.nameSource, ifDescrRaw, ifNameRaw); name != "" {
+	name := resolveInterfaceName(m.nameSource, ifDescrRaw, ifNameRaw)
+	if _, repeated := entityRegistry.namedByIfName[getIndex(values)]; repeated {
+		name = ifNameRaw
+	}
+	if name != "" {
 		interfaceEntity.Name = &name
 		fieldFound = true
 		if vid, ok := numericVlanID(getIndex(values), name); ok {
@@ -1142,7 +1146,7 @@ func (m *InterfaceMapper) Map(values map[ObjectIDIndex]*ObjectIDValue, mappingEn
 			defaultType = defaults.Interface.Type
 		}
 
-		interfaceType := ResolveInterfaceType(
+		interfaceType, byRate := resolveInterfaceType(
 			interfaceName,
 			ifNameRaw,
 			snmpIfType,
@@ -1152,6 +1156,9 @@ func (m *InterfaceMapper) Map(values map[ObjectIDIndex]*ObjectIDValue, mappingEn
 			m.userPatternCount,
 		)
 		interfaceEntity.Type = &interfaceType
+		if byRate {
+			entityRegistry.recordRateType(interfaceEntity, interfaceType)
+		}
 		if dottedNameDisputed(interfaceName, ifNameRaw, snmpIfType) {
 			entityRegistry.markDisputedUnit(interfaceEntity)
 		}

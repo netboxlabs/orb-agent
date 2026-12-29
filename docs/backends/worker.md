@@ -53,6 +53,9 @@ orb:
           custom: any
 ```
 
+### Workers delivered by Fleet
+Workers that Fleet delivers as bundles are installed under the agent's files root, `/opt/orb/files` by default. orb-worker loads them from the directory in `BUNDLES_ROOT_PATH`, which the image sets to `/opt/orb/files`. If you set `files_manager.root` to another directory, set `BUNDLES_ROOT_PATH` to the same one.
+
 ### Custom Workers
 To specify required custom workers packages, use the environment variable `INSTALL_WORKERS_PATH`. Ensure that the required files are placed in the mounted volume (`/opt/orb`).
 

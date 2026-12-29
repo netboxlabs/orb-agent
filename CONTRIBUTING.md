@@ -16,6 +16,23 @@ pipeline keys off **PR titles** — so titles must follow the convention below.
 - When an agent release does fire, it **aggregates everything**: the release
   notes include every commit since the last `vX.Y.Z` tag — agent changes and any
   interim backend changes — grouped by type and scope.
+- An agent release bundles the `pktvisor` and `opentelemetry-infinity` images
+  pinned by version and digest in the `env` of
+  [`_agent-release.yaml`](.github/workflows/_agent-release.yaml), and a
+  **Bundled images** table at the end of its release notes names both. The
+  `orb-agent:develop` image bundles their develop tags instead (`develop-alpine`
+  and `develop`).
+  - Renovate opens a `chore(deps)` PR for a new version or a rebuild, and
+    `Build & Scan` builds that PR's image with the new pins.
+  - Once merged, the bump ships with the next agent release. If promoting
+    `develop` to `release` changes nothing under `agent/`, `cmd/`, `go.mod` or
+    `go.sum`, the release doesn't start, so run **Orb Agent - release** on the
+    `release` branch by hand.
+  - A rebuilt image, such as a security fix, also ships only through its PR, so
+    merge any pending bundled-image PR before a security release. Renovate opens
+    PRs only before 04:00 UTC on weekdays. To get one sooner, tick the update
+    under **Awaiting Schedule** on the Dependency Dashboard and run Renovate, or
+    bump the digest by hand.
 - **Per-backend releases** cut their own version from commits scoped to that
   backend (filtered by `orb-discovery/<backend>/**` or
   `orb-telemetry/<backend>/**`, whichever holds it), tagged
@@ -66,7 +83,7 @@ aggregated agent release):
 
 Other scopes:
 
-- `deps` / `deps-dev` — dependency bumps (e.g. from Dependabot). `chore(deps)`
+- `deps` / `deps-dev` — dependency bumps (e.g. from Renovate). `chore(deps)`
   cuts a **patch**; `chore(deps-dev)` does not release.
 - `ci` — CI / workflow changes (no release)
 - `docs` — documentation (no release)
@@ -134,7 +151,8 @@ cannot stand in for one against `develop`.
 | `device-discovery-tests`, `worker-tests` | `<backend>-tests.yaml` | `pytest` on Python 3.11 to 3.14 for that backend, when its directory changes. |
 | `lint` | `lint.yaml` | golangci-lint on the agent and each Go backend (the `go-lint (<dir>)` jobs) and Ruff on each Python backend (the `py-lint (<dir>)` jobs), when a Go or Python file, a `go.mod`, `go.sum` or `pyproject.toml`, or the lint configuration changes. |
 | `Dependency Review` | `dependency-review.yml` | Fails when the pull request adds a runtime dependency with a known High or Critical vulnerability. |
-| `Build & Scan` | `build.yaml` | Builds the agent image and scans it with Trivy. Fails on a Critical or High vulnerability that has a fix. It does not run when the pull request changes only `docs/` or Markdown files. |
+| `License Review` | `dependency-review.yml` | Lists in its job summary each runtime dependency the pull request adds under a license outside the workflow's allow list. It reports only: a listed license does not fail it. |
+| `Build & Scan` | `build.yaml` | Builds the agent image and scans it with Trivy. Fails on a Critical or High vulnerability that has a fix. The image bundles the develop tags of pktvisor and opentelemetry-infinity. When the pull request changes a pin in `_agent-release.yaml`, it bundles that file's release pins instead, and fails if a pin it changes names a digest its tag no longer has. It does not run when the pull request changes only `docs/` or Markdown files. |
 | `Trivy` | Code scanning | Shows the Trivy findings that `Build & Scan` uploads to code scanning. The gate is `Build & Scan`, not this check. |
 | `Analyze (actions)`, `Analyze (go)`, `Analyze (python)`, `CodeQL` | CodeQL default setup | CodeQL analysis. `CodeQL` fails when the change adds a code scanning alert at or above the repository's severity threshold. Default setup does not analyse pull requests from forks, so these checks are missing on them. |
 | `Validate PR title` | `pr-title-lint.yaml` | The [PR title convention](#pr-title-convention-enforced). |
@@ -146,10 +164,11 @@ The workflows that run on `pull_request` (the test and lint workflows,
 `Dependency Review` and `Build & Scan`) run when a pull request is opened,
 reopened or gets a new commit. Changing its base branch does not run them
 again: after retargeting a pull request to `develop`, push a commit, or close
-and reopen it. `Validate PR title` runs on `pull_request_target`, which
-includes edits, so it runs again after any change to the title or the base
-branch. A head commit whose message contains `[skip ci]` runs none of the
-`pull_request` workflows, so their checks never report.
+and reopen it. `Validate PR title` runs on `pull_request` as well, and also on
+edits, so it runs again after the title changes or the pull request is
+retargeted to `develop`. A head commit whose message contains `[skip ci]` runs
+none of these workflows, the title check included, so their checks never
+report.
 
 ### When a check fails
 
@@ -171,7 +190,11 @@ branch. A head commit whose message contains `[skip ci]` runs none of the
   exists, ask a maintainer.
 - **`Build & Scan`.** The job summary lists the vulnerabilities in the image,
   and so does a comment on a pull request from a branch in this repository.
-  Upgrade the package or the base image. An
+  Upgrade the package or the base image. A finding whose source is
+  `usr/local/bin/otlpinf` comes from the opentelemetry-infinity image the
+  Dockerfile copies that binary from, so no change here fixes it. It clears
+  once that image's `develop` tag is rebuilt with the fix, or, on a pull
+  request that changes the release pins, once the pin names a fixed image. An
   accepted risk goes in `.trivyignore.yaml` with an expiry date and the reason,
   as that file describes, and a maintainer reviews it.
 - **`CodeQL`.** Open the alert from the check's details and fix the code. If

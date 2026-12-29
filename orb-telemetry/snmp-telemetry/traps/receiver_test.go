@@ -175,8 +175,9 @@ var trapUser = V3User{
 	PrivProtocol:   "NoPriv",
 }
 
-// F1, end to end: the engine discovery shape reaches gosnmp's parser and is
-// accepted there, and is rejected here.
+// F1, end to end: the engine discovery shape, naming a known user, is
+// rejected as unauthenticated, whether gosnmp's parser refuses it, as it does
+// when the user's credential requires authentication, or Decode does.
 func TestReceiver_RejectsUnauthenticatedV3(t *testing.T) {
 	h := newHarness(t)
 	h.registerSender(t, "core", trapUser)
@@ -186,8 +187,8 @@ func TestReceiver_RejectsUnauthenticatedV3(t *testing.T) {
 
 // F1's residual, end to end: a username is not a secret, so naming a known
 // user with any engine ID and noAuthNoPriv flags satisfies the identity check
-// while gosnmp verifies no digest at all. Nothing about that packet was
-// authenticated, so it must not be counted as a v3 trap.
+// with no digest to verify. Nothing about that packet was authenticated, so
+// it must not be counted as a v3 trap.
 func TestReceiver_RejectsV3WithoutTheAuthFlag(t *testing.T) {
 	h := newHarness(t)
 	src := h.registerSender(t, "core", trapUser)

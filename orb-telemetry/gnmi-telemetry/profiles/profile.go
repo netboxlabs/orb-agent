@@ -16,7 +16,7 @@ import (
 
 	gnmiproto "github.com/openconfig/gnmi/proto/gnmi"
 	gpath "github.com/openconfig/gnmic/pkg/api/path"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/netboxlabs/orb-agent/orb-telemetry/gnmi-telemetry/metrics"
 )

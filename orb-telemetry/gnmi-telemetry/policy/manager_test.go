@@ -787,26 +787,29 @@ func TestGetCapabilities(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// ParsePolicies — unknown key reporting
+// ParsePolicies — unknown key refusal
 // ---------------------------------------------------------------------------
 
-func TestParsePolicies_WarnsOnUnknownKey(t *testing.T) {
-	var buf bytes.Buffer
-	m := NewManager(context.Background(), slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})),
-		Options{Dialer: testDialer()})
+// A key the backend does not know refuses the request, naming the key and its
+// path: dropped, it would be a setting that never takes effect while the policy
+// reads running. A body written for the SNMP backend is the common case.
+func TestParsePolicies_RefusesAnUnknownKey(t *testing.T) {
+	m := newTestManager()
 
-	_, err := m.ParsePolicies([]byte(`
+	policies, err := m.ParsePolicies([]byte(`
 policies:
   p1:
     config:
       metrics_interval: 30
-      metrics_intervl: 10
     scope:
       targets:
         - host: 192.0.2.1
+          authentication:
+            protocol_version: v2c
+            community: public
 `))
-	require.NoError(t, err, "an unrecognized key stays non-fatal")
-	assert.Contains(t, buf.String(), "metrics_intervl")
+	require.EqualError(t, err, `unknown policy key: scope.targets[0].authentication: "authentication" is not a key of a target`)
+	assert.Nil(t, policies)
 }
 
 // A check for new values exports a series' latest, so a policy sampling
@@ -1082,13 +1085,13 @@ policies:
 	assert.ErrorContains(t, err, "comma")
 }
 
-// yaml.v3 panicked on a merge key beside a mapping used as a key; the
-// maintained fork returns an error, so the request gets an answer.
+// A merge key beside a mapping used as a key is a parse error, so the request
+// gets an answer.
 func TestManager_ParsePolicies_MergeBesideComplexKeyIsAnError(t *testing.T) {
 	m := newTestManager()
 	var err error
 	require.NotPanics(t, func() {
 		_, err = m.ParsePolicies([]byte("policies:\n  ? {a: 1}\n  : x\n  <<: {k: v}\n"))
 	})
-	assert.ErrorContains(t, err, "unhashable")
+	assert.ErrorContains(t, err, "as a map key")
 }

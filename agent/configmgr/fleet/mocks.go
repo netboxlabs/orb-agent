@@ -224,3 +224,9 @@ func (m *MockMQTTConnection) TriggerOnReadyHook(cm *autopaho.ConnectionManager, 
 func (m *MockMQTTConnection) HookCount() int {
 	return len(m.hooks)
 }
+
+// SkipVerifyTLSPolicyForTest is the policy of a Fleet source with skip_tls,
+// for tests whose servers have certificates no root signed.
+func SkipVerifyTLSPolicyForTest() TLSPolicy {
+	return TLSPolicy{skipVerify: true}
+}

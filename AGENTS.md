@@ -23,6 +23,45 @@ on PATH.
   [Checks on a pull request](CONTRIBUTING.md#checks-on-a-pull-request) lists
   every check, what it checks and what to do when one fails.
 
+## Dependency updates
+
+Dependency updates arrive as pull requests from the central Renovate, which runs
+from `netboxlabs/renovate` (every 3 hours on weekdays, opening PRs before 04:00 UTC)
+and reads [`renovate.json5`](renovate.json5). There is no Renovate workflow in this
+repo. Dependabot stays on for security alerts only.
+
+- It covers the Go modules (the agent and each backend), the Python backends'
+  `pyproject.toml`, `agent/docker/Dockerfile` (including `ARG GO_VERSION`), the
+  golangci-lint version in `lint.yaml` and the `Makefile`, the semantic-release
+  `package.json` files, the GitHub Actions pins, and the `pktvisor` and
+  `opentelemetry-infinity` images an agent release bundles (`_agent-release.yaml`).
+- Grouped PRs: non-major Go modules, non-major Python, non-major Docker, non-major
+  GitHub Actions, and the Go toolchain (every `go` directive, `ARG GO_VERSION`,
+  snmp-discovery's integration image and `.tool-versions`). Majors get one PR per
+  package.
+- golangci-lint gets its own `ci(repo)` PR. It will not lint a Go minor newer than
+  the Go it was built with, so merge its PR before a Go minor bump.
+- A new release is held for 7 days before a PR opens. Security fixes skip that wait.
+- A minor of the Python image (`python:3.X-alpine`) gets its own PR and waits for
+  approval on the Dependency Dashboard. netutils, which napalm needs, excludes
+  Python 3.15, so pip there installs a netutils from 2025. Approve it once a
+  netutils release allows 3.15, and in the same PR add 3.15 to the Python
+  backends' test matrix (`_backend-test-python.yaml`), its row in
+  CONTRIBUTING.md and the backends' pyproject classifiers.
+- Nothing automerges. Review a Renovate PR like any other: it must pass the same
+  checks, and its title already carries an allowlisted scope (`chore(deps)`,
+  `chore(deps-dev)`, `ci(repo)`). `chore(deps)` cuts an agent patch release.
+- The Dependency Dashboard issue lists every pending update. To run Renovate now,
+  start the **Renovate** workflow in `netboxlabs/renovate` with `repository` set
+  to `netboxlabs/orb-agent`.
+- An agent release bundles the `pktvisor` and `opentelemetry-infinity` images
+  pinned by version and digest in the `env` of `_agent-release.yaml`, and its
+  release notes name them. Each new version or rebuild gets its own `chore(deps)`
+  PR, without the 7-day hold, and `Build & Scan` builds that PR's image with the
+  new pins. A merged bump ships with the next agent release but doesn't start
+  one. Develop images, and PR images that leave the pins alone, bundle the
+  develop tags instead.
+
 ## Commands
 
 ```bash
@@ -60,7 +99,7 @@ After editing, always run `make fix-lint` — gci (import ordering) and gofumpt 
 
 ## Architecture
 
-**Module:** `github.com/netboxlabs/orb-agent` (Go 1.26)
+**Module:** `github.com/netboxlabs/orb-agent` (Go 1.27)
 
 ### Agent Lifecycle
 

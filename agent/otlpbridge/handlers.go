@@ -149,47 +149,69 @@ func (s *metricsServer) Export(ctx context.Context, req *collectormetrics.Export
 	}
 	enrichMetricsWithPolicy(req, repo, s.bridge.logger)
 
+	if err := s.bridge.publishMetrics(ctx, req, isIngestRequest(resources)); err != nil {
+		return nil, err
+	}
+	return &collectormetrics.ExportMetricsServiceResponse{}, nil
+}
+
+// publishMetrics queues req for the ingest topic or the telemetry topic, in
+// messages under the cap, each carrying the resource and the scope of every
+// point in it; a single point that cannot fit is dropped and counted rather
+// than sent to fail.
+func (s *BridgeServer) publishMetrics(ctx context.Context, req *collectormetrics.ExportMetricsServiceRequest, isIngest bool) error {
+	return s.splitAndQueue(req, isIngest, func(payloads [][]byte, contentType string) error {
+		return s.enqueue(ctx, signalMetrics, isIngest, payloads, contentType)
+	})
+}
+
+// publishHealth is publishMetrics for a sample of the agent's own metrics, on
+// the telemetry topic: it is queued in the health slot, for the connection
+// whose context is ctx (enqueueHealth), rather than behind the backends'
+// exports.
+func (s *BridgeServer) publishHealth(ctx context.Context, req *collectormetrics.ExportMetricsServiceRequest) error {
+	return s.splitAndQueue(req, false, func(payloads [][]byte, contentType string) error {
+		return s.enqueueHealth(ctx, payloads, contentType)
+	})
+}
+
+// splitAndQueue splits req into messages under the cap of its topic and
+// queues them with queue; a single point that cannot fit is dropped and
+// counted once queue has accepted the rest.
+func (s *BridgeServer) splitAndQueue(req *collectormetrics.ExportMetricsServiceRequest, isIngest bool, queue func(payloads [][]byte, contentType string) error) error {
 	// Metrics for the telemetry topic use the metrics encoding; Diode data
 	// keeps the ingest topic's.
-	isIngest := isIngestRequest(resources)
-	enc := s.bridge.metricsEnc
+	enc := s.metricsEnc
 	if isIngest {
-		enc = s.bridge.enc
+		enc = s.enc
 	}
-	if !isIngest {
-		// The bridge's own drop counts ride with the agent's metrics.
-		s.bridge.dropped.appendTo(req)
-	}
-	// An export is published in messages under the cap, each carrying the
-	// resource and the scope of every point in it; a single point that
-	// cannot fit is dropped and counted rather than sent to fail.
 	contentType := enc.ContentType()
-	limit := s.bridge.messageCap(s.bridge.topicFor(isIngest), contentType)
+	limit := s.messageCap(s.topicFor(isIngest), contentType)
 	if limit == 0 {
 		// The broker's maximum packet size leaves no room for a payload: no
 		// piece of the export could be sent, so it is dropped and counted
 		// once rather than point by point.
-		s.bridge.dropped.add(signalMetrics, reasonTooLarge, 1)
-		s.bridge.logger.Warn("the broker's maximum packet size leaves no room for an OTLP payload, dropping the metrics export",
-			"broker_max_packet_size", s.bridge.BrokerMaxPacketSize())
-		return nil, status.Error(codes.InvalidArgument, "the broker's maximum packet size leaves no room for a metrics export; dropped")
+		s.dropped.add(signalMetrics, reasonTooLarge, 1)
+		s.logger.Warn("the broker's maximum packet size leaves no room for an OTLP payload, dropping the metrics export",
+			"broker_max_packet_size", s.BrokerMaxPacketSize())
+		return status.Error(codes.InvalidArgument, "the broker's maximum packet size leaves no room for a metrics export; dropped")
 	}
 	payloads, dropped, err := splitMetrics(req, enc, limit)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if err := s.bridge.enqueue(ctx, signalMetrics, isIngest, payloads, contentType); err != nil {
+	if enqueueErr := queue(payloads, contentType); enqueueErr != nil {
 		// Refused while the queue is full, the export is sent again whole, so
 		// a point left out of it is counted by the attempt that is accepted,
 		// not by every attempt. Refused for good, the export was counted once.
-		return nil, err
+		return enqueueErr
 	}
 	for _, d := range dropped {
-		s.bridge.dropped.add(signalMetrics, reasonTooLarge, 1)
-		s.bridge.logger.Warn("OTLP metric data point exceeds the message cap on its own, dropping it",
+		s.dropped.add(signalMetrics, reasonTooLarge, 1)
+		s.logger.Warn("OTLP metric data point exceeds the message cap on its own, dropping it",
 			"metric", d.Metric, "bytes", d.Bytes, "cap", limit)
 	}
-	return &collectormetrics.ExportMetricsServiceResponse{}, nil
+	return nil
 }
 
 // Logs service handler

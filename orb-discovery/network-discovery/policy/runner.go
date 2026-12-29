@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"time"
 
@@ -173,6 +174,197 @@ func (r *Runner) run() {
 	ctx, cancel := context.WithTimeout(r.ctx, r.timeout)
 	defer cancel()
 
+	// nmap scans one address family a run: IPv6 targets need -6, which
+	// refuses IPv4 ones. Both scans share the policy's timeout and one ingest.
+	ipv4Targets, ipv6Targets := splitTargetsByFamily(r.scope.Targets)
+	options := r.scanOptions(policyName, len(ipv6Targets) > 0)
+	var hosts []familyHost
+	var scanErr error
+	var failureReason string
+	for _, family := range []struct {
+		name    string
+		targets []string
+		ipv6    bool
+	}{{"ipv4", ipv4Targets, false}, {"ipv6", ipv6Targets, true}} {
+		if len(family.targets) == 0 {
+			continue
+		}
+		found, reason, err := r.scan(ctx, policyName, options, family.targets, family.ipv6)
+		// A scan whose policy stopped is neither a failed nor a successful
+		// discovery, however it ended.
+		if r.ctx.Err() != nil {
+			attrs := []any{"policy", policyName}
+			if err != nil {
+				attrs = append(attrs, "error", err)
+			}
+			r.logger.Info("nmap scan stopped with its policy", attrs...)
+			r.runStore.UpdateRun(policyName, run.ID, RunStatusFailed, errPolicyStopped, 0)
+			return
+		}
+		if err != nil {
+			// The run fails with every scan's error, each named by its family
+			// when the run scans both; the first gives the metric's reason. A
+			// timeout leaves no time for the other family.
+			if len(ipv4Targets) > 0 && len(ipv6Targets) > 0 {
+				err = fmt.Errorf("%s scan: %w", family.name, err)
+			}
+			if scanErr == nil {
+				failureReason = reason
+			}
+			scanErr = errors.Join(scanErr, err)
+			if ctx.Err() != nil {
+				break
+			}
+			continue
+		}
+		for _, host := range found {
+			hosts = append(hosts, familyHost{Host: host, ipv6: family.ipv6})
+		}
+	}
+
+	// failRun marks the run failed by the scan that failed, once the hosts
+	// the other family found are ingested.
+	failRun := func(entityCount int, ingestErr error) {
+		r.countFailure(policyName, failureReason)
+		r.runStore.UpdateRun(policyName, run.ID, RunStatusFailed, errors.Join(scanErr, ingestErr), entityCount)
+	}
+
+	// Record discovered hosts as a dedicated gauge metric. A failed scan
+	// leaves the count short, so the run records none.
+	if hMetric := metrics.GetDiscoveredHosts(); hMetric != nil && scanErr == nil {
+		hMetric.Record(r.ctx, int64(len(hosts)),
+			metric.WithAttributes(
+				attribute.String("policy", policyName),
+			))
+	}
+
+	entities := make([]diode.Entity, 0, len(hosts))
+	if len(hosts) == 0 {
+		if scanErr != nil {
+			failRun(0, nil)
+			return
+		}
+		r.logger.Warn("discovery complete: no hosts found", "targets", r.scope.Targets,
+			"policy", policyName)
+		// Update run status to completed even if no hosts found
+		r.countSuccess(policyName)
+		r.runStore.UpdateRun(policyName, run.ID, RunStatusCompleted, nil, 0)
+		return
+	}
+	r.logger.Info("discovery complete", "hosts_found", len(hosts), "policy", policyName)
+
+	// Track discovered hosts
+	processedEntries := make(map[string]bool)
+	var replacedHostnames, refusedHostnames, linkLocalDropped int
+	keepLinkLocal := r.config.Options.IPv6LinkLocalEmissionEnabled()
+
+	for _, host := range hosts {
+		r.logger.Debug("processing host", "host_address", host.Addresses, "host_ports", host.Ports,
+			"host_hostnames", host.Hostnames, "policy", policyName)
+		if len(host.Addresses) == 0 {
+			continue
+		}
+
+		addr := host.Addresses[0].Addr
+		if host.ipv6 {
+			if isIPv6LinkLocal(addr) && !keepLinkLocal {
+				linkLocalDropped++
+				continue
+			}
+			addr = withoutZone(addr)
+		}
+		if _, exists := processedEntries[addr]; exists {
+			r.logger.Info("skipping already processed IP address", "ip_address", addr, "policy", policyName)
+			continue
+		}
+
+		defaultMask := r.defaultMask(host.ipv6)
+		var ipAddr string
+		if r.scope.UseTargetMasks != nil && !*r.scope.UseTargetMasks {
+			ipAddr = addr + defaultMask
+		} else {
+			ipAddr = r.getIPWithMask(addr, defaultMask)
+		}
+		processedEntries[addr] = true
+
+		ip, outcome := r.ipAddressEntity(host.Host, ipAddr, addr, policyName)
+		switch outcome {
+		case hostnameReplaced:
+			replacedHostnames++
+		case hostnameRefused:
+			refusedHostnames++
+		}
+		entities = append(entities, ip)
+	}
+
+	// Only a link-local target finds a link-local host: say what it found.
+	if linkLocalDropped > 0 {
+		r.logger.Warn("IPv6 link-local addresses left out; set options.emit_ipv6_link_local_addresses to send them",
+			"count", linkLocalDropped, "policy", policyName)
+	}
+	if replacedHostnames > 0 || refusedHostnames > 0 {
+		r.logger.Info("reverse hostnames NetBox would not accept as dns_name", "replaced", replacedHostnames, "refused", refusedHostnames, "policy", policyName)
+	}
+
+	annotateEntitiesWithRunID(entities, run.ID)
+
+	// A policy stopped before its ingest starts sends nothing, so a replacement
+	// cannot be followed by results from the old configuration.
+	if r.ctx.Err() != nil {
+		r.logger.Info("ingest skipped: policy stopped", "policy", policyName, "reason", errPolicyStopped, "entity_count", len(entities))
+		r.runStore.UpdateRun(policyName, run.ID, RunStatusFailed, errPolicyStopped, 0)
+		return
+	}
+
+	// Diode takes an ingest of one entity or more.
+	if len(entities) == 0 {
+		r.logger.Info("discovery complete: no addresses to send", "hosts_found", len(hosts), "policy", policyName)
+		if scanErr != nil {
+			failRun(0, nil)
+			return
+		}
+		r.countSuccess(policyName)
+		r.runStore.UpdateRun(policyName, run.ID, RunStatusCompleted, nil, 0)
+		return
+	}
+
+	// A stop ends the scan, not an ingest already underway: Stop waits for the
+	// ingest and cancels it only if that wait runs out.
+	resp, err := r.client.Ingest(r.ingestCtx, entities, diode.WithIngestMetadata(diode.Metadata{
+		"policy_name": policyName,
+		"run_id":      run.ID,
+	}))
+	var ingestErr error
+	switch {
+	case err != nil && r.ingestCtx.Err() != nil:
+		r.logger.Info("ingest stopped with its policy", "policy", policyName, "entity_count", len(entities), "error", err)
+		r.runStore.UpdateRun(policyName, run.ID, RunStatusFailed, errPolicyStopped, len(entities))
+		return
+	case err != nil:
+		r.logger.Error("error ingesting entities", "error", err, "policy", policyName, "entity_count", len(entities))
+		ingestErr = err
+	case resp != nil && resp.Errors != nil:
+		r.logger.Error("error ingesting entities", "error", resp.Errors, "policy", policyName, "entity_count", len(entities))
+		ingestErr = fmt.Errorf("ingestion errors: %v", resp.Errors)
+	default:
+		r.logger.Info("entities ingested successfully", "policy", policyName, "entity_count", len(entities))
+	}
+	switch {
+	case scanErr != nil:
+		failRun(len(entities), ingestErr)
+	case ingestErr != nil:
+		r.countFailure(policyName, "ingest")
+		r.runStore.UpdateRun(policyName, run.ID, RunStatusFailed, ingestErr, len(entities))
+	default:
+		r.countSuccess(policyName)
+		r.runStore.UpdateRun(policyName, run.ID, RunStatusCompleted, nil, len(entities))
+	}
+}
+
+// scanOptions returns the nmap options both address families' scans share.
+// The ICMP timestamp and address mask pings are IPv4 only: nmap quits when
+// -6 comes with them, so scan adds them to the IPv4 scan alone.
+func (r *Runner) scanOptions(policyName string, hasIPv6Targets bool) []nmap.Option {
 	var options []nmap.Option
 
 	if len(r.scope.Ports) > 0 {
@@ -211,12 +403,9 @@ func (r *Runner) run() {
 		options = append(options, nmap.WithICMPEchoDiscovery())
 	}
 
-	if r.scope.ICMPTimestamp != nil && *r.scope.ICMPTimestamp {
-		options = append(options, nmap.WithICMPTimestampDiscovery())
-	}
-
-	if r.scope.ICMPNetMask != nil && *r.scope.ICMPNetMask {
-		options = append(options, nmap.WithICMPNetMaskDiscovery())
+	if hasIPv6Targets && ((r.scope.ICMPTimestamp != nil && *r.scope.ICMPTimestamp) || (r.scope.ICMPNetMask != nil && *r.scope.ICMPNetMask)) {
+		r.logger.Warn("icmp_timestamp and icmp_netmask are IPv4 pings; the IPv6 scan runs without them",
+			"policy", policyName)
 	}
 
 	if r.scope.SkipHost != nil && *r.scope.SkipHost {
@@ -280,39 +469,60 @@ func (r *Runner) run() {
 		}
 	}
 
-	options = append(options, nmap.WithNonInteractive())
-	options = append(options, nmap.WithTargets(r.scope.Targets...))
+	return options
+}
+
+// familyHost is a host nmap found, and whether its scan was the IPv6 one.
+type familyHost struct {
+	nmap.Host
+	ipv6 bool
+}
+
+// defaultMask is the mask an address gets when no subnet target gives it one.
+func (r *Runner) defaultMask(ipv6 bool) string {
+	if ipv6 {
+		if m := r.config.Defaults.IPv6NetworkMask; m != nil {
+			return fmt.Sprintf("/%d", *m)
+		}
+		return "/128"
+	}
+	if m := r.config.Defaults.NetworkMask; m != nil && *m > 0 {
+		return fmt.Sprintf("/%d", *m)
+	}
+	return "/32"
+}
+
+// scan runs nmap over targets, with -6 when ipv6 is set, and returns the hosts
+// it found. On failure it returns the failure's metric reason too.
+func (r *Runner) scan(ctx context.Context, policyName string, options []nmap.Option, targets []string, ipv6 bool) ([]nmap.Host, string, error) {
+	options = slices.Clone(options)
+	if ipv6 {
+		options = append(options, nmap.WithIPv6Scanning())
+	} else {
+		if r.scope.ICMPTimestamp != nil && *r.scope.ICMPTimestamp {
+			options = append(options, nmap.WithICMPTimestampDiscovery())
+		}
+		if r.scope.ICMPNetMask != nil && *r.scope.ICMPNetMask {
+			options = append(options, nmap.WithICMPNetMaskDiscovery())
+		}
+	}
+	options = append(options, nmap.WithNonInteractive(), nmap.WithTargets(targets...))
 
 	scanner, err := nmap.NewScanner(ctx, options...)
 	if err != nil {
 		r.logger.Error("error creating scanner", "error", err, "policy", policyName)
-		r.runStore.UpdateRun(policyName, run.ID, RunStatusFailed, err, 0)
-		if rMetric := metrics.GetDiscoveryFailure(); rMetric != nil {
-			rMetric.Add(r.ctx, 1,
-				metric.WithAttributes(
-					attribute.String("policy", policyName),
-					attribute.String("error", err.Error()),
-				))
-		}
-		return
+		return nil, setupFailureReason(err), err
 	}
-	r.logger.Info("running scanner", "targets", r.scope.Targets, "policy", policyName)
+	r.logger.Info("running scanner", "targets", targets, "policy", policyName)
 	result, warnings, err := scanner.Run()
-	if len(*warnings) > 0 {
-		r.logger.Warn("run finished with warnings", "warnings", fmt.Sprintf("%v", *warnings))
+	if warnings != nil && len(*warnings) > 0 {
+		r.logger.Warn("run finished with warnings", "warnings", fmt.Sprintf("%v", *warnings), "targets", targets, "policy", policyName)
 	}
-	// A scan whose policy stopped is neither a failed nor a successful
-	// discovery, however it ended.
 	if r.ctx.Err() != nil {
-		attrs := []any{"policy", policyName}
-		if err != nil {
-			attrs = append(attrs, "error", err)
-		}
-		r.logger.Info("nmap scan stopped with its policy", attrs...)
-		r.runStore.UpdateRun(policyName, run.ID, RunStatusFailed, errPolicyStopped, 0)
-		return
+		return nil, "", err
 	}
 	if err != nil {
+		reason := scanFailureReason(ctx, err)
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
 			r.logger.Warn("nmap scan timed out; consider increasing policy timeout",
 				"timeout", r.timeout,
@@ -321,117 +531,9 @@ func (r *Runner) run() {
 			err = fmt.Errorf("nmap scan timed out after %s: %w", r.timeout, err)
 		}
 		r.logger.Error("error running scanner", "error", err, "policy", policyName)
-		r.runStore.UpdateRun(policyName, run.ID, RunStatusFailed, err, 0)
-		if rMetric := metrics.GetDiscoveryFailure(); rMetric != nil {
-			rMetric.Add(r.ctx, 1,
-				metric.WithAttributes(
-					attribute.String("policy", policyName),
-					attribute.String("error", err.Error()),
-				))
-		}
-		return
+		return nil, reason, err
 	}
-
-	// Record success count with host count attribute
-	if rMetric := metrics.GetDiscoverySuccess(); rMetric != nil {
-		rMetric.Add(r.ctx, 1,
-			metric.WithAttributes(
-				attribute.String("policy", policyName),
-			))
-	}
-
-	// Record discovered hosts as a dedicated gauge metric
-	if hMetric := metrics.GetDiscoveredHosts(); hMetric != nil {
-		hMetric.Record(r.ctx, int64(len(result.Hosts)),
-			metric.WithAttributes(
-				attribute.String("policy", policyName),
-			))
-	}
-
-	entities := make([]diode.Entity, 0, len(result.Hosts))
-	if len(result.Hosts) == 0 {
-		r.logger.Warn("discovery complete: no hosts found", "targets", r.scope.Targets,
-			"policy", policyName)
-		// Update run status to completed even if no hosts found
-		r.runStore.UpdateRun(policyName, run.ID, RunStatusCompleted, nil, 0)
-		return
-	}
-	r.logger.Info("discovery complete", "hosts_found", len(result.Hosts), "policy", policyName)
-
-	// Track discovered hosts
-	processedEntries := make(map[string]bool)
-	var replacedHostnames, refusedHostnames int
-
-	defaultMask := "/32"
-	if r.config.Defaults.NetworkMask != nil && *r.config.Defaults.NetworkMask > 0 {
-		defaultMask = fmt.Sprintf("/%d", *r.config.Defaults.NetworkMask)
-	}
-
-	for _, host := range result.Hosts {
-		r.logger.Debug("processing host", "host_address", host.Addresses, "host_ports", host.Ports,
-			"host_hostnames", host.Hostnames, "policy", policyName)
-		if len(host.Addresses) == 0 {
-			continue
-		}
-
-		addr := host.Addresses[0].Addr
-		if _, exists := processedEntries[addr]; exists {
-			r.logger.Info("skipping already processed IP address", "ip_address", addr, "policy", policyName)
-			continue
-		}
-
-		var ipAddr string
-		if r.scope.UseTargetMasks != nil && !*r.scope.UseTargetMasks {
-			ipAddr = addr + defaultMask
-		} else {
-			ipAddr = r.getIPWithMask(addr, defaultMask)
-		}
-		processedEntries[addr] = true
-
-		ip, outcome := r.ipAddressEntity(host, ipAddr, addr, policyName)
-		switch outcome {
-		case hostnameReplaced:
-			replacedHostnames++
-		case hostnameRefused:
-			refusedHostnames++
-		}
-		entities = append(entities, ip)
-	}
-
-	if replacedHostnames > 0 || refusedHostnames > 0 {
-		r.logger.Info("reverse hostnames NetBox would not accept as dns_name", "replaced", replacedHostnames, "refused", refusedHostnames, "policy", policyName)
-	}
-
-	annotateEntitiesWithRunID(entities, run.ID)
-
-	// A policy stopped before its ingest starts sends nothing, so a replacement
-	// cannot be followed by results from the old configuration.
-	if r.ctx.Err() != nil {
-		r.logger.Info("ingest skipped: policy stopped", "policy", policyName, "reason", errPolicyStopped, "entity_count", len(entities))
-		r.runStore.UpdateRun(policyName, run.ID, RunStatusFailed, errPolicyStopped, 0)
-		return
-	}
-
-	// A stop ends the scan, not an ingest already underway: Stop waits for the
-	// ingest and cancels it only if that wait runs out.
-	resp, err := r.client.Ingest(r.ingestCtx, entities, diode.WithIngestMetadata(diode.Metadata{
-		"policy_name": policyName,
-		"run_id":      run.ID,
-	}))
-	if err != nil && r.ingestCtx.Err() != nil {
-		r.logger.Info("ingest stopped with its policy", "policy", policyName, "entity_count", len(entities), "error", err)
-		r.runStore.UpdateRun(policyName, run.ID, RunStatusFailed, errPolicyStopped, len(entities))
-	} else if err != nil {
-		r.logger.Error("error ingesting entities", "error", err, "policy", policyName, "entity_count", len(entities))
-		r.runStore.UpdateRun(policyName, run.ID, RunStatusFailed, err, len(entities))
-	} else if resp != nil && resp.Errors != nil {
-		ingestErr := fmt.Errorf("ingestion errors: %v", resp.Errors)
-		r.logger.Error("error ingesting entities", "error", resp.Errors, "policy", policyName, "entity_count", len(entities))
-		r.runStore.UpdateRun(policyName, run.ID, RunStatusFailed, ingestErr, len(entities))
-	} else {
-		r.logger.Info("entities ingested successfully", "policy", policyName, "entity_count", len(entities))
-		r.runStore.UpdateRun(policyName, run.ID, RunStatusCompleted, nil, len(entities))
-	}
+	return result.Hosts, "", nil
 }
 
 // Start starts the policy runner
@@ -496,7 +598,7 @@ func (r *Runner) ipAddressEntity(host nmap.Host, ipAddr, addr, policyName string
 	outcome, recordedHostnames := r.applyHostname(ip, host.Hostnames, addr, policyName, record)
 
 	if record == recordInComments {
-		metadata := config.HostMetadata{Hostnames: recordedHostnames}
+		metadata := config.HostMetadata{Hostnames: recordedHostnames, OS: osGuess(host.OS)}
 
 		for _, hostAddr := range host.Addresses {
 			if hostAddr.AddrType == "mac" {

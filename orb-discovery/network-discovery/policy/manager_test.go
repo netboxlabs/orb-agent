@@ -62,6 +62,21 @@ func TestManagerParsePolicies(t *testing.T) {
 		assert.Error(t, err)
 		assert.Equal(t, "no policies found in the request", err.Error())
 	})
+
+	t.Run("IPv6 Range Refused", func(t *testing.T) {
+		yamlData := []byte(`
+        policies:
+          policy1:
+            scope:
+              targets:
+                - 192.0.2.0/24
+                - 2001:db8::1-20
+       `)
+		_, err := manager.ParsePolicies(yamlData)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "policy1 : ")
+		assert.Contains(t, err.Error(), `"2001:db8::1-20"`)
+	})
 }
 
 func TestManagerPolicyLifecycle(t *testing.T) {
@@ -163,15 +178,15 @@ func TestManagerGetPolicyStatuses(t *testing.T) {
 	// This depends on whether the runner actually ran and created runs
 }
 
-// yaml.v3 panicked on a merge key beside a mapping used as a key; the
-// maintained fork returns an error, so the request gets an answer.
+// A merge key beside a mapping used as a key is a parse error, so the request
+// gets an answer.
 func TestManager_ParsePolicies_MergeBesideComplexKeyIsAnError(t *testing.T) {
 	manager := policy.NewManager(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
 	var err error
 	require.NotPanics(t, func() {
 		_, err = manager.ParsePolicies([]byte("policies:\n  ? {a: 1}\n  : x\n  <<: {k: v}\n"))
 	})
-	assert.ErrorContains(t, err, "unhashable")
+	assert.ErrorContains(t, err, "as a map key")
 }
 
 // defaults.tenant goes through config.TenantParameters.UnmarshalYAML only when

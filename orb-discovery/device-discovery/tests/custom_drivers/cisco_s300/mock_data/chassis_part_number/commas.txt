@@ -1,0 +1,6 @@
+
+NAME: "1", DESCR: "Catalyst 1300 Series Managed Switch, 8-port GE, Full PoE, 2x1G Combo (C1300-8FP-2G)"
+PID: C1300-8FP-2G, VID: V02, SN: PSN00000041
+
+NAME: "GigabitEthernet9", DESCR: "SFP-1000Base-SX"
+PID: MGBSX1, VID: V01, SN: PSN00000042

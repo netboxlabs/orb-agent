@@ -69,6 +69,29 @@ func (m *mockBundleInstaller) HandlePackages(ctx context.Context, payload messag
 	m.Called(ctx, payload)
 }
 
+// The fleet files-manager type must satisfy both interfaces Messaging asserts
+// for, or bundles would silently never be installed or requested.
+var (
+	_ bundleInstaller     = (*filesmgr.FleetFilesManager)(nil)
+	_ bundleListRequester = (*filesmgr.FleetFilesManager)(nil)
+)
+
+// mockBundleListRequester additionally implements bundleListRequester — it
+// stands in for the fleet files-manager type. RequestBundleList publishes
+// a bundle_list_req through publishFunc, as the real one does.
+type mockBundleListRequester struct {
+	mockFilesManager
+}
+
+func (m *mockBundleListRequester) RequestBundleList(ctx context.Context, publishFunc func(ctx context.Context, payload []byte) error) {
+	body, _ := json.Marshal(messages.RPC{
+		SchemaVersion: messages.CurrentRPCSchemaVersion,
+		Func:          messages.BundleListReqRPCFunc,
+		Payload:       messages.BundleListReqRPCPayload{},
+	})
+	_ = publishFunc(ctx, body)
+}
+
 func newTestMessagingWithFiles(fm filesmgr.Manager) *Messaging {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	resetChan := make(chan struct{}, 1)

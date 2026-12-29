@@ -135,14 +135,17 @@ def set_napalm_logs_level(level: int):
                      logging.WARNING, logging.ERROR, logging.CRITICAL).
 
     This function adjusts the logging levels for the "napalm", "ncclient","paramiko"
-    and "pyeapi" loggers to the specified level, which is useful for controlling the
-    verbosity of log output from these libraries.
+    and "pyeapi" loggers, and for the custom drivers' chassis part number helper, to
+    the specified level, which is useful for controlling the verbosity of log output
+    from these libraries.
 
     """
     logging.getLogger("napalm").setLevel(level)
     logging.getLogger("ncclient").setLevel(level)
     logging.getLogger("paramiko").setLevel(level)
     logging.getLogger("pyeapi").setLevel(level)
+    # A probe of a device of another platform has no chassis part number to read.
+    logging.getLogger("custom_napalm._part_number").setLevel(level)
 
 
 def discover_device_driver(

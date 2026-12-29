@@ -495,3 +495,116 @@ func TestWorkerMasksTheCollectorLoginInItsLog(t *testing.T) {
 		})
 	}
 }
+
+// workerStatusBody is what the Python worker's /api/v1/status returns for a
+// policy that ran and one whose integration failed to import.
+const workerStatusBody = `{
+  "version": "1.4.0",
+  "up_time_seconds": 42,
+  "policies": [
+    {
+      "name": "meraki_policy",
+      "status": "completed",
+      "runs": [
+        {
+          "id": "54286a3f-3206-4dd3-858e-a50208b35ef1",
+          "policy_id": "meraki_policy",
+          "status": "completed",
+          "reason": "",
+          "entity_count": 9,
+          "metadata": {"name": "meraki", "app_name": "nbl-meraki", "app_version": "1.0.0"},
+          "created_at": 1794853029035504000,
+          "updated_at": 1794853029035604000
+        }
+      ]
+    },
+    {
+      "name": "broken_policy",
+      "status": "failed",
+      "runs": [
+        {
+          "id": "e46f41ea-c60f-4198-81d2-059750046ed4",
+          "policy_id": "broken_policy",
+          "status": "failed",
+          "reason": "No module named 'nbl_missing'",
+          "entity_count": 0,
+          "metadata": {"package": "nbl_missing"},
+          "created_at": 1794853029035699000,
+          "updated_at": 1794853029035709000
+        }
+      ]
+    }
+  ]
+}`
+
+func TestWorkerGetPolicyStatusDecodesWorkerRuns(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/api/v1/status" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, err := w.Write([]byte(workerStatusBody))
+		assert.NoError(t, err)
+	}))
+	defer server.Close()
+
+	serverURL, err := url.Parse(server.URL)
+	require.NoError(t, err)
+
+	createExecutable(t, "orb-worker")
+
+	repo, err := policies.NewMemRepo()
+	require.NoError(t, err)
+
+	mockCmd := &mocks.MockCmd{}
+	mocks.SetupSuccessfulProcess(mockCmd, 23456)
+	overrideNewCmdOptions(t, mockCmd, nil)
+
+	assert.True(t, worker.Register(), "Failed to register Worker backend")
+	be := backend.GetBackend("worker")
+	require.NoError(t, be.Configure(slog.Default(), repo, map[string]any{
+		"host": serverURL.Hostname(),
+		"port": serverURL.Port(),
+	}, config.BackendCommons{}, nil))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	require.NoError(t, be.Start(ctx, cancel))
+
+	provider, ok := be.(backend.PolicyStatusProvider)
+	require.True(t, ok, "worker backend should implement PolicyStatusProvider")
+	statuses, err := provider.GetPolicyStatus()
+	require.NoError(t, err)
+
+	assert.Equal(t, []backend.PolicyStatus{
+		{
+			Name:   "meraki_policy",
+			Status: "completed",
+			Runs: []backend.PolicyStatusRun{{
+				ID:          "54286a3f-3206-4dd3-858e-a50208b35ef1",
+				Status:      "completed",
+				EntityCount: 9,
+				CreatedAt:   1794853029035504000,
+				UpdatedAt:   1794853029035604000,
+				Metadata:    map[string]string{"name": "meraki", "app_name": "nbl-meraki", "app_version": "1.0.0"},
+			}},
+		},
+		{
+			Name:   "broken_policy",
+			Status: "failed",
+			Runs: []backend.PolicyStatusRun{{
+				ID:        "e46f41ea-c60f-4198-81d2-059750046ed4",
+				Status:    "failed",
+				Reason:    "No module named 'nbl_missing'",
+				CreatedAt: 1794853029035699000,
+				UpdatedAt: 1794853029035709000,
+				Metadata:  map[string]string{"package": "nbl_missing"},
+			}},
+		},
+	}, statuses)
+
+	require.NoError(t, be.Stop(ctx))
+	mockCmd.AssertExpectations(t)
+}

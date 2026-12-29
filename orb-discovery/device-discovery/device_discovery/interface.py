@@ -493,11 +493,11 @@ def _resolve_prefix_vlan_candidate(
     maps to ``None`` is one whose tag the device reports but that is not a
     plain 802.1Q VLAN; it proposes nothing and its name is not consulted.
 
-    Either way, the VID must resolve to a cache entry that carries a
-    device-provided name. A VID absent from the cache, or present only as a
-    nameless stub, is deliberately treated the same as "not an SVI at all" —
-    the caller must never call ``_ensure_vlan``, which would synthesize (and
-    thereby rename) a stub.
+    Either way, the VID must resolve to a cache entry that carries a name,
+    the device's or the one ``vlan.names`` gives it. A VID absent from the
+    cache, or present only as a nameless stub, is deliberately treated the
+    same as "not an SVI at all" — the caller must never call
+    ``_ensure_vlan``, which would synthesize (and thereby rename) a stub.
     """
     iface_vlan_ids = iface_vlan_ids or {}
     if interface_name in iface_vlan_ids and iface_vlan_ids[interface_name] is None:

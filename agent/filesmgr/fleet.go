@@ -133,6 +133,15 @@ func (f *FleetFilesManager) SendBundleListRequest(ctx context.Context, publishFu
 	f.publishBundleListRequest(ctx, publishFunc)
 }
 
+// RequestBundleList publishes a bundle_list_req through publishFunc without
+// registering publishFunc for later refreshes, so the connect-time publisher
+// stays the one requestFreshBundleList uses. The agent calls it after joining
+// a group, to fetch a bundle Fleet pushed on the group topic before the agent
+// was subscribed.
+func (f *FleetFilesManager) RequestBundleList(ctx context.Context, publishFunc func(ctx context.Context, payload []byte) error) {
+	f.publishBundleListRequest(ctx, publishFunc)
+}
+
 // publishBundleListRequest sends a bundle_list_req through publishFunc without
 // changing the registered publisher. A refresh that started before a reconnect
 // must not put its (now stale) publisher back in place of the new one.

@@ -497,6 +497,48 @@ func TestRunnerSetsPrimaryIPFromHost(t *testing.T) {
 	require.False(t, nonPrimaryHasNested, "non-primary IP's nested device must NOT carry primary_ip4")
 }
 
+// The interface in the Device's primary IP carries its type. On a device's
+// first ingest that interface is not in NetBox yet, so the plugin plans to
+// create it, and its validation refuses an interface without a type, failing
+// the Device's whole change set.
+func TestRunnerPrimaryIPInterfaceCarriesItsType(t *testing.T) {
+	store, err := mapping.LoadProfiles("")
+	require.NoError(t, err)
+	const lo = "/interfaces/interface[name=Loopback0]"
+	fake := &gnmi.FakeSession{
+		Caps: &gnmi.CapabilitiesResult{Vendor: "Arista"}, OnChangeSupport: true,
+		OnChangeStream: []gnmi.Notification{
+			{Updates: []gnmi.Update{
+				{Path: "/system/state/hostname", Value: "r1"},
+				{Path: lo + "/state/type", Value: "iana-if-type:softwareLoopback"},
+				{Path: lo + "/state/admin-status", Value: "UP"},
+				{Path: lo + "/subinterfaces/subinterface[index=0]/ipv4/addresses/address[ip=10.7.7.7]/state/prefix-length", Value: 32},
+			}},
+			{SyncDone: true},
+		},
+	}
+	client := &recordingClient{}
+	pol := config.Policy{
+		Config: config.PolicyConfig{
+			Mode: config.ModeOnChange, DebounceMs: 20,
+			Defaults: config.Defaults{Site: "lab", Role: "router"},
+		},
+		Scope: config.Scope{Targets: []config.Target{{Host: "10.7.7.7:6030"}}},
+	}
+	r, err := NewRunner(context.Background(), slog.Default(), "p", pol, client, &gnmi.FakeDialer{Session: fake}, store)
+	require.NoError(t, err)
+	r.Start()
+	defer func() { require.NoError(t, r.Stop()) }()
+
+	require.Eventually(t, func() bool { return client.count() >= 1 }, 2*time.Second, 20*time.Millisecond)
+	dev := client.lastIngested()[0].(*diode.Device)
+	require.NotNil(t, dev.PrimaryIp4)
+	iface, ok := dev.PrimaryIp4.AssignedObject.(*diode.Interface)
+	require.True(t, ok)
+	require.NotNil(t, iface.Type, "the interface in the primary IP must carry its type")
+	require.Equal(t, "virtual", *iface.Type)
+}
+
 func TestTargetHostIP(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"10.7.7.7:6030", "10.7.7.7"},         // IPv4 host:port

@@ -21,7 +21,9 @@ Orb writes a temporary pktvisor configuration file each time it starts `pktvisor
 | `expose_api` | bool | no | `false` | Allows a `host` that is not loopback; the admin API has no authentication. |
 | `port` | string | no | free port | Admin API port, written to `visor.config.port` and passed to `pktvisord` with `-p`. Unset, a loopback `host` gets a port free at each start and any other `host` gets `10853`; see [Backend keys](../../configs/agent_yaml.md#backend-keys). |
 | `taps` | map | no | – | Declarative tap definitions copied into `visor.taps`. Each tap sets the data source (`input_type`, `config`, and optional `tags`). Not required: `netprobe` and `flow` policies can run on taps the agent manages. Tap names that start with `fleet_` are refused here. |
-| *other keys* | any | no | – | Added verbatim under `visor.config` (for example `log_level`, crashpad options, or storage paths). |
+| *other keys* | any | no | – | Added verbatim under `visor.config` (for example `verbose`, crashpad options, or storage paths). |
+
+The agent logs each line `pktvisord` writes at the level the line carries; a line without one is logged at info from stdout and at error from stderr. The line `pktvisord` writes for each request it answers with a 2xx status, such as the agent's own health check, is logged at debug. With `verbose: true`, `pktvisord` also writes debug lines, which show when the agent logs at debug.
 
 Pktvisor ships with the Orb agent container image. If you run Orb on a bare host, ensure the `pktvisord` binary is in `$PATH` or adjust your deployment accordingly.
 
@@ -102,7 +104,8 @@ agent manages. The tap is `fleet_netprobe` or `fleet_flow`. You do not declare i
   `input.config`.
 - The agent sends `pktvisord` a copy of the policy with `input.tap` set to the managed
   tap. Your policy body is not changed.
-- When no policy uses the tap any more, the agent deletes it.
+- When no policy uses the tap any more, the agent deletes it. `pktvisord` itself keeps
+  running, as every backend the agent has started does, until the agent stops.
 - Managed taps are not part of the capabilities the agent sends to Fleet.
 
 A policy names no tap when `input.tap` is absent, null or empty and `input.tap_selector`
@@ -124,7 +127,9 @@ for the details, including `::`. The policy fails to apply, and its error ends w
 `unable to bind flow UDP server on <bind>:<port>: address already in use`. So an edit that
 changes the config or the tap of a flow policy that shares its listener with another policy,
 and still overlaps that listener, fails the same way. The old version has already been removed
-by then, so the policy runs nothing until the edit is fixed; see [Edits](#edits).
+by then, so the policy runs nothing until the edit is fixed; see [Edits](#edits). A refused
+policy is not applied again on its own once the other listener goes away, except when the
+agent restarts `pktvisord`; see [Policies that are refused](#policies-that-are-refused).
 
 `pktvisord` puts the tap name in its handler names, so moving a policy between a managed
 tap and a local one starts new metric series.
@@ -135,6 +140,8 @@ tap and a local one starts new metric series.
 `pktvisord` summarizes each policy in one-minute windows and pushes each window once, within about 5 seconds of its closing. A policy's first metrics therefore arrive about a minute after it starts, and each later window a minute after the one before; a push carries only the policies with a newly closed window. With [`merge_like_handlers`](handlers/README.md#config-section), a merged window is pushed once every handler in the policy has closed it. A policy whose `window_config` sets `num_periods: 1` never closes a window while it runs, so it pushes its running totals once a minute instead.
 
 The window is a minute long for every policy and cannot be set per policy. For a `netprobe` policy it sets how soon an outage shows. The window in which a target stops answering usually still holds answers, so the first window with none is the next one. A `netprobe` window closes at the policy's first probe, or `pktvisord`'s 30-second heartbeat, after its minute. With the default `interval_msec` of 5000, an outage therefore reaches the collector 60 to 135 seconds after it starts. A shorter `interval_msec` puts more probes in each window but does not show an outage sooner. One of 30000 or more can add up to 50 seconds, because its windows close at the heartbeat.
+
+Each wait in a push has a limit: 5 seconds to connect; 10 seconds for each send and for each wait for the collector's answer. A collector that takes longer fails the push. The lookup of the collector's host name has no limit, and a collector that sends its answer a little at a time can hold a push longer. A push that fails is not retried, and its window is lost. `pktvisord` logs the first push that fails, at warning, as `OpenTelemetry push to <host>:<port> failed: <reason>. Later pushes that fail are not logged until one succeeds`, where the reason is, for example, `status 500` for an answer outside 2xx. It logs the first push that succeeds after that at info, as `OpenTelemetry push to <host>:<port> succeeded again`. A connect that times out does not go on to the host's next address, so if the first address of the `http` host, often an IPv6 one, drops packets, every push fails: give an address that answers. These limits and log lines need an orb-agent release later than 2.18.0. Up to 2.18.0, a push waited up to 300 seconds for a collector that did not answer, and a failed push left nothing in the log.
 
 When a [`pcap_file`](inputs/README.md#pcap_file) capture ends, its open window counts as closed and is pushed once. A capture shorter than a minute therefore still produces metrics, and one with `num_periods: 1` stops pushing once a minute, though the [`-resources` policy](handlers/input_resources.md) that `pktvisord` generates for its input still pushes its running totals once a minute. This needs orb-agent 2.18.0: with 2.17.0, `pktvisord` reads the whole file before the policy's handlers are connected, so a `pcap_file` policy counts nothing.
 
@@ -231,11 +238,13 @@ when:
   |------------|--------|
   | `dhcp`     | `client`, `server` |
   | `dns`      | `direction`, `lat`, `lon`, `geo_loc`, `asn`, `ecs`, `qname`, `port`, `qtype`, `rcode` |
-  | `flow`     | `device`, `device_interface`, `lat`, `lon`, `conversation`, `geo_loc`, `asn`, `ip`, `port`, `ip_port`, `dscp`, `ecn`, `interface` |
+  | `flow`     | `device`, `device_interface`, `lat`, `lon`, `conversation`, `geo_loc`, `asn`, `ip`, `port`, `ip_port`, `dscp`, `ecn`, `interface`, `sampling_rate` |
   | `net`      | `direction`, `lat`, `lon`, `geo_loc`, `asn`, `ipv4`, `ipv6` |
   | `netprobe` | `target`, `status_code`, `rcode` |
 
   Only version 2 of `dns` and `net` sets `direction`, but the agent refuses it for every version.
+  The agent refuses `sampling_rate` from the first release after 2.18.0, for the `pktvisord`
+  versions that set it on the flow handler's sampling-rate series.
 
 A refused edit sends nothing, so the running version keeps running; see [Edits](#edits). A first
 version that is refused never starts. `pktvisord` checks the policy again when it loads it.
@@ -324,6 +333,20 @@ The agent refuses a policy with a bad name, with attributes it will not send (se
 [Checks before the policy is applied](#checks-before-the-policy-is-applied)), or one that names no
 tap and has an input type other than `netprobe` or `flow`. It still starts `pktvisord` on demand first, as it
 already does for a name with a slash.
+
+A policy that `pktvisord` refuses because its `flow` or `dnstap` listener overlaps one already
+running (`address already in use`) stays `failed_to_apply` after that listener goes away, for
+example when the policy holding the port is removed. The agent doesn't apply it again on its
+own, and its reason still names the port, which can be free by then. Edit the policy, or send it
+again, once the port is free. When several refused policies want the same port, the first one
+sent again gets it.
+
+A `pktvisord` restart is the exception. When the agent restarts `pktvisord`, after it stops
+answering or to run an upgraded binary, it applies every pktvisor policy again, the refused ones
+included, in no fixed order. So when two policies want the same port, either one can hold it
+after the restart: the policy that was running can end up `failed_to_apply` with the
+`address already in use` reason, with the refused one running in its place. To keep a port with
+one policy, don't apply flow or dnstap policies whose listeners overlap to the same agent.
 
 If `pktvisord` takes longer than the 10 second apply timeout to accept a policy on a
 managed tap, the agent keeps that tap until it next starts `pktvisord`, even after the

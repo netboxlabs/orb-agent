@@ -9,7 +9,7 @@ import (
 	"github.com/netboxlabs/diode-sdk-go/diode"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/config"
 )
@@ -226,6 +226,35 @@ func TestAttachLagMembership_NoRowsIsNoOp(t *testing.T) {
 	assert.Equal(t, 0, AttachLagMembership(ObjectIDValueMap{".1.3.6.1.2.1.1.5.0": {Value: "x"}}, byIface, slog.Default()))
 	for _, i := range ifaces {
 		assert.Nil(t, i.Lag)
+	}
+}
+
+// An aggregate reported with ifType 53 (propVirtual) under a LAG name is
+// typed lag without any user pattern, so its member is linked to it.
+func TestAttachLagMembership_PropVirtualPortChannel(t *testing.T) {
+	logger := slog.Default()
+	cfg := newTestMappingConfig(t, logger)
+	mapper := NewObjectIDMapper(cfg, logger, &config.Defaults{}, "10.0.0.1")
+
+	oids := ObjectIDValueMap{
+		".1.3.6.1.2.1.1.2.0":                {Value: ".1.3.6.1.4.1.8072.3.2.10", Type: ObjectIdentifier, IdentifierSize: 1},
+		".1.3.6.1.2.1.1.5.0":                {Value: "switch1", IdentifierSize: 1},
+		".1.3.6.1.2.1.2.2.1.2.1":            {Value: "GigabitEthernet1/0/1", IdentifierSize: 1},
+		".1.3.6.1.2.1.2.2.1.3.1":            {Value: "6", IdentifierSize: 1},
+		".1.3.6.1.2.1.2.2.1.2.5001":         {Value: "Port-channel1", IdentifierSize: 1},
+		".1.3.6.1.2.1.2.2.1.3.5001":         {Value: "53", IdentifierSize: 1},
+		oidDot3adAggPortAttachedAggID + "1": {Value: "5001", IdentifierSize: 1},
+	}
+	ents := mapper.MapObjectIDsToEntity(oids)
+	byIfIndex := mapper.InterfacesByIfIndex()
+	_ = TranslateAsStack(ents, oids, byIfIndex, nil, "", ModelNotPinned, logger)
+
+	require.Equal(t, 1, AttachLagMembership(oids, byIfIndex, logger))
+	for iface, idx := range byIfIndex {
+		if idx == 1 {
+			require.NotNil(t, iface.Lag)
+			assert.Equal(t, "Port-channel1", *iface.Lag.Name)
+		}
 	}
 }
 

@@ -9,7 +9,7 @@ A few features depend on the UID having a name, a writable home directory, or ro
 Everything the agent reads must be readable by that UID, and everything it writes must be writable by it:
 
 - the agent configuration and any file a policy points to, such as an SSH config or private key
-- the directory mounted at `/opt/orb`, where the agent keeps files delivered by Fleet (`/opt/orb/files` unless `files_manager.root` says otherwise); everything under `/opt/orb` in the image itself is owned by root
+- the directory mounted at `/opt/orb`, where the agent keeps files delivered by Fleet (`/opt/orb/files` unless `files_manager.root` says otherwise; if you change it, set `BUNDLES_ROOT_PATH` to the same directory so orb-worker finds delivered bundles); everything under `/opt/orb` in the image itself is owned by root
 - the dry-run output directory, when `dry_run` is enabled
 - the home directory, when one is needed (see below)
 

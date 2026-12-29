@@ -29,11 +29,14 @@ class IngestSink(Protocol):
         Ingest ``entities`` as one worker-tracked run.
 
         Creates a run, chunks and sends the entities to Diode, and records the
-        run COMPLETED. An empty iterable is a valid no-op (recorded COMPLETED,
-        nothing sent). Raises ``IngestRejected`` (permanent) or ``IngestError``
-        (other failures); the run is recorded FAILED before the exception
-        propagates. ``**kwargs`` is a forward-compat door (e.g. a future
-        ``run_id``).
+        run COMPLETED. ``entities`` is read lazily, as for ``Backend.run``: each
+        chunk is sent when full, an entity is final once yielded, chunks sent
+        before a failure stay in Diode, and a generator passed here is closed
+        when the run fails. An empty iterable is a valid no-op (recorded
+        COMPLETED, nothing sent). Raises ``IngestRejected`` (permanent) or
+        ``IngestError`` (other failures); the run is recorded FAILED before the
+        exception propagates. ``**kwargs`` is a forward-compat door (e.g. a
+        future ``run_id``).
         """
         ...
 
@@ -158,7 +161,13 @@ class Backend:
 
         Returns:
         -------
-            Iterable[Entity]: The entities produced by the backend.
+            Iterable[Entity]: The entities produced by the backend. The worker
+            reads it lazily and sends each chunk to Diode as soon as it is
+            full, so a generator that yields entities as it builds them is held
+            one chunk at a time. An entity is final once yielded: a change made
+            to it afterwards may not be sent. If the iterable raises partway,
+            the chunks sent before the error stay in Diode and the run is
+            recorded FAILED.
 
         """
         raise NotImplementedError("The 'run' method must be implemented.")

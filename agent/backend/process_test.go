@@ -198,9 +198,9 @@ func TestStartProcess_Success(t *testing.T) {
 	logMu.Unlock()
 }
 
-// One string that is not UTF-8 fails the agent's whole OTLP log batch, so each
-// byte of a streamed line that is not UTF-8 reaches LogLine as U+FFFD, the way
-// the agent's console already shows it.
+// OTLP strings must be valid UTF-8, so each byte of a streamed line that is not
+// UTF-8 reaches LogLine as U+FFFD, the way the agent's console already shows
+// it.
 func TestStartProcess_StreamsValidUTF8(t *testing.T) {
 	stubProcessTimers(t)
 	fake := newFakeCommander(4242)

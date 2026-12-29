@@ -145,6 +145,12 @@ func TestBackendRefusal(t *testing.T) {
 		assert.Equal(t, want, logged)
 	})
 
+	t.Run("masks a short value only where go-yaml v4's list quotes it", func(t *testing.T) {
+		text := "400 yaml: construct errors: line 4: cannot construct !!str `int` into int; line 5: vrf has no \"x\" key"
+		_, reason := backendRefusal("", text, []resolvedValue{{path: "config.retries", value: "int"}})
+		assert.Equal(t, "400 yaml: construct errors: line 4: cannot construct !!str `********` into int; line 5: vrf has no \"x\" key"+note, reason)
+	})
+
 	t.Run("an error that quotes no value is left as it is", func(t *testing.T) {
 		logged, reason := backendRefusal("", "400 policy name is taken", retries)
 		assert.Equal(t, "400 policy name is taken", reason)
@@ -276,7 +282,7 @@ func TestBackendRefusal(t *testing.T) {
 	})
 
 	t.Run("names no field for a short value that is only a word of a YAML error quoting a value with a new line", func(t *testing.T) {
-		// yaml.v3's error for retries: "a\nb" and timeout: "x", decoded as int.
+		// go-yaml v3's error for retries: "a\nb" and timeout: "x", decoded as int.
 		text := "yaml: unmarshal errors:\n  line 1: cannot unmarshal !!str `a\nb` into int\n  line 2: cannot unmarshal !!str `x` into int"
 		values := []resolvedValue{{path: "config.retries", value: "a\nb"}, {path: "scope.authentication.community", value: "int"}}
 		logged, reason := backendRefusal("400 ", text, values)
@@ -353,7 +359,7 @@ func TestBackendRefusal(t *testing.T) {
 	})
 
 	t.Run("masks a short value with new lines a type error quotes where what it masks ends", func(t *testing.T) {
-		// yaml.v3 quotes a value of up to 10 bytes whole, new lines and all.
+		// go-yaml quotes a value of up to 10 bytes whole, new lines and all.
 		values := []resolvedValue{{path: "config.retries", value: "a\nb\nc"}}
 		typeLine := "\n  line 5: cannot unmarshal !!str `a\nb\nc` into int"
 		rest := strings.Repeat("\n  line 6: cannot unmarshal !!str `x` into int", 500)
@@ -464,7 +470,7 @@ func TestBackendRefusal(t *testing.T) {
 	})
 
 	t.Run("leaves the words of a YAML type error the end of what it masks cuts", func(t *testing.T) {
-		// An aggregate yaml.v3 error can run past what is masked. Wherever its
+		// An aggregate go-yaml v3 error can run past what is masked. Wherever its
 		// end falls in the last type error, that line is still the decoder's
 		// wording, and "line" in front of it is not the secret's.
 		values := []resolvedValue{{path: "config.retries", value: "line"}}
@@ -519,7 +525,7 @@ func TestBackendRefusalMasksALineTheBoundCutsThrough(t *testing.T) {
 }
 
 // TestBackendRefusalKeepsNothingMaskingTheWholeTextHides builds refusals that
-// quote values whole, truncated as pydantic and yaml.v3 quote them, or by a
+// quote values whole, truncated as pydantic and go-yaml quote them, or by a
 // tail alone, after long values that shorten the text when masked and
 // padding that moves the end of what is masked through them: what is logged
 // and the reason hold no run of 7 bytes of a value that masking the

@@ -1,11 +1,12 @@
 package config
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 func TestTenantParameters_UnmarshalScalar(t *testing.T) {
@@ -51,7 +52,7 @@ func TestTenantParameters_UnmarshalMappingMissingName(t *testing.T) {
 	var d Defaults
 	err := yaml.Unmarshal([]byte("tenant:\n  group: customers\n  tags: [a]\n"), &d)
 	require.Error(t, err)
-	assert.EqualError(t, err, "tenant: mapping requires name")
+	assert.EqualError(t, err, "yaml: construct errors: line 2: tenant: mapping requires name")
 }
 
 func TestVrfParameters_UnmarshalScalar(t *testing.T) {
@@ -95,7 +96,7 @@ func TestVrfParameters_UnmarshalNullAndReceiverReset(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal([]byte("plainname"), &v))
 	assert.Equal(t, VrfParameters{Name: "plainname"}, v, "scalar re-decode must reset the other fields")
 
-	// yaml.v3 never calls UnmarshalYAML for a null node; this pins that.
+	// go-yaml never calls UnmarshalYAML for a null node; this pins that.
 	var d Defaults
 	require.NoError(t, yaml.Unmarshal([]byte("vrf: null\n"), &d))
 	assert.Equal(t, VrfParameters{}, d.Vrf)
@@ -112,25 +113,25 @@ func TestVrfParameters_UnmarshalMappingMissingName(t *testing.T) {
 	var d Defaults
 	err := yaml.Unmarshal([]byte("vrf:\n  rd: \"65000:100\"\n  tenant: acme\n"), &d)
 	require.Error(t, err)
-	assert.EqualError(t, err, "vrf: mapping requires name")
+	assert.EqualError(t, err, "yaml: construct errors: line 2: vrf: mapping requires name")
 
 	err = yaml.Unmarshal([]byte("vrf:\n  name: \"\\x1c \"\n"), &d)
-	assert.EqualError(t, err, "vrf: mapping requires name", "a name Diode trims to nothing is none")
+	assert.EqualError(t, err, "yaml: construct errors: line 2: vrf: mapping requires name", "a name Diode trims to nothing is none")
 }
 
 func TestVrfParameters_UnmarshalUnknownKey(t *testing.T) {
 	var d Defaults
 	err := yaml.Unmarshal([]byte("vrf:\n  name: production\n  tennant: acme\n"), &d)
 	require.Error(t, err)
-	assert.EqualError(t, err, `vrf has no "tennant" key`)
+	assert.EqualError(t, err, `yaml: construct errors: line 2: vrf has no "tennant" key`)
 }
 
 func TestVrfParameters_UnmarshalUnknownKeyThroughMergeOrAlias(t *testing.T) {
 	for _, tc := range []struct{ name, doc, err string }{
-		{name: "merged", doc: "base: &b\n  name: v\n  tennant: acme\nvrf:\n  <<: *b\n", err: `vrf has no "tennant" key`},
-		{name: "merged list", doc: "a: &a {name: v}\nb: &b {tennant: acme}\nvrf:\n  <<: [*a, *b]\n", err: `vrf has no "tennant" key`},
-		{name: "merged into tenant", doc: "t: &t {name: acme, grup: g}\nvrf:\n  name: v\n  tenant:\n    <<: *t\n", err: `vrf.tenant has no "grup" key`},
-		{name: "aliased tenant", doc: "t: &t {name: acme, grup: g}\nvrf:\n  name: v\n  tenant: *t\n", err: `vrf.tenant has no "grup" key`},
+		{name: "merged", doc: "base: &b\n  name: v\n  tennant: acme\nvrf:\n  <<: *b\n", err: `line 5: vrf has no "tennant" key`},
+		{name: "merged list", doc: "a: &a {name: v}\nb: &b {tennant: acme}\nvrf:\n  <<: [*a, *b]\n", err: `line 4: vrf has no "tennant" key`},
+		{name: "merged into tenant", doc: "t: &t {name: acme, grup: g}\nvrf:\n  name: v\n  tenant:\n    <<: *t\n", err: `line 3: vrf.tenant has no "grup" key`},
+		{name: "aliased tenant", doc: "t: &t {name: acme, grup: g}\nvrf:\n  name: v\n  tenant: *t\n", err: `line 3: vrf.tenant has no "grup" key`},
 		{name: "aliased key", doc: "k: &k tenant\nvrf:\n  name: v\n  *k : acme\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -141,7 +142,7 @@ func TestVrfParameters_UnmarshalUnknownKeyThroughMergeOrAlias(t *testing.T) {
 				assert.Equal(t, TenantParameters{Name: "acme"}, d.Vrf.Tenant)
 				return
 			}
-			assert.EqualError(t, err, tc.err)
+			assert.EqualError(t, err, "yaml: construct errors: "+tc.err)
 		})
 	}
 }
@@ -149,7 +150,7 @@ func TestVrfParameters_UnmarshalUnknownKeyThroughMergeOrAlias(t *testing.T) {
 func TestVrfParameters_UnmarshalTenantUnknownKey(t *testing.T) {
 	var d Defaults
 	err := yaml.Unmarshal([]byte("vrf:\n  name: production\n  tenant:\n    name: acme\n    grup: customers\n"), &d)
-	assert.EqualError(t, err, `vrf.tenant has no "grup" key`)
+	assert.EqualError(t, err, `yaml: construct errors: line 2: vrf.tenant has no "grup" key`)
 }
 
 func TestVrfParameters_UnmarshalMergeKey(t *testing.T) {
@@ -163,11 +164,11 @@ func TestVrfParameters_UnmarshalTenantMissingName(t *testing.T) {
 	var d Defaults
 	err := yaml.Unmarshal([]byte("vrf:\n  name: production\n  tenant:\n    group: customers\n"), &d)
 	require.Error(t, err)
-	assert.EqualError(t, err, "vrf.tenant: mapping requires name")
+	assert.EqualError(t, err, "yaml: construct errors: line 2: vrf.tenant: mapping requires name")
 
 	for _, name := range []string{`""`, "~", `" "`, `"\x1c"`} {
 		err = yaml.Unmarshal([]byte("vrf:\n  name: production\n  tenant:\n    name: "+name+"\n"), &d)
-		assert.EqualError(t, err, "vrf.tenant: mapping requires name", name)
+		assert.EqualError(t, err, "yaml: construct errors: line 2: vrf.tenant: mapping requires name", name)
 	}
 }
 
@@ -282,4 +283,84 @@ func TestPolicyConfigDecodesOptions(t *testing.T) {
 	p = PolicyConfig{}
 	require.NoError(t, yaml.Unmarshal([]byte("timeout: 5\n"), &p))
 	assert.True(t, p.Options.ScanMetadataEmissionEnabled())
+}
+
+func TestScopeValidateRefusesAnIPv6Range(t *testing.T) {
+	err := Scope{Targets: []string{"192.0.2.0/24", "2001:db8::1-20"}}.Validate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `"2001:db8::1-20"`)
+	assert.Contains(t, err.Error(), "not ranges")
+}
+
+func TestScopeValidateAcceptsIPv6AddressesAndSubnets(t *testing.T) {
+	assert.NoError(t, Scope{Targets: []string{
+		"2001:db8::1", "2001:db8::/120", "2001:db8::/112", "fe80::1%eth0",
+		"192.0.2.1", "192.0.2.1-20", "192.0.2.0/24", "example.com",
+	}}.Validate())
+}
+
+// nmap probes every address of a subnet: a /64 never finishes.
+func TestScopeValidateRefusesAnIPv6SubnetWiderThan112(t *testing.T) {
+	for _, target := range []string{"2001:db8::/64", "2001:db8::/111", "::/0", "::ffff:0:0/90", "::ffff:192.0.2.0/96"} {
+		err := Scope{Targets: []string{target}}.Validate()
+		require.Error(t, err, target)
+		assert.Contains(t, err.Error(), fmt.Sprintf("%q", target))
+		assert.Contains(t, err.Error(), "/112")
+		assert.NotContains(t, err.Error(), "range")
+	}
+}
+
+func TestScopeValidateRefusesOtherColonTargetsWithoutCallingThemRanges(t *testing.T) {
+	for _, target := range []string{"192.0.2.1:22", "[2001:db8::1]", "fe80::%eth0/64", "192.0.2.1-20:22"} {
+		err := Scope{Targets: []string{target}}.Validate()
+		require.Error(t, err, target)
+		assert.Contains(t, err.Error(), fmt.Sprintf("%q", target))
+		assert.NotContains(t, err.Error(), "range")
+	}
+	for _, target := range []string{"example.com:443", "core-sw1.example.net:22"} {
+		err := Scope{Targets: []string{target}}.Validate()
+		require.Error(t, err, target)
+		assert.Contains(t, err.Error(), "scope.ports", "a port goes in scope.ports")
+		assert.NotContains(t, err.Error(), "range")
+	}
+}
+
+// nmap -6 scans an IPv4-mapped address as IPv6, so NetBox would get an IPv6
+// copy of an IPv4 address.
+func TestScopeValidateRefusesIPv4MappedTargets(t *testing.T) {
+	for target, want := range map[string]string{
+		"::ffff:192.0.2.1":     "192.0.2.1",
+		"::ffff:192.0.2.0/120": "192.0.2.0/24",
+	} {
+		err := Scope{Targets: []string{target}}.Validate()
+		require.Error(t, err, target)
+		assert.Contains(t, err.Error(), fmt.Sprintf("%q", target))
+		assert.Contains(t, err.Error(), want)
+	}
+}
+
+func TestDefaultsValidateIPv6NetworkMask(t *testing.T) {
+	for _, bits := range []int{0, 129, -1} {
+		err := Defaults{IPv6NetworkMask: &bits}.Validate()
+		require.Error(t, err, "ipv6_network_mask %d", bits)
+		assert.Contains(t, err.Error(), "ipv6_network_mask")
+	}
+	for _, bits := range []int{1, 64, 128} {
+		assert.NoError(t, Defaults{IPv6NetworkMask: &bits}.Validate(), "ipv6_network_mask %d", bits)
+	}
+	assert.NoError(t, Defaults{}.Validate())
+}
+
+func TestIPv6LinkLocalEmissionDefaultsOff(t *testing.T) {
+	var unset *Options
+	assert.False(t, unset.IPv6LinkLocalEmissionEnabled())
+	assert.False(t, (&Options{}).IPv6LinkLocalEmissionEnabled())
+	on := true
+	assert.True(t, (&Options{EmitIPv6LinkLocalAddresses: &on}).IPv6LinkLocalEmissionEnabled())
+
+	var p PolicyConfig
+	require.NoError(t, yaml.Unmarshal([]byte("options:\n  emit_ipv6_link_local_addresses: true\ndefaults:\n  ipv6_network_mask: 64\n"), &p))
+	assert.True(t, p.Options.IPv6LinkLocalEmissionEnabled())
+	require.NotNil(t, p.Defaults.IPv6NetworkMask)
+	assert.Equal(t, 64, *p.Defaults.IPv6NetworkMask)
 }

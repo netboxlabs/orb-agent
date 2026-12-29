@@ -68,6 +68,10 @@ type TargetStatus struct {
 	LastSync    time.Time `json:"last_sync"`
 	LastError   string    `json:"last_error,omitempty"`
 	LastErrorAt time.Time `json:"last_error_at,omitzero"`
+	// Reason is why the last attempt failed, as target_up's reason carries
+	// it (failureReason), while the target is down; empty while it is up and
+	// before its first attempt has ended.
+	Reason string `json:"reason,omitempty"`
 }
 
 type loopKey struct{ policy, host string }
@@ -88,25 +92,34 @@ type loop struct {
 	upSent   upSample
 	interval time.Duration
 	// attrs are the target's own attributes, which target_up carries beside
-	// its device_ip and mode. Fixed for the loop's life.
-	attrs  []attribute.KeyValue
-	mu     sync.Mutex
-	status TargetStatus
+	// its device_ip and mode, and netboxID its NetBox id, "" when it names
+	// none. Fixed for the loop's life.
+	attrs    []attribute.KeyValue
+	netboxID string
+	mu       sync.Mutex
+	status   TargetStatus
+	// before is the target's last activity as the current attempt began: the
+	// attempt has served once the status holds a later one. lastSuccess is
+	// when an attempt that had served was last seen up, as it ended; zero
+	// until one has. Both are guarded by mu.
+	before      time.Time
+	lastSuccess time.Time
 }
 
 // upSample is one exported target_up point. The zero value is none yet.
 type upSample struct {
-	at    time.Time
-	value int64
-	mode  string
+	at     time.Time
+	value  int64
+	mode   string
+	reason string
 }
 
-// upDue reports whether target_up's point, value under mode, is due for
-// export at now: never exported, changed since, or last exported an interval
-// ago.
-func (l *loop) upDue(value int64, mode string, now time.Time) bool {
+// upDue reports whether target_up's point, value under mode with reason, is
+// due for export at now: never exported, changed since, or last exported an
+// interval ago.
+func (l *loop) upDue(value int64, mode, reason string, now time.Time) bool {
 	last := l.upSent
-	return last.at.IsZero() || last.value != value || last.mode != mode || now.Sub(last.at) >= l.interval
+	return last.at.IsZero() || last.value != value || last.mode != mode || last.reason != reason || now.Sub(last.at) >= l.interval
 }
 
 func (l *loop) update(fn func(*TargetStatus)) {
@@ -119,6 +132,48 @@ func (l *loop) snapshot() TargetStatus {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.status
+}
+
+// attempt notes the target's last activity as an attempt begins, and returns
+// it.
+func (l *loop) attempt() time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.before = lastActivity(l.status)
+	return l.before
+}
+
+// collecting reports whether the target is up on an attempt that has served:
+// a stream or poll that is live and has answered, not one the target only
+// accepted. Called with mu held.
+func (l *loop) collecting() bool {
+	return l.status.Up && lastActivity(l.status).After(l.before)
+}
+
+// down marks the target down, with whatever else fn sets in the same update,
+// and keeps the moment as its last success when it was collecting until now.
+func (l *loop) down(fn func(*TargetStatus)) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.collecting() {
+		l.lastSuccess = time.Now()
+	}
+	l.status.Up = false
+	if fn != nil {
+		fn(&l.status)
+	}
+}
+
+// snapshotAt is the target's status with its last success as of now: now
+// while it is collecting, and otherwise when it last was, zero when it never
+// has been.
+func (l *loop) snapshotAt(now time.Time) (TargetStatus, time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.collecting() {
+		return l.status, now
+	}
+	return l.status, l.lastSuccess
 }
 
 // Collector drives targets. One instance serves every policy that shares a
@@ -193,6 +248,26 @@ func (c *Collector) Schemas() *Schemas { return c.schemas }
 // what profile validation reserves, so no profile can name this gauge.
 const targetUpSeries = metrics.TargetUp
 
+// lastSuccessSeries is gnmi.target_last_success_timestamp_seconds as the
+// series budget names it, reserved from profiles as targetUpSeries is. A
+// target's two points are charged and given back together (takeUpSlot,
+// releaseUpSlot).
+const lastSuccessSeries = metrics.TargetLastSuccess
+
+// takeUpSlot charges the budget for the two points a loop exports about its
+// target, target_up and its last success, and reports whether both had room.
+// A refusal charges nothing.
+func (c *Collector) takeUpSlot() bool {
+	if !c.budget.take(targetUpSeries) {
+		return false
+	}
+	if !c.budget.take(lastSuccessSeries) {
+		c.budget.release(targetUpSeries)
+		return false
+	}
+	return true
+}
+
 // ensureTargetUp registers the gnmi.target_up gauge for policyName once, on
 // the policy's meter: 1 while a target of that policy has a live stream or
 // poll, 0 while it reconnects. A collector built before the meter exists
@@ -201,6 +276,13 @@ const targetUpSeries = metrics.TargetUp
 // loops, with the target's own attributes, device_ip and mode: the policy is
 // the scope's. A loop's point is observed when it changes and otherwise once
 // per metrics_interval (upDue), not on every export.
+//
+// The same callback observes gnmi.target_last_success_timestamp_seconds
+// beside each target_up point: when the target last collected, in Unix
+// seconds (snapshotAt). It carries the attributes that name the target and
+// neither mode nor reason, which say how the target is doing, so a target is
+// one series whatever becomes of it. It holds its value while the target is
+// down, and a target that has never collected has none.
 func (c *Collector) ensureTargetUp(policyName string) {
 	m := metrics.PolicyMeter(policyName)
 	if m == nil {
@@ -217,6 +299,13 @@ func (c *Collector) ensureTargetUp(policyName string) {
 		c.logger.Error("failed to create target_up", "policy", policyName, "error", err)
 		return
 	}
+	last, err := m.Int64ObservableGauge("gnmi."+lastSuccessSeries,
+		metric.WithDescription("When the target last collected, in Unix seconds; held while the target is down"))
+	if err != nil {
+		c.upMu.Unlock()
+		c.logger.Error("failed to create the target's last success", "policy", policyName, "error", err)
+		return
+	}
 	reg, err := m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 		c.loopsMu.Lock()
 		defer c.loopsMu.Unlock()
@@ -229,27 +318,41 @@ func (c *Collector) ensureTargetUp(policyName string) {
 			// that was forgotten, and this is its next observation. A loop
 			// still without one observes nothing, so the point the SDK
 			// would fold into its overflow set is never handed over.
-			if !l.upSlot && !c.budget.take(targetUpSeries) {
+			if !l.upSlot && !c.takeUpSlot() {
 				continue
 			}
 			l.upSlot = true
-			s := l.snapshot()
-			v := int64(0)
-			if s.Up {
-				v = 1
-			}
 			now := time.Now()
-			if !l.upDue(v, s.Mode, now) {
+			s, success := l.snapshotAt(now)
+			v, reason := int64(0), s.Reason
+			if s.Up {
+				v, reason = 1, ""
+			}
+			if !l.upDue(v, s.Mode, reason, now) {
 				continue
 			}
-			attrs := make([]attribute.KeyValue, 0, len(l.attrs)+2)
-			attrs = append(attrs, l.attrs...)
-			attrs = append(attrs, attribute.String("device_ip", k.host), attribute.String(targetUpModeAttr, s.Mode))
+			// own names the target, and is a slice of its own for each
+			// point: an observation may reorder what it is given.
+			own := make([]attribute.KeyValue, 0, len(l.attrs)+2)
+			own = append(own, l.attrs...)
+			own = append(own, attribute.String("device_ip", k.host))
+			if l.netboxID != "" {
+				own = append(own, attribute.String("netbox_id", l.netboxID))
+			}
+			attrs := make([]attribute.KeyValue, 0, len(own)+2)
+			attrs = append(attrs, own...)
+			attrs = append(attrs, attribute.String(targetUpModeAttr, s.Mode))
+			if reason != "" {
+				attrs = append(attrs, attribute.String(targetUpReasonAttr, reason))
+			}
 			o.ObserveInt64(inst, v, metric.WithAttributes(attrs...))
-			l.upSent = upSample{at: now, value: v, mode: s.Mode}
+			if !success.IsZero() {
+				o.ObserveInt64(last, success.Unix(), metric.WithAttributes(own...))
+			}
+			l.upSent = upSample{at: now, value: v, mode: s.Mode, reason: reason}
 		}
 		return nil
-	}, inst)
+	}, inst, last)
 	if err != nil {
 		c.upMu.Unlock()
 		c.logger.Error("failed to register target_up", "policy", policyName, "error", err)
@@ -294,7 +397,7 @@ func (c *Collector) CollectTarget(ctx context.Context, target config.Target, opt
 	loopCtx, cancel := context.WithCancel(ctx)
 	l := &loop{
 		cancel: cancel, done: make(chan struct{}), status: TargetStatus{Host: target.Host}, interval: opts.MetricsInterval,
-		attrs: target.Attributes.KeyValues(),
+		attrs: target.Attributes.KeyValues(), netboxID: target.ID,
 	}
 	c.loopsMu.Lock()
 	if c.closed {
@@ -311,7 +414,7 @@ func (c *Collector) CollectTarget(ctx context.Context, target config.Target, opt
 	if old != nil {
 		l.upWarned = old.upWarned
 	}
-	l.upSlot = c.budget.take(targetUpSeries)
+	l.upSlot = c.takeUpSlot()
 	warn := !l.upSlot && !l.upWarned
 	if warn {
 		l.upWarned = true
@@ -326,6 +429,12 @@ func (c *Collector) CollectTarget(ctx context.Context, target config.Target, opt
 	if old != nil {
 		old.cancel()
 		<-old.done
+		// The target is the same one: when it last collected is not the
+		// outgoing loop's to take with it.
+		_, success := old.snapshotAt(time.Time{})
+		l.mu.Lock()
+		l.lastSuccess = success
+		l.mu.Unlock()
 	}
 	if old != nil && !slices.Equal(old.attrs, l.attrs) {
 		// Selected by device alone: the loop is keyed on the policy and the
@@ -351,12 +460,22 @@ func (c *Collector) run(ctx context.Context, target config.Target, opts Options,
 			metrics.GetReconnects().Add(ctx, 1)
 		}
 		first = false
-		active := lastActivity(l.snapshot())
+		active := l.attempt()
 		err := c.runOnce(ctx, target, opts, l)
-		l.update(func(s *TargetStatus) { s.Up = false })
 		if ctx.Err() != nil {
+			// The policy stopped the loop: that says nothing about the target.
+			l.down(nil)
 			return
 		}
+		// Down and why are one update, made before anything else: target_up's
+		// callback and the status API read the status at any moment, and a
+		// target down with no reason reads as one whose first attempt has not
+		// ended.
+		l.down(func(s *TargetStatus) {
+			if err != nil {
+				s.LastError, s.LastErrorAt, s.Reason = err.Error(), time.Now(), failureReason(ctx, err)
+			}
+		})
 		if lastActivity(l.snapshot()).After(active) {
 			// An attempt that served earns a fresh window: a target that
 			// failed twice at startup must not wait the cap after a day of
@@ -365,7 +484,6 @@ func (c *Collector) run(ctx context.Context, target config.Target, opts Options,
 		}
 		if err != nil {
 			c.logger.Warn("gnmi target loop error", "policy", opts.PolicyName, "host", target.Host, "error", err)
-			l.update(func(s *TargetStatus) { s.LastError = err.Error(); s.LastErrorAt = time.Now() })
 		}
 		select {
 		case <-time.After(backoff):
@@ -444,7 +562,7 @@ func (c *Collector) runOnce(ctx context.Context, target config.Target, opts Opti
 			c.logger.Info("gnmi subscribe refused, trying the next mode", "host", target.Host, "mode", rung, "error", err)
 			continue
 		}
-		l.update(func(s *TargetStatus) { s.Mode = rung; s.Up = true })
+		l.update(func(s *TargetStatus) { s.Mode = rung; s.Up = true; s.Reason = "" })
 		err = c.consume(ctx, notes, errs, rung, target, opts, profile, subscriptionPaths(subs), l)
 		// A target that accepts the RPC and then rejects on the stream has
 		// refused this rung as surely as one that refuses the RPC, so it walks
@@ -460,7 +578,7 @@ func (c *Collector) runOnce(ctx context.Context, target config.Target, opts Opti
 	}
 	// Reaching here means every rung counted the step that left it, the last of
 	// them the step to Get, so the ladder is already fully accounted for.
-	l.update(func(s *TargetStatus) { s.Mode = "get"; s.Up = true })
+	l.update(func(s *TargetStatus) { s.Mode = "get"; s.Up = true; s.Reason = "" })
 	// A target that rejected the subscription on the stream rather than on the
 	// RPC leaves a producer behind that retries its gRPC stream for the life of
 	// the poll loop; tearing it down keeps the connection to the poll alone.
@@ -674,7 +792,7 @@ func (c *Collector) consume(ctx context.Context, notes <-chan gnmi.Notification,
 			// returned plain, for the loop to record, back off from and open
 			// another stream on the same rung.
 			if productive {
-				return errors.New("the initial dump stalled before its sync response")
+				return gnmi.ErrStreamStalled
 			}
 			return refused(errors.New("the stream sent nothing within the probe deadline"))
 		case err, ok := <-errs:
@@ -701,7 +819,7 @@ func (c *Collector) consume(ctx context.Context, notes <-chan gnmi.Notification,
 				if !synced && !productive {
 					return refused(errors.New("stream closed"))
 				}
-				return errors.New("stream closed")
+				return gnmi.ErrStreamEnded
 			}
 			if n.SyncDone && len(n.Updates) == 0 && len(n.Deletes) == 0 {
 				reconcile(n)
@@ -945,9 +1063,9 @@ const targetUpModeAttr = "mode"
 
 // ReservedAttributeName reports whether a policy attribute of this name would
 // take the key of a dimension the collector sets itself: the ones a profile
-// may not promote, and target_up's mode.
+// may not promote, and target_up's mode and reason.
 func ReservedAttributeName(name string) bool {
-	return profiles.ReservedAttribute(name) || name == targetUpModeAttr
+	return profiles.ReservedAttribute(name) || name == targetUpModeAttr || name == targetUpReasonAttr
 }
 
 // ProfileAttribute reports whether a profile of the set promotes a path key
@@ -1112,8 +1230,8 @@ func promoted(sub *profiles.Subscription, keys map[string]string) []attribute.Ke
 	return out
 }
 
-// releaseUpSlot gives a loop's target_up slot back to the budget, for the next
-// target to take. Called with loopsMu held, wherever a loop leaves the map: a
+// releaseUpSlot gives a loop's slots, target_up's and its last success's, back
+// to the budget, for the next target to take. Called with loopsMu held, wherever a loop leaves the map: a
 // slot a departed loop kept would be one no collector in the process could
 // ever observe against again. A loop that never held one releases nothing.
 func (c *Collector) releaseUpSlot(l *loop) {
@@ -1122,6 +1240,7 @@ func (c *Collector) releaseUpSlot(l *loop) {
 	}
 	l.upSlot = false
 	c.budget.release(targetUpSeries)
+	c.budget.release(lastSuccessSeries)
 }
 
 // ForgetPolicy stops the policy's loops, waits for them, withdraws its

@@ -11,7 +11,8 @@ import (
 // text writes that URL, as an error about it can. It finds the URL as it is
 // written, and quoted as Go's %q quotes it; and, when a parser reads the URL,
 // its user info as it is written, as Go writes a parsed URL (escaped), as
-// go-git writes it again into the URL it requests (path-escaped), as
+// go-git writes it again into the URL it requests (path-escaped), as go-git's
+// errors write that URL (with the password replaced by REDACTED), as
 // net/http's errors write it (with the password replaced by ***), as git
 // writes the user it asks a password for (escaped as git escapes it, or
 // decoded) and as git writes a URL it refuses for its plaintext credentials
@@ -29,9 +30,10 @@ func URLIn(text, rawURL string) string {
 		infos := []string{written}
 		if _, ok := u.User.Password(); ok {
 			// git writes the URL it refuses for its plaintext credentials as
-			// it is written, with <redacted> for the password.
+			// it is written, with <redacted> for the password; go-git writes
+			// a URL it cannot parse with REDACTED.
 			writtenUser, _, _ := strings.Cut(written, ":")
-			infos = append(infos, writtenUser+":<redacted>")
+			infos = append(infos, writtenUser+":<redacted>", writtenUser+":REDACTED")
 		}
 		users := []*url.Userinfo{u.User}
 		if rebuilt, err := url.Parse("//" + pathEscaped(u.User) + "@host"); err == nil && rebuilt.User != nil {
@@ -41,7 +43,7 @@ func URLIn(text, rawURL string) string {
 			user := ui.Username()
 			infos = append(infos, ui.String(), user, gitEscaped(user))
 			if _, ok := ui.Password(); ok {
-				infos = append(infos, user+":***")
+				infos = append(infos, user+":***", url.User(user).String()+":REDACTED", url.PathEscape(user)+":REDACTED")
 			}
 		}
 		for _, info := range infos {

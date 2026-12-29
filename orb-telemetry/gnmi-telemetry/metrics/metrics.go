@@ -110,10 +110,10 @@ func endpointURL(endpoint string) (*url.URL, error) {
 			return nil, fmt.Errorf("otel endpoint %q: port %q must be a number between 1 and 65535", MaskedEndpoint(endpoint), port)
 		}
 	}
-	// Only the documented schemes reach the exporter. The SDK reads every
-	// scheme but https as plaintext, so a mistyped one such as "htps" would
-	// have exported in the clear, or failed every export, under a startup line
-	// reporting the URL as configured.
+	// Only the documented schemes reach the exporter. The SDK hands any
+	// scheme but http and https to gRPC whole, as its dial target, so a
+	// mistyped one such as "htps" would fail every export under a startup
+	// line reporting the URL as configured.
 	switch strings.ToLower(scheme) {
 	case "http", "https", "grpc", "grpcs":
 	default:
@@ -131,7 +131,7 @@ func endpointURL(endpoint string) (*url.URL, error) {
 //
 // A bare host:port is not a valid URL, so WithEndpointURL would misparse or
 // silently reject it; use WithEndpoint for that case and reserve
-// WithEndpointURL for values that actually carry a scheme.
+// WithEndpointURL for http and https URLs.
 //
 // Transport security follows the scheme. A bare host:port carries none and
 // means plaintext, matching how the agent normalizes the same value for its
@@ -186,15 +186,18 @@ func endpointOptions(endpoint string) ([]otlpmetric.Option, error) {
 	}
 	endpoint = u.String()
 
-	// WithEndpointURL keys TLS off https alone and leaves every other scheme
-	// plaintext, which is right for http and grpc but not for grpcs. Give
-	// grpcs the credentials the SDK uses by default, verified against the
-	// host's root CAs.
-	opts := []otlpmetric.Option{otlpmetric.WithEndpointURL(endpoint)}
-	if strings.EqualFold(scheme, "grpcs") {
-		opts = append(opts, otlpmetric.WithTLSCredentials(credentials.NewTLS(nil)))
+	// WithEndpointURL reads http and https alone: it hands any other URL to
+	// gRPC whole, as its dial target, and gRPC has no resolver for grpc or
+	// grpcs, so nothing would connect. Those two pass the host instead:
+	// plaintext for grpc, and for grpcs the credentials the SDK uses by
+	// default, verified against the host's root CAs.
+	switch strings.ToLower(scheme) {
+	case "grpc":
+		return []otlpmetric.Option{otlpmetric.WithEndpoint(u.Host), otlpmetric.WithInsecure()}, nil
+	case "grpcs":
+		return []otlpmetric.Option{otlpmetric.WithEndpoint(u.Host), otlpmetric.WithTLSCredentials(credentials.NewTLS(nil))}, nil
 	}
-	return opts, nil
+	return []otlpmetric.Option{otlpmetric.WithEndpointURL(endpoint)}, nil
 }
 
 // parseError returns err, the error url.Parse returned for endpoint, with the

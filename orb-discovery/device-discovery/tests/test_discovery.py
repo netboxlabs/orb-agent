@@ -981,3 +981,9 @@ def test_discover_device_driver_ignores_a_refusal_suppressed_with_from_none(mock
 
     assert discover_device_driver(_TARGET, drivers=["ios", "nxos_ssh"]) is None
     assert calls == ["ios", "nxos_ssh"]
+
+
+def test_set_napalm_logs_level_covers_the_part_number_helper(preserve_root_logging):
+    """A driver probe must not warn that a device of another platform has no chassis part number."""
+    set_napalm_logs_level(logging.CRITICAL)
+    assert logging.getLogger("custom_napalm._part_number").level == logging.CRITICAL

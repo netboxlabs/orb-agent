@@ -1,0 +1,170 @@
+{
+  $schema: 'https://docs.renovatebot.com/renovate-schema.json',
+  // Inherit the org dependency-security standard (7-day window, strict
+  // filtering, CVE bypass). The central Renovate run reads this file; it is
+  // enrolled in netboxlabs/renovate config.js.
+  extends: [
+    'github>netboxlabs/renovate',
+    'config:recommended',
+    'helpers:pinGitHubActionDigests',
+    ':dependencyDashboard',
+    ':semanticCommits',
+  ],
+  baseBranchPatterns: ['develop'],
+  labels: ['dependencies'],
+  rangeStrategy: 'bump',
+  postUpdateOptions: ['gomodTidy'],
+  // The "Validate PR title" check needs `<type>(<scope>)` with a scope from the
+  // allowlist in CONTRIBUTING.md. `chore(deps)` cuts an agent patch release, so
+  // nothing automerges: a person reviews every dependency PR.
+  semanticCommitType: 'chore',
+  semanticCommitScope: 'deps',
+  prConcurrentLimit: 5,
+
+  // Pins that no built-in manager updates. The Dockerfile's builder stages read
+  // FROM golang:${GO_VERSION}-trixie, which the dockerfile manager cannot
+  // rewrite, so the ARG is the pin.
+  customManagers: [
+    {
+      customType: 'regex',
+      description: 'Go version the agent image builds with (ARG GO_VERSION)',
+      managerFilePatterns: ['/^agent/docker/Dockerfile$/'],
+      matchStrings: ['ARG GO_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)\\n'],
+      depNameTemplate: 'go',
+      datasourceTemplate: 'golang-version',
+    },
+    {
+      customType: 'regex',
+      description: "Go image snmp-discovery's integration tests run in",
+      managerFilePatterns: ['/^orb-discovery/snmp-discovery/Makefile$/'],
+      matchStrings: ['INTEGRATION_GO_IMAGE \\?= golang:(?<currentValue>\\d+\\.\\d+\\.\\d+)\\n'],
+      depNameTemplate: 'go',
+      datasourceTemplate: 'golang-version',
+    },
+    {
+      customType: 'regex',
+      description: "golangci-lint in lint.yaml's matrix and in make install-dev-tools",
+      managerFilePatterns: ['/^\\.github/workflows/lint\\.yaml$/', '/^Makefile$/'],
+      matchStrings: [
+        '\\n\\s+version: (?<currentValue>v\\d+\\.\\d+\\.\\d+)\\n',
+        'golangci-lint@(?<currentValue>v\\d+\\.\\d+\\.\\d+)',
+        'golangci-lint (?<currentValue>v\\d+\\.\\d+\\.\\d+) \\+',
+      ],
+      matchStringsStrategy: 'any',
+      depNameTemplate: 'golangci/golangci-lint',
+      datasourceTemplate: 'github-releases',
+    },
+    {
+      customType: 'regex',
+      description: 'The pktvisor and opentelemetry-infinity images an agent release bundles, by version and digest, in the env of _agent-release.yaml',
+      managerFilePatterns: ['/^\\.github/workflows/_agent-release\\.yaml$/'],
+      matchStrings: [
+        '# renovate: datasource=(?<datasource>docker) depName=(?<depName>\\S+)\\n[ \\t]+[A-Z_]+: (?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})\\n',
+      ],
+    },
+  ],
+
+  packageRules: [
+    {
+      description: 'GitHub Actions: group non-major updates (workflow changes do not release). pinDigest is the update that adds a SHA to a tag-only reference',
+      matchManagers: ['github-actions'],
+      matchUpdateTypes: ['minor', 'patch', 'pin', 'pinDigest', 'digest'],
+      groupName: 'github-actions non-major',
+      semanticCommitType: 'ci',
+      semanticCommitScope: 'repo',
+    },
+    {
+      description: 'GitHub Actions: majors get their own PR for review',
+      matchManagers: ['github-actions'],
+      matchUpdateTypes: ['major'],
+      groupName: null,
+      semanticCommitType: 'ci',
+      semanticCommitScope: 'repo',
+    },
+    {
+      description: "Group the Go toolchain: go directive in every go.mod, the image's ARG GO_VERSION, snmp-discovery's integration image and .tool-versions",
+      matchPackageNames: ['go', 'golang', 'golang/go'],
+      groupName: 'Go version',
+      groupSlug: 'go-version',
+    },
+    {
+      description: 'golangci-lint gets its own ci(repo) PR: a lint-only bump does not release, and new lint findings do not hold up a Go patch. It will not lint a Go minor newer than the Go it was built with, so merge it before a Go minor bump',
+      matchPackageNames: ['golangci/golangci-lint'],
+      groupName: 'golangci-lint',
+      groupSlug: 'golangci-lint',
+      semanticCommitType: 'ci',
+      semanticCommitScope: 'repo',
+    },
+    {
+      description: 'A golangci-lint major also moves the module path that make install-dev-tools installs from',
+      matchPackageNames: ['golangci/golangci-lint'],
+      matchUpdateTypes: ['major'],
+      prBodyNotes: ['A golangci-lint major also changes the `/v2/` module path in the Makefile `install-dev-tools` target. Update it in this PR before merging.'],
+    },
+    {
+      description: 'The dockerfile manager cannot rewrite FROM golang:${GO_VERSION}-trixie; the ARG GO_VERSION custom manager owns that pin',
+      matchManagers: ['dockerfile'],
+      matchFileNames: ['agent/docker/Dockerfile'],
+      matchPackageNames: ['golang'],
+      enabled: false,
+    },
+    {
+      description: 'Group non-major Go module updates (excludes the Go toolchain)',
+      matchManagers: ['gomod'],
+      matchUpdateTypes: ['minor', 'patch', 'pin', 'digest'],
+      matchPackageNames: ['!go', '!golang'],
+      groupName: 'non-major Go dependencies',
+      groupSlug: 'non-major-go',
+    },
+    {
+      description: 'Group non-major Python dependency updates for the Python backends. Renovate reads their pyproject.toml with the poetry manager, so pep621 alone matches nothing',
+      matchManagers: ['pep621', 'poetry'],
+      matchUpdateTypes: ['minor', 'patch'],
+      groupName: 'non-major Python dependencies',
+      groupSlug: 'non-major-python',
+    },
+    {
+      description: 'httpx keeps its own PR outside the Python group, so the closed PR that declined its 0.29 update keeps blocking it. Renovate recreates a closed group PR, so closing one cannot decline a single update inside it. Remove this rule once httpx is past 0.29',
+      matchPackageNames: ['httpx'],
+      groupName: null,
+    },
+    {
+      description: 'Group non-major Docker updates (excludes the golang image, whose pin is ARG GO_VERSION in the Go version group)',
+      matchManagers: ['dockerfile'],
+      matchPackageNames: ['!golang'],
+      matchUpdateTypes: ['minor', 'patch', 'pin', 'digest'],
+      groupName: 'non-major Docker dependencies',
+      groupSlug: 'non-major-docker',
+    },
+    {
+      description: "A Python image minor waits for approval on the Dependency Dashboard, in a PR of its own so it holds no other Docker update. netutils, which napalm needs to name interfaces, caps Python below 3.15, so on 3.15 pip installs netutils 1.15.1 from 2025. Approve the update once a netutils release allows 3.15, and in its PR add 3.15 to the Python backends' test matrix, its row in CONTRIBUTING.md and the pyproject classifiers",
+      matchManagers: ['dockerfile'],
+      matchPackageNames: ['python'],
+      matchUpdateTypes: ['minor'],
+      groupName: null,
+      dependencyDashboardApproval: true,
+    },
+    {
+      description: 'The images an agent release bundles are ours, so a new version or a rebuild opens its PR without the 7-day hold',
+      matchManagers: ['custom.regex'],
+      matchPackageNames: ['netboxlabs/pktvisor', 'netboxlabs/opentelemetry-infinity'],
+      minimumReleaseAge: null,
+    },
+    {
+      description: 'Release tooling only: semantic-release packages are not shipped, so they do not release',
+      matchManagers: ['npm'],
+      groupName: 'semantic-release tooling',
+      semanticCommitType: 'chore',
+      semanticCommitScope: 'deps-dev',
+    },
+    {
+      description: 'Major updates: one PR per package',
+      matchUpdateTypes: ['major'],
+      groupName: null,
+    },
+  ],
+  vulnerabilityAlerts: {
+    labels: ['security'],
+    minimumReleaseAge: null,
+  },
+}

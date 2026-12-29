@@ -5,8 +5,9 @@ import logging
 from pathlib import Path
 
 import pytest
+from napalm.nxos_ssh.nxos_ssh import NXOSSSHDriver as NapalmNXOSSSHDriver
 
-from custom_napalm import nxos_ssh
+from custom_napalm import _part_number, nxos_ssh
 from custom_napalm.nxos_ssh import NXOSSSHDriver, _json_document, classify_module_type_nexus_ssh
 from tests.custom_drivers.base_test import BaseDriverTest
 from tests.custom_drivers.mock_device import FakeCLIDevice
@@ -143,3 +144,162 @@ def test_blank_lines_around_the_device_line_are_not_counted(monkeypatch, caplog)
     [record] = [record for record in caplog.records if "before the JSON" in record.getMessage()]
     assert record.levelno == logging.WARNING
     assert "opens with 1 line before the JSON, skipped: SB: Permission denied. drbg_instantiate failed" in record.getMessage()
+
+
+# ---------------------------------------------------------------------------
+# chassis part number as the get_facts model
+# ---------------------------------------------------------------------------
+
+_FIXED_SWITCH_INVENTORY = """\
+NAME: "Chassis",  DESCR: "Nexus9000 C93180YC-FX Chassis"
+PID: N9K-C93180YC-FX     ,  VID: V04 ,  SN: FDO00000001
+
+NAME: "Slot 1",  DESCR: "48x10/25G + 6x40/100G Ethernet Module"
+PID: N9K-C93180YC-FX     ,  VID: V04 ,  SN: FDO00000001
+
+NAME: "Fan 1",  DESCR: "Nexus9000 C93180YC-FX Chassis Fan Module"
+PID: NXA-FAN-30CFM-B     ,  VID: N/A ,  SN: N/A
+"""
+
+
+def _part_number_driver(mock_dir: Path) -> NXOSSSHDriver:
+    driver = object.__new__(NXOSSSHDriver)
+    driver.hostname = "test-host"
+    driver.device = FakeCLIDevice(mock_dir)
+    return driver
+
+
+def _write_inventory(tmp_path: Path, text: str) -> Path:
+    (tmp_path / "show_inventory.txt").write_text(text, encoding="utf-8")
+    return tmp_path
+
+
+def test_chassis_part_number_from_a_fixed_switch(tmp_path):
+    """The Chassis row's PID, with the quotes NX-OS prints around names removed."""
+    mock_dir = _write_inventory(tmp_path, _FIXED_SWITCH_INVENTORY)
+    assert _part_number_driver(mock_dir)._read_chassis_part_number() == "N9K-C93180YC-FX"
+
+
+def test_chassis_part_number_from_a_modular_chassis():
+    """A modular chassis answers with the chassis PID, not a slot's."""
+    mock_dir = Path(__file__).parent / "mock_data" / "test_get_modules" / "fabric_modules"
+    assert _part_number_driver(mock_dir)._read_chassis_part_number() == "N9K-C9508"
+
+
+def test_chassis_part_number_none_without_a_chassis_row(tmp_path):
+    """An inventory that lists no chassis is a stable answer: None."""
+    mock_dir = _write_inventory(
+        tmp_path,
+        'NAME: "Slot 1",  DESCR: "Supervisor Module"\nPID: N9K-SUP-A     ,  VID: V01 ,  SN: FOC00000002\n',
+    )
+    assert _part_number_driver(mock_dir)._read_chassis_part_number() is None
+
+
+def test_chassis_part_number_ignores_fex_chassis_rows(tmp_path):
+    """A FEX's own chassis row is not the switch's: its N2K PID is never sent as the switch model."""
+    mock_dir = _write_inventory(
+        tmp_path,
+        'NAME: "FEX 101 CHASSIS",  DESCR: "Fabric Extender Module: 48x1GE, 4x10GE Supervisor"\n'
+        "PID: N2K-C2248TP-1GE     ,  VID: V03 ,  SN: SSI00000001\n",
+    )
+    assert _part_number_driver(mock_dir)._read_chassis_part_number() is None
+
+
+def test_chassis_part_number_none_when_the_chassis_pid_is_blank(tmp_path):
+    """A Chassis row without a PID reads as no part number."""
+    mock_dir = _write_inventory(
+        tmp_path,
+        'NAME: "Chassis",  DESCR: "Nexus9000 C93180YC-FX Chassis"\nPID:      ,  VID: V04 ,  SN: FDO00000001\n',
+    )
+    assert _part_number_driver(mock_dir)._read_chassis_part_number() is None
+
+
+_DENIED_REPLIES = [
+    "% Permission denied for the role\n",
+    "SB: Permission denied. ... drbg_instantiate failed\n% Permission denied for the role\n",
+    "SB: Permission denied. ... drbg_instantiate failed\n  \n\n% Permission denied for the role\n",
+]
+_DENIED_IDS = ["denied", "denied-after-sb-preamble", "denied-after-blank-lines"]
+
+
+@pytest.mark.parametrize("reply", _DENIED_REPLIES, ids=_DENIED_IDS)
+def test_chassis_part_number_raises_naming_the_denial(tmp_path, reply):
+    """A role denial is unreadable, and the reason names the CLI's own denial line."""
+    mock_dir = _write_inventory(tmp_path, reply)
+    with pytest.raises(ValueError, match="show inventory denied: % Permission denied for the role$"):
+        _part_number_driver(mock_dir)._read_chassis_part_number()
+
+
+@pytest.mark.parametrize(
+    "reply", ["", "Unexpected banner text\n", "% Invalid command at '^' marker.\n"]
+)
+def test_chassis_part_number_raises_when_nothing_parses(tmp_path, reply):
+    """An empty or unrecognised reply means the inventory was not read."""
+    mock_dir = _write_inventory(tmp_path, reply)
+    with pytest.raises(ValueError, match="show inventory"):
+        _part_number_driver(mock_dir)._read_chassis_part_number()
+
+
+def test_chassis_part_number_raises_when_the_command_fails(tmp_path, monkeypatch):
+    """A session error propagates, as from any getter."""
+    driver = _part_number_driver(tmp_path)
+
+    def broken(*args, **kwargs):
+        raise OSError("session closed")
+
+    monkeypatch.setattr(driver, "_send_command", broken)
+    with pytest.raises(OSError, match="session closed"):
+        driver._read_chassis_part_number()
+
+
+_REPORTED_FACTS = {"vendor": "Cisco", "model": "Nexus9000 C93180YC-FX Chassis", "serial_number": "FDO00000001"}
+
+
+def _facts_driver(monkeypatch, mock_dir: Path, hostname: str = "test-host") -> NXOSSSHDriver:
+    """A driver whose NAPALM facts are fixed, so only the model override is exercised."""
+    monkeypatch.setattr(NapalmNXOSSSHDriver, "get_facts", lambda self: dict(_REPORTED_FACTS))
+    driver = _part_number_driver(mock_dir)
+    driver.hostname = hostname
+    return driver
+
+
+def test_get_facts_sends_the_chassis_part_number_as_the_model(tmp_path, monkeypatch):
+    """The model is the Chassis PID that catalog device types carry; the other facts are NAPALM's."""
+    facts = _facts_driver(monkeypatch, _write_inventory(tmp_path, _FIXED_SWITCH_INVENTORY)).get_facts()
+    assert facts == {**_REPORTED_FACTS, "model": "N9K-C93180YC-FX"}
+
+
+@pytest.mark.parametrize("reply", _DENIED_REPLIES, ids=_DENIED_IDS)
+def test_get_facts_keeps_the_reported_model_when_the_role_is_denied(tmp_path, monkeypatch, caplog, reply):
+    """A denied inventory keeps the reported model, warned once per host rather than every run."""
+    monkeypatch.setattr(_part_number, "_warned", set())
+    mock_dir = _write_inventory(tmp_path, reply)
+    first = _facts_driver(monkeypatch, mock_dir, "sw-a")
+    second = _facts_driver(monkeypatch, mock_dir, "sw-b")
+    with caplog.at_level(logging.WARNING, logger="custom_napalm._part_number"):
+        for driver in (first, second, first, second):
+            assert driver.get_facts()["model"] == "Nexus9000 C93180YC-FX Chassis"
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 2, "warn once per host, not every run"
+    assert ["sw-a" in warnings[0], "sw-b" in warnings[1]] == [True, True]
+    assert all("% Permission denied for the role" in w for w in warnings)
+
+
+@pytest.mark.parametrize("reply", ["", "% Invalid command at '^' marker.\n"], ids=["empty", "invalid"])
+def test_get_facts_keeps_the_reported_model_when_nothing_parses(tmp_path, monkeypatch, reply):
+    """An unreadable inventory keeps the reported model rather than failing discovery."""
+    monkeypatch.setattr(_part_number, "_warned", set())
+    driver = _facts_driver(monkeypatch, _write_inventory(tmp_path, reply))
+    assert driver.get_facts()["model"] == "Nexus9000 C93180YC-FX Chassis"
+
+
+def test_get_facts_propagates_session_errors(tmp_path, monkeypatch):
+    """A session error fails get_facts, as from any getter."""
+    driver = _facts_driver(monkeypatch, tmp_path)
+
+    def broken(*args, **kwargs):
+        raise OSError("session closed")
+
+    monkeypatch.setattr(driver, "_send_command", broken)
+    with pytest.raises(OSError, match="session closed"):
+        driver.get_facts()

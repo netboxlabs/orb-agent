@@ -220,6 +220,7 @@ failed since its first poll has a series too.
 | Series | Type | Attributes | Value |
 |:-------|:-----|:-----------|:------|
 | `snmp.target_up` | gauge | `device_ip`, `device_port`, `netbox_id` and `snmp_context` when the target has them, the target's [`attributes`](#attributes), and `reason` when the value is 0 | 1 when the target's last poll collected from it, 0 when it failed |
+| `snmp.target_last_success_timestamp_seconds` | gauge | The same, without `reason` | When the target's last poll that collected from it ended, as a Unix time in seconds. A poll that fails writes it again as it was. |
 
 It carries the attributes every series of the target carries, apart from the
 profile's tags: those are read from the device, and a device that does not
@@ -235,6 +236,21 @@ and never the error's text, since every value of an attribute is a series:
 
 The text of each failing target's error is in the policy's `last_error`; see
 [A policy's status](#a-policys-status).
+
+`snmp.target_last_success_timestamp_seconds` says since when a target has
+been failing. Every poll writes it beside `snmp.target_up`: a poll that
+collects sets it to the time that poll ended, and a poll that fails writes it
+again with the time it had, so the series does not go quiet while the target
+fails. It carries no `reason`, so a target is one series whatever its polls
+do, and `time() - snmp_target_last_success_timestamp_seconds` is how long ago
+the target last collected.
+
+- A target that has not collected since its policy started has none: one that
+  has never answered, and one no profile matches.
+- The time is kept by the running policy. A policy that is edited or applied
+  again, or a backend that restarts, starts without it and writes the gauge
+  again from the target's next poll that collects. What was already exported
+  stays downstream.
 
 - The point leaves once per poll, by the first export after it, as the poll's
   values do. A poll ended by its policy being removed or edited writes none.
@@ -256,11 +272,13 @@ The text of each failing target's error is in the policy's `last_error`; see
   [Receiving traps](#receiving-traps)), past which the SDK would fold the
   rest into one `otel.metric.overflow` point that names no target. A policy
   with more targets than that sends the rest with the exports that follow,
-  and a target polled again before its point left sends the newer one.
+  and a target polled again before its point left sends the newer one. A
+  target's last success leaves with its `snmp.target_up` point.
 - A policy with no `metrics_interval` only receives traps: it polls nothing
   and has no `snmp.target_up`.
-- The name is the backend's own. A profile symbol that would export as
-  `snmp.target_up` is skipped, with the warning the backend logs for a symbol
+- The names are the backend's own. A profile symbol that would export as
+  `snmp.target_up` or `snmp.target_last_success_timestamp_seconds` is
+  skipped, with the warning the backend logs for a symbol
   it cannot collect, and a policy attribute named `reason` is refused; see
   [Attributes](#attributes).
 
@@ -457,6 +475,16 @@ receive traps only, as described under **Receiving traps**.
 Credentials go under `authentication`. Set it at the scope level as a
 fallback for every target, on individual targets, or both; a target with its
 own `authentication` block uses it instead of the scope-level one.
+
+A key the backend does not know in `config`, `scope`, a target,
+`authentication` or `traps` refuses the request: `POST /api/v1/policies`
+answers 400, naming each such key by its path in the policy (`unknown policy
+key: config.snmp_timout: "snmp_timout" is not a key of config`), and starts
+none of its policies. A path starts at the policy when the body holds one
+policy, and at `policies.<name>` when it holds several. A credential written
+directly under `scope` or a target is named with the path it belongs at (`it
+belongs at scope.targets[0].authentication.community`). Policy names and the
+keys inside `attributes` are free.
 
 ```yaml
 policies:
@@ -871,8 +899,8 @@ time a device matches that profile. No bundled profile declares such a tag, so
 only an override reaches this, and renaming the tag applies it.
 
 A tag read from an OCTET STRING is bytes, and OTLP strings must be valid UTF-8:
-one value that is not fails the marshalling of the whole export, and every
-policy of the process loses that interval. So the value is rendered first, as a whole:
+the exporter sends a value that is not as bytes, which the collector writes as
+base64 where it needs text. So the value is rendered first, as a whole:
 
 - A value of only NUL bytes is empty. Devices answer an unset string that way,
   such as an unconfigured `ifAlias` on Dell Networking OS.

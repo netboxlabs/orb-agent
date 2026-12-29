@@ -1,0 +1,9 @@
+Running configuration:
+
+; hpStack_WC Configuration Editor; Created on release #WC.16.11.0021
+; Ver #14:67.6f.f8.1d.9b.3f.bf.bb.ef.7c.59.fc.6b.fb.9f.fc.ff.ff.37.ef:44
+hostname "vsf-stack1"
+vsf
+   enable domain 10
+   member 1
+      type "JL254A" mac-address 00005e-005301

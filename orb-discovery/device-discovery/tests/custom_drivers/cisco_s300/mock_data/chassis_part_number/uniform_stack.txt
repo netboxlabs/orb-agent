@@ -1,0 +1,6 @@
+
+NAME: "1"   DESCR: "SG550X-48P 48-Port Gigabit PoE Stackable Managed Switch"   
+PID: SG550X-48P-K9   VID: V04   SN: PSN00000021   
+
+NAME: "2"   DESCR: "SG550X-48P 48-Port Gigabit PoE Stackable Managed Switch"   
+PID: SG550X-48P-K9   VID: V04   SN: PSN00000022   

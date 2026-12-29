@@ -23,7 +23,8 @@ type mockEngine struct {
 }
 
 func (m *mockEngine) Start(ctx context.Context) error { args := m.Called(ctx); return args.Error(0) }
-func (m *mockEngine) Stop(ctx context.Context) error  { args := m.Called(ctx); return args.Error(0) }
+
+func (m *mockEngine) Stop(ctx context.Context) error { args := m.Called(ctx); return args.Error(0) }
 
 func (m *mockEngine) Ensure(ctx context.Context, spec FileSpec) (string, error) {
 	args := m.Called(ctx, spec)

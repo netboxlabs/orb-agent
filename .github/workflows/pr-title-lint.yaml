@@ -1,6 +1,8 @@
 name: PR title lint
+# pull_request, not pull_request_target: GitHub blocks pull_request_target on
+# public repositories by default, and reading the title needs no secrets.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize, reopened]
     branches: [develop]
 
@@ -14,7 +16,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Validate conventional PR title
-        uses: amannn/action-semantic-pull-request@48f256284bd46cdaab1048c3721360e808335d50 # v6.1.1
+        uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:

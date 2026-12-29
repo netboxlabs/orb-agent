@@ -156,10 +156,14 @@ Nothing is masked in the error wording the agent recognises, whatever the
 length of the value:
 
 - the status code in front of an HTTP refusal;
-- the wording of a YAML decoding error: the `yaml: unmarshal errors:` heading,
-  the `yaml: line N: ` in front of a syntax error, and each `cannot unmarshal`
-  type error on a line of its own (`line 4: cannot unmarshal !!str ... into
-  int`), apart from the value it quotes;
+- the wording of a YAML decoding error: the `yaml: construct errors:`
+  heading, a `line N: ` or `<unknown position>: ` after it or after any
+  `; `, as each error in the list starts, the `yaml: line N: ` in front of a
+  syntax error, and each type error that ends the list or that the next error
+  follows (`line 4: cannot construct !!str ... into int`), apart from the
+  value it quotes. The OpenTelemetry Infinity backend's errors read as
+  go-yaml v3 writes them: the `yaml: unmarshal errors:` heading, with each
+  `cannot unmarshal` type error on a line of its own;
 - device-discovery's refusal of a field of the wrong type, a field missing or
   one not allowed: each of pydantic's messages for those, such as
   `Input should be a valid integer, unable to parse string as an integer`,
@@ -186,8 +190,7 @@ the error quotes, because the backend's error points at a line of the policy
 as the agent sent it, not at a field you wrote:
 
 ```text
-400 yaml: unmarshal errors:
-  line 4: cannot unmarshal !!str `********` into int (the error quotes the value of the secret reference at config.retries, masked as ********)
+400 yaml: construct errors: line 4: cannot construct !!str `********` into int (the error quotes the value of the secret reference at config.retries, masked as ********)
 ```
 
 When one secret reference fills several fields, the note names them all. When
@@ -261,12 +264,27 @@ the secrets the agent's policies reference. When a referenced value changes,
 the policies that use it are re-applied with the new value, so credentials can
 be rotated without restarting the agent.
 
-When a re-fetch fails, because the secret was deleted, the provider can't be
-reached or the agent's own credentials to it expired, the agent stops the
-policies that use the secret. It keeps them and reports each one failed with
-a reason that starts with `failed to resolve policy secrets:` and names the
-reference, as it does for a secret that doesn't resolve the first time a
-policy is applied. The agent goes on reading the secret on the schedule:
+When a re-fetch fails, what the agent does depends on whether the provider
+answered about the secret:
+
+- **The provider answered.** The secret or its version was deleted, the field
+  is missing or empty, or the provider refused the agent's own access: any
+  4xx status but 408 and 429, after Vault logs in again for a 403. The agent
+  stops the policies that use the secret. It keeps them and reports each one
+  failed with a reason that starts with `failed to resolve policy secrets:`
+  and names the reference, as it does for a secret that doesn't resolve the
+  first time a policy is applied.
+- **The provider gave no answer.** It couldn't be reached (a connection, DNS
+  or TLS failure), didn't answer in time, or answered with a fault of its own:
+  a 5xx, 408 or 429 status. For CyberArk, so do a 400 that says the Credential
+  Provider can't reach the Vault or its backend (`APPBC007E`, `APPAP007E`) and
+  a 404 without the Credential Provider's error body. The read tells the agent
+  nothing new, so the policies keep running with the value it holds, and a
+  policy delivered meanwhile is served that value. There is no limit on how
+  long: an agent without a `schedule` holds its values through the same
+  outage.
+
+The agent goes on reading the secret on the schedule:
 
 - once the secret resolves again, the policies are re-applied, with no
   restart;
@@ -279,13 +297,16 @@ the agent applied last count: once an update that moves a policy to another
 secret is applied, the one it used before can be deleted, and a removed
 policy depends on none.
 
-The agent stops the policies whatever made the read fail, so a provider that
-can't be reached for a moment costs them collection until the next read that
-succeeds: a schedule interval at least, more when a poll waits on a provider
-that doesn't answer. A policy that runs once is run again when it is
-re-applied, as it is when a value changes. The failure is logged once, at
-ERROR, as `Failed to retrieve secret during polling`, and a poll that finds
-the secret resolving again logs `Secret resolves again` at INFO.
+A secret whose first read gets no answer has no value to hold: the policy
+fails as above, and the poll that reads it applies the policy again. A policy
+that runs once is run again when it is re-applied, as it is when a value
+changes. A failure the provider answered is logged once, at ERROR, as
+`Failed to retrieve secret during polling`, and a poll that finds the secret
+resolving again logs `Secret resolves again` at INFO. A poll whose reads get
+no answer logs `Secret store does not answer; policies keep the secret values
+they hold until it does` at ERROR, once however many polls the outage lasts,
+and the first poll whose reads are all answered logs `Secret store answers
+again` at INFO.
 
 Without a `schedule`, the agent reads a secret only when it applies a policy,
 so a policy whose secret didn't resolve is applied again when it is delivered

@@ -2,8 +2,9 @@ name: Agent release
 
 # Reusable orb-agent release: computes the agent's own next vX.Y.Z, builds the
 # multi-arch from-source image stamped with the backend versions passed in by the
-# orchestrator (no ls-remote here — versions are explicit inputs), pushes
-# :latest + :X.Y.Z, and publishes the tag + GitHub release.
+# orchestrator (no ls-remote here — versions are explicit inputs) and with the
+# pktvisor and opentelemetry-infinity images pinned below, pushes :latest +
+# :X.Y.Z, and publishes the tag + GitHub release.
 on:
   workflow_call:
     inputs:
@@ -43,6 +44,13 @@ permissions:
 
 env:
   SEMANTIC_RELEASE_PACKAGE: ${{ github.repository }}
+  # The images a release bundles, by version and digest. Renovate opens a PR when
+  # either image gets a new version or a rebuild. Develop images bundle the
+  # Dockerfile's develop tags instead.
+  # renovate: datasource=docker depName=netboxlabs/pktvisor
+  PKTVISOR_TAG: 5.0.0-alpine@sha256:bb00244d9e22ca1251c4d9dc00743807d5de91b93b7a7e00f6bac7bb98c48fce
+  # renovate: datasource=docker depName=netboxlabs/opentelemetry-infinity
+  OTEL_TAG: v0.167.0@sha256:7ca858c8b4f0ad8a2886d3d9cd35d00df9aa2780fdf806a41249b41f09dbb460
 
 jobs:
   get-next-version:
@@ -50,10 +58,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "lts/*"
       - name: Setup semantic-release
@@ -86,32 +94,19 @@ jobs:
     if: needs.get-next-version.outputs.new-release-published == 'true'
     steps:
       - run: echo "The new release version is ${{ needs.get-next-version.outputs.new-release-version }} commit ${{ needs.get-next-version.outputs.short-sha }}"
-
-  resolve-otel:
-    name: Resolve opentelemetry-infinity latest
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    needs: get-next-version
-    if: needs.get-next-version.outputs.new-release-published == 'true'
-    steps:
-      # Resolved once, so both platform builds and a re-run of a failed one
-      # embed the same otlpinf even if infinity releases meanwhile.
-      - name: Resolve the latest tag to a digest
-        id: digest
-        run: |
-          digest=$(docker buildx imagetools inspect docker.io/netboxlabs/opentelemetry-infinity:latest --format '{{.Manifest.Digest}}')
-          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::could not resolve netboxlabs/opentelemetry-infinity:latest to a digest, got '$digest'"
-            exit 1
-          fi
-          echo "opentelemetry-infinity:latest is $digest"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-    outputs:
-      digest: ${{ steps.digest.outputs.digest }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A rebuild moves a tag before its Renovate PR merges. The release still
+      # ships the pinned digest, so a moved tag only warns.
+      - name: Check the bundled images
+        uses: ./.github/actions/bundled-images
+        with:
+          moved: warning
 
   build:
     name: Build (${{ matrix.platform }})
-    needs: [get-next-version, resolve-otel]
+    needs: get-next-version
     runs-on: ${{ matrix.runner }}
     if: needs.get-next-version.outputs.new-release-published == 'true'
     permissions:
@@ -132,11 +127,11 @@ jobs:
             runner: blacksmith-2vcpu-ubuntu-2404-arm
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Login to Docker Hub
-        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -148,7 +143,7 @@ jobs:
           echo "$BUILD_VERSION" > ./agent/version/BUILD_VERSION.txt
       - name: Build image and push by digest
         id: build
-        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: agent/docker/Dockerfile
@@ -161,7 +156,8 @@ jobs:
             GO_VERSION=${{ env.GO_VERSION }}
             BUILD_COMMIT=${{ env.BUILD_COMMIT }}
             BUILD_TRACK=release
-            OTEL_TAG=latest@${{ needs.resolve-otel.outputs.digest }}
+            OTEL_TAG=${{ env.OTEL_TAG }}
+            PKTVISOR_TAG=${{ env.PKTVISOR_TAG }}
             NETWORK_DISCOVERY_VERSION=${{ inputs.network-version }}
             SNMP_DISCOVERY_VERSION=${{ inputs.snmp-version }}
             GNMI_DISCOVERY_VERSION=${{ inputs.gnmi-version }}
@@ -176,7 +172,7 @@ jobs:
           digest="${{ steps.build.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
       - name: Upload digest
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: digests-${{ matrix.runner }}
           path: /tmp/digests/*
@@ -197,15 +193,15 @@ jobs:
       IMAGE_NAME: netboxlabs/orb-agent
     steps:
       - name: Download digests
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: /tmp/digests
           pattern: digests-*
           merge-multiple: true
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Login to Docker Hub
-        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -219,14 +215,14 @@ jobs:
 
   semantic-release:
     name: Semantic release
-    needs: merge
+    needs: [get-next-version, merge]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "lts/*"
       - name: Setup semantic-release
@@ -238,3 +234,28 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SLACK_WEBHOOK: ${{ secrets.SLACK_OBSERVABILITY_RELEASE_WEBHOOK }}
         run: npx semantic-release --debug
+      # The notes come from the commits, and no commit names the images the
+      # release bundles. Skipped when a re-run finds them already listed.
+      - name: Name the bundled images in the release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.get-next-version.outputs.new-release-version }}
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/notes.md"
+          if ! gh release view "$TAG" --json body --jq .body > "$notes"; then
+            echo "::error::could not read the $TAG release; if semantic-release published none, the Release step's log says why"
+            exit 1
+          fi
+          if grep -qx '### Bundled images' "$notes"; then
+            echo "$TAG already lists its bundled images"
+            exit 0
+          fi
+          row() { printf '| `%s` | `%s` | `%s` |\n' "$1" "${2%@*}" "${2#*@}"; }
+          {
+            printf '\n### Bundled images\n\n| Image | Version | Digest |\n| --- | --- | --- |\n'
+            row netboxlabs/pktvisor "$PKTVISOR_TAG"
+            row netboxlabs/opentelemetry-infinity "$OTEL_TAG"
+          } >> "$notes"
+          gh release edit "$TAG" --notes-file "$notes"

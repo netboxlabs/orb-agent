@@ -186,6 +186,20 @@ def _parse_decode_syseeprom(output: str) -> dict:
     return data
 
 
+# An NVIDIA Spectrum switch's EEPROM Product Name is the catalog model with a
+# leading M ("MSN3700C" for the SN3700C); its Part Number is the orderable
+# part ("MSN3700-CSBFO"), which carries ordering suffixes on top.
+_NVIDIA_PRODUCT_NAME_RE = re.compile(r"^M(SN\d{4}[A-Z]?)$")
+
+
+def _nvidia_catalog_model(model: str, vendor: str) -> str:
+    """Return the catalog model for an NVIDIA EEPROM product name (``MSN3700C`` -> ``SN3700C``); pass through otherwise."""
+    if vendor != "NVIDIA":
+        return model
+    m = _NVIDIA_PRODUCT_NAME_RE.match(model.strip())
+    return m.group(1) if m else model
+
+
 # Linux netlink-emitted interface names decorate VLAN / link-master
 # children with ``@<parent>`` (e.g. ``swp1.100@swp1``, ``vlan10@bridge``).
 # Operator-named interfaces never contain ``@`` — Linux netlink rejects
@@ -262,11 +276,12 @@ class CumulusDriver(_napalm_base.NetworkDriver):
         eeprom = _parse_decode_syseeprom(self.device.send_command("decode-syseeprom"))
         model = eeprom.get("product_name") or eeprom.get("part_number") or "Unknown"
         # Use the EEPROM vendor when present; NVIDIA is the default for ONIE/Cumulus hardware.
-        # ONIE EEPROMs spell the NVIDIA vendor inconsistently ("Nvidia"/"NVIDIA"); fold it to
-        # the NDX/DTL manufacturer name.
+        # ONIE EEPROMs name NVIDIA hardware inconsistently ("Nvidia", "NVIDIA", "Mellanox" on
+        # boards built before the acquisition); fold them to the NDX/DTL manufacturer name.
         vendor = eeprom.get("manufacturer") or "NVIDIA"
-        if vendor.lower() == "nvidia":
+        if vendor.strip().lower().startswith(("nvidia", "mellanox")):
             vendor = "NVIDIA"
+        model = _nvidia_catalog_model(model, vendor)
         # Prefer EEPROM serial; fall back to DMI sysfs (available on VMs without decode-syseeprom).
         serial_number = eeprom.get("serial_number") or ""
         if not serial_number:

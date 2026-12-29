@@ -1,0 +1,2 @@
+NAME: 1   DESCR: CBS350-24P-4G 24-Port Gigabit PoE Managed Switch   
+PID: CBS350-24P-4G   VID: V01   SN: PSN00000002

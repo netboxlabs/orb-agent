@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 func TestNewManufacturerLookup(t *testing.T) {
@@ -696,6 +696,28 @@ manufacturers:
 	assert.Equal(t, "Aruba", got)
 }
 
+func TestManufacturerResolver_UserOverridden(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "custom.yaml"), []byte(`
+manufacturers:
+  40310: Operator Cumulus
+  9: Cisco Systems
+`), 0o644))
+
+	builtin, err := NewManufacturerLookup()
+	require.NoError(t, err)
+	withUser, err := NewManufacturerResolver(builtin, dir, nil)
+	require.NoError(t, err)
+	bundledOnly, err := NewManufacturerResolver(builtin, "", nil)
+	require.NoError(t, err)
+
+	assert.True(t, withUser.UserOverridden("40310"), "a user file names the PEN")
+	assert.True(t, withUser.UserOverridden("9"), "a user entry counts even where a bundled file also names the PEN")
+	assert.False(t, withUser.UserOverridden("14823"), "a PEN only a bundled file names is not the user's choice")
+	assert.False(t, bundledOnly.UserOverridden("40310"), "without a user directory nothing is the user's choice")
+	assert.False(t, bundledOnly.UserOverridden("9"), "a bundled entry is not the user's choice")
+}
+
 func TestManufacturerResolver_FallsBackToBuiltin(t *testing.T) {
 	dir := t.TempDir()
 	builtin, err := NewManufacturerLookup()
@@ -800,12 +822,55 @@ func TestManufacturerResolver_CanonicalNDXOverrides(t *testing.T) {
 		"2":     "IBM",                // IBM
 		"31746": "Thales",             // Thales DIS (second PEN)
 		"3697":  "Quantum",            // Quantum Corporation (second PEN)
+		"33049": "NVIDIA",             // Mellanox Technologies
 	}
 	for pen, want := range cases {
 		got, err := resolver.GetManufacturer(pen)
 		require.NoErrorf(t, err, "PEN %s", pen)
 		assert.Equalf(t, want, got, "PEN %s", pen)
 	}
+}
+
+// MLNX-OS and Onyx report a MELLANOX-PRODUCTS-MIB product OID. It takes the
+// model of the NDX type that records that OID, else of the one NDX type named
+// like its MIB object (ignoring case and a leading part-number M); the rest
+// keep the MIB object name, so no family is given one ordering variant's name.
+func TestBundledMellanoxProductModels(t *testing.T) {
+	deviceLookup, err := LoadDeviceLookupExtensions("")
+	require.NoError(t, err)
+
+	const p = ".1.3.6.1.4.1.33049.1.1.1."
+	cases := map[string]string{
+		p + "2010": "SN2010", p + "3420": "SN3420",
+		// NDX models SN2100 and SN2700 twice, one record per NOS, and records
+		// the MLNX-OS sysObjectID on the Onyx one; SN2100 and SN2700 are the
+		// Cumulus records.
+		p + "2100": "MSN2100-CB2F", p + "2700": "MSN2700-CS2F",
+		p + "3700": "SN3700", p + "370013": "SN3700C", p + "4600": "SN4600", p + "460013": "SN4600C",
+		p + "4700": "SN4700", p + "7800": "SB7800", p + "6036": "SX6036",
+		p + "7700": "SB7700", p + "7780": "SB7780", p + "7880": "SB7880", p + "2410": "SN2410",
+		p + "8700": "QM8700", p + "9700": "QM9700",
+		// Families NDX holds only as ordering variants, and long-haul systems
+		// whose M is part of the product name, keep the MIB name.
+		p + "1024": "sx1024", p + "6012": "sx6012", p + "1036": "sx1036", p + "6000": "mtx6000",
+		// The 40GbE B variants are not the 100GbE SN2100 and SN2700.
+		p + "2101": "sn2100b", p + "2701": "sn2700b",
+		".1.3.6.1.4.1.33049.1.1.2.1": "ufmAppliance",
+		".1.3.6.1.4.1.33049.1.1.1":   "switchXFamily",
+	}
+	for oid, want := range cases {
+		got, err := deviceLookup.GetDeviceModel(oid, map[string]string{})
+		require.NoErrorf(t, err, "OID %s", oid)
+		assert.Equalf(t, want, got, "OID %s", oid)
+	}
+
+	data, err := lookupExtensionsData.ReadFile("lookup_extensions/mellanox.yaml")
+	require.NoError(t, err)
+	var file struct {
+		Devices map[string]string `yaml:"devices"`
+	}
+	require.NoError(t, yaml.Unmarshal(data, &file))
+	assert.Len(t, file.Devices, 62, "the four family nodes plus the MIB's 58 objects")
 }
 
 func TestDeviceLookup_GetDeviceModel_Static(t *testing.T) {
@@ -1517,19 +1582,20 @@ modules:
 	assert.Error(t, files[0].ModulesErr)
 }
 
-// A root merge can trip yaml's alias limit for the modules decode and not the
-// devices one, so the modules error must not be folded into a nil Err.
+// A merge under modules: can trip go-yaml's alias limit for the modules decode
+// and not the devices one, so the modules error must not be folded into a nil
+// Err.
 func TestDeviceLookup_ModulesAliasLimitIsReportedBesideReadableDevices(t *testing.T) {
 	keys := make([]string, 1500)
 	for i := range keys {
 		keys[i] = fmt.Sprintf("k%d: v", i)
 	}
 	var b strings.Builder
-	b.WriteString("base: &b {" + strings.Join(keys, ", ") + "}\n<<: *b\ndevices:\n")
+	b.WriteString("base: &b {" + strings.Join(keys, ", ") + "}\ndevices:\n")
 	for i := range 10 {
 		fmt.Fprintf(&b, "  \".1.3.6.1.4.1.99999.1.%d\": Model %d\n", i, i)
 	}
-	b.WriteString("modules:\n  \".1.3.6.1.4.1.99999.3.1.9.4.673\": PN-MPU-A\n")
+	b.WriteString("modules:\n  <<: *b\n  \".1.3.6.1.4.1.99999.3.1.9.4.673\": PN-MPU-A\n")
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "merged.yaml"), []byte(b.String()), 0o644))
 	lookup, err := LoadDeviceLookupExtensions(dir)
@@ -1539,7 +1605,7 @@ func TestDeviceLookup_ModulesAliasLimitIsReportedBesideReadableDevices(t *testin
 	require.Len(t, files, 1)
 	require.NoError(t, files[0].Err)
 	assert.Equal(t, 10, files[0].Entries)
-	assert.Error(t, files[0].ModulesErr)
+	assert.ErrorContains(t, files[0].ModulesErr, "excessive aliasing")
 }
 
 // A merge key beside a complex key inside modules: is a modules error, not a
@@ -1611,7 +1677,7 @@ func TestDeviceLookup_BrokenModulesSectionAppliesNoEntry(t *testing.T) {
 }
 
 // mergeBesideComplexKey is a merge key next to a mapping used as a key, which
-// gopkg.in/yaml.v3 panicked on.
+// go-yaml refuses.
 const mergeBesideComplexKey = "? {a: 1}\n: x\n<<: {k: v}\n"
 
 // indented nests a block under a section key.

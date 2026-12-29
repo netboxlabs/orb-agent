@@ -12,7 +12,7 @@ import (
 	"github.com/hashicorp/vault/api/auth/kubernetes"
 	"github.com/hashicorp/vault/api/auth/ldap"
 	"github.com/hashicorp/vault/api/auth/userpass"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/netboxlabs/orb-agent/agent/config"
 )
@@ -53,9 +53,16 @@ func newAuthentication(auth string, authArgs map[string]any) (authMethod, error)
 
 	// Unmarshal YAML into the auth structure
 	if err := yaml.Unmarshal(yamlData, authObj); err != nil {
-		var typeErr *yaml.TypeError
-		if errors.As(err, &typeErr) {
-			// yaml.v3 quotes a value it cannot decode, which can be a
+		var loadErrs *yaml.LoadErrors
+		if errors.As(err, &loadErrs) {
+			// go-yaml lists a missing field, which an auth method's own
+			// decode reports, as it lists a type error.
+			for _, e := range loadErrs.Errors {
+				if errors.Is(e, errMissingAuthArg) {
+					return nil, fmt.Errorf("failed to unmarshal '%s' auth_args: %s", auth, e.Message)
+				}
+			}
+			// go-yaml quotes a value it cannot decode, which can be a
 			// credential put in the wrong field: name the field and the type
 			// it takes instead.
 			return nil, fmt.Errorf("failed to unmarshal '%s' auth_args: %s", auth, mistypedArgs(authObj, authArgs))
@@ -65,6 +72,10 @@ func newAuthentication(auth string, authArgs map[string]any) (authMethod, error)
 
 	return authObj, nil
 }
+
+// errMissingAuthArg marks a field an auth method requires that auth_args
+// leaves out or empty. Its error names the field and quotes no value.
+var errMissingAuthArg = errors.New("missing required field")
 
 // mistypedArgs names each value of authArgs that does not decode into the
 // field of authObj it sets, by the field and the type it takes, never by the
@@ -126,7 +137,7 @@ func (a *AuthToken) UnmarshalYAML(value *yaml.Node) error {
 	}
 	*a = AuthToken(temp)
 	if a.Token == "" {
-		return fmt.Errorf("missing required field 'token'")
+		return fmt.Errorf("%w 'token'", errMissingAuthArg)
 	}
 	return nil
 }
@@ -157,10 +168,10 @@ func (a *AuthAppRole) UnmarshalYAML(value *yaml.Node) error {
 	}
 	*a = AuthAppRole(temp)
 	if a.RoleID == "" {
-		return fmt.Errorf("missing required field 'role_id'")
+		return fmt.Errorf("%w 'role_id'", errMissingAuthArg)
 	}
 	if a.SecretID == "" {
-		return fmt.Errorf("missing required field 'secret_id'")
+		return fmt.Errorf("%w 'secret_id'", errMissingAuthArg)
 	}
 	return nil
 }
@@ -203,10 +214,10 @@ func (a *AuthUserPass) UnmarshalYAML(value *yaml.Node) error {
 	}
 	*a = AuthUserPass(temp)
 	if a.Username == "" {
-		return fmt.Errorf("missing required field 'username'")
+		return fmt.Errorf("%w 'username'", errMissingAuthArg)
 	}
 	if a.Password == "" {
-		return fmt.Errorf("missing required field 'password'")
+		return fmt.Errorf("%w 'password'", errMissingAuthArg)
 	}
 	return nil
 }
@@ -247,7 +258,7 @@ func (a *AuthKubernetes) UnmarshalYAML(value *yaml.Node) error {
 	}
 	*a = AuthKubernetes(temp)
 	if a.Role == "" {
-		return fmt.Errorf("missing required field 'role'")
+		return fmt.Errorf("%w 'role'", errMissingAuthArg)
 	}
 	return nil
 }
@@ -289,10 +300,10 @@ func (a *AuthLDAP) UnmarshalYAML(value *yaml.Node) error {
 	}
 	*a = AuthLDAP(temp)
 	if a.Username == "" {
-		return fmt.Errorf("missing required field 'username'")
+		return fmt.Errorf("%w 'username'", errMissingAuthArg)
 	}
 	if a.Password == "" {
-		return fmt.Errorf("missing required field 'password'")
+		return fmt.Errorf("%w 'password'", errMissingAuthArg)
 	}
 	return nil
 }

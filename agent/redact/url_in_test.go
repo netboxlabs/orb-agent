@@ -26,6 +26,16 @@ func TestURLIn(t *testing.T) {
 			rawURL: "https://us%2Fer:pass@host/repo.git",
 			want:   `Get "https://********@host/repo.git/info/refs": connection refused`,
 		},
+		"with REDACTED for its password, as go-git's errors write it": {
+			text:   `unexpected requesting "https://user:REDACTED@host/repo.git/info/refs" status code: 500`,
+			rawURL: "https://user:pass@host/repo.git",
+			want:   `unexpected requesting "https://********@host/repo.git/info/refs" status code: 500`,
+		},
+		"with REDACTED for its password and the user escaped, as go-git's errors write it": {
+			text:   `unexpected requesting "https://us%2Fer:REDACTED@host/repo.git/info/refs" status code: 500`,
+			rawURL: "https://us%2Fer:pass@host/repo.git",
+			want:   `unexpected requesting "https://********@host/repo.git/info/refs" status code: 500`,
+		},
 		"quoted, as net/http's errors quote it": {
 			text:   `Get "https://a\"b:***@host/repo.git/info/refs": connection refused`,
 			rawURL: "https://a%22b:pass@host/repo.git",

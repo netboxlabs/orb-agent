@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // bodyWith builds a netprobe policy body with policy-level attributes and one
@@ -168,7 +168,7 @@ func yamlBody(t *testing.T, doc string) any {
 	return v
 }
 
-// yaml.v3 decodes a mapping with a key that is not a string as
+// go-yaml decodes a mapping with a key that is not a string as
 // map[any]any, so every level of the body is read through both shapes.
 func TestCheckAttributesYAMLNonStringKeys(t *testing.T) {
 	tests := []struct {
@@ -354,7 +354,7 @@ func TestCheckAttributesEveryHandlerLabel(t *testing.T) {
 	own := map[string][]string{
 		"dhcp":     {"client", "server"},
 		"dns":      {"direction", "lat", "lon", "geo_loc", "asn", "ecs", "qname", "port", "qtype", "rcode"},
-		"flow":     {"device", "device_interface", "lat", "lon", "conversation", "geo_loc", "asn", "ip", "port", "ip_port", "dscp", "ecn", "interface"},
+		"flow":     {"device", "device_interface", "lat", "lon", "conversation", "geo_loc", "asn", "ip", "port", "ip_port", "dscp", "ecn", "interface", "sampling_rate"},
 		"net":      {"direction", "lat", "lon", "geo_loc", "asn", "ipv4", "ipv6"},
 		"netprobe": {"target", "status_code", "rcode"},
 	}

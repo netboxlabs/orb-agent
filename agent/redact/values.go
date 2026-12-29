@@ -14,7 +14,7 @@ import (
 
 // longRun is the shortest head or tail of a value that Values masks on its
 // own. A backend that truncates a value it quotes keeps its head, its tail or
-// both (yaml.v3 the first 7 bytes of a string over 10; pydantic the first 25
+// both (go-yaml the first 7 bytes of a string over 10; pydantic the first 25
 // and the last 24), so only those count. A run from the middle of a value is
 // more likely the error's own words, and masking it would tell anyone who
 // knows the error's text that the value contains them; a head or tail shorter
@@ -336,15 +336,23 @@ func shortMasked(s string, from, to int, v string, w wording) bool {
 }
 
 // errorWordingPatterns match the wording of the errors a refusal can carry
-// that the agent can tell apart from a policy's values: yaml.v3's decode
-// errors. A type error is a line of its own, indented, that ends with a Go
-// type (submatch 1 is its wording), and its only value is the one it quotes
-// in backticks (submatch 2): the same words inside another message, or text
-// after the type on its line, as in a JSON body kept whole, are not the
-// decoder's, so the pattern does not match there and every short value in
-// them stays masked. yaml.v3 quotes at most 10 bytes of the value, as they
-// are, so a new line in them runs the type error on to the next line, and
-// two type errors are never one.
+// that the agent can tell apart from a policy's values: go-yaml's decode
+// errors, as v3 writes them (otlpinf is built on it) and as v4 does. Where a
+// pattern has submatches, the first is the wording and the second the value a
+// type error quotes in backticks, its only value. go-yaml quotes at most 10
+// bytes of the value, as they are.
+//
+// v3 writes a type error as a line of its own, indented, that ends with a Go
+// type: the same words inside another message, or text after the type on its
+// line, as in a JSON body kept whole, are not the decoder's, so the pattern
+// does not match there and every short value in them stays masked. A new line
+// in the value runs the type error on to the next line, and two type errors
+// are never one. v4 lists its errors on one line after its own words, each
+// after the last and "; ", and starts each with the line it is on or
+// "<unknown position>" (see listedTypeError). That start is wording wherever
+// it follows "; ", in a list or not: it quotes nothing, so all it leaves
+// unmasked is a value that is a piece of it, such as a line number, or a short
+// one that runs into it.
 //
 // And device-discovery's refusal of a field of the wrong type, missing or not
 // allowed: a list of pydantic's errors, each its message, the field and the
@@ -354,8 +362,10 @@ func shortMasked(s string, from, to int, v string, w wording) bool {
 // with any other message is not wording.
 var errorWordingPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`yaml: unmarshal errors:`),
+	regexp.MustCompile(`yaml: construct errors:`),
 	regexp.MustCompile(`yaml: line \d+: `),
-	regexp.MustCompile("(?m)^[ \\t]*(line \\d+: cannot unmarshal !!\\S+ (?:`((?s:.{0,10}))` )?into (?:[\\w.*\\[\\]]|interface \\{\\}|struct \\{\\})+)$"),
+	regexp.MustCompile("(?m)^[ \\t]*(line \\d+: cannot unmarshal !!\\S+ " + yamlQuoted + "into " + yamlGoType + ")$"),
+	regexp.MustCompile(yamlListed + "(" + yamlListedLine + ")"),
 	regexp.MustCompile(`map\[error:(?:` +
 		`Input should be a valid (?:integer|number|boolean|string|list|dictionary)` +
 		`(?:, (?:unable to parse string as (?:an integer|a number)|unable to interpret input|got a number with a fractional part))?` +
@@ -364,22 +374,71 @@ var errorWordingPatterns = []*regexp.Regexp{
 		`) field:\S+ type:\w+\]`),
 }
 
+// The pieces of go-yaml's type errors: the value one quotes, the Go type it
+// names, and in v4's list, what an error starts after and the line it starts
+// with.
+const (
+	yamlQuoted     = "(?:`((?s:.{0,10}))` )?"
+	yamlGoType     = "(?:[\\w.*\\[\\]]|interface \\{\\}|struct \\{\\})+"
+	yamlListed     = "(?:yaml: construct errors: |; )"
+	yamlListedLine = "(?:line \\d+|<unknown position>): "
+)
+
+// listedTypeError matches a type error in v4's list that the list ends with
+// or that the next error in it follows. The next error's start is part of the
+// match, so the search for the next type error starts where one ends (see
+// errorWording).
+var listedTypeError = regexp.MustCompile("(?m)" + yamlListed +
+	"(line \\d+: cannot construct !!\\S+ " + yamlQuoted + "into " + yamlGoType + ")" +
+	"(?:$|; " + yamlListedLine + ")")
+
+// errorWordingMarks holds text that every match of errorWordingPatterns and
+// listedTypeError contains, so a text with none of it, as most texts masked
+// are, is not searched.
+var errorWordingMarks = []string{"yaml: ", "line ", "<unknown position>: ", "map[error:"}
+
 // errorWording returns, for each byte of s, whether it is part of the
 // error's own wording, where nothing that is all wording is masked, nor a
 // short value with a byte in it: those words are the error's, not the
-// policy's.
+// policy's. No byte of a value a type error quotes is wording.
 func errorWording(s string) []bool {
 	wording := make([]bool, len(s))
-	for _, re := range errorWordingPatterns {
-		for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
-			from, to, slotFrom, slotTo := m[0], m[1], -1, -1
-			if len(m) == 6 {
-				from, to, slotFrom, slotTo = m[2], m[3], m[4], m[5]
+	if !slices.ContainsFunc(errorWordingMarks, func(mark string) bool { return strings.Contains(s, mark) }) {
+		return wording
+	}
+	var quoted []bool
+	mark := func(m []int, at int) {
+		from, to := m[0], m[1]
+		if len(m) >= 4 {
+			from, to = m[2], m[3]
+		}
+		for i := from; i < to; i++ {
+			wording[at+i] = true
+		}
+		if len(m) == 6 && m[4] >= 0 {
+			if quoted == nil {
+				quoted = make([]bool, len(s))
 			}
-			for i := from; i < to; i++ {
-				wording[i] = i < slotFrom || i >= slotTo
+			for i := m[4]; i < m[5]; i++ {
+				quoted[at+i] = true
 			}
 		}
+	}
+	for _, re := range errorWordingPatterns {
+		for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
+			mark(m, 0)
+		}
+	}
+	for at := 0; ; {
+		m := listedTypeError.FindStringSubmatchIndex(s[at:])
+		if m == nil {
+			break
+		}
+		mark(m, at)
+		at += m[3]
+	}
+	for i, q := range quoted {
+		wording[i] = wording[i] && !q
 	}
 	return wording
 }
@@ -529,7 +588,7 @@ func reversed(s string) []byte {
 }
 
 // splitHeads returns v's heads cut inside a character, as a backend quotes
-// them that cuts a value by bytes (yaml.v3 quotes a long value's first 7) and
+// them that cuts a value by bytes (go-yaml quotes a long value's first 7) and
 // answers in JSON: encoding/json replaces each byte of the cut character with
 // U+FFFD. Only cuts within v's first longRun bytes count: one further in
 // follows a head of longRun bytes or more, which mask masks on its own, and
@@ -575,14 +634,29 @@ func quotedForms(v string) []string {
 		add(strings.TrimSuffix(b.String(), "\n"))
 	}
 	for _, escapeSingle := range []bool{true, false} {
-		for _, keepUnassigned := range []bool{false, true} {
-			if repr := pythonRepr(v, escapeSingle, keepUnassigned); !slices.Contains(forms, repr) {
+		for _, py := range []pythonUnicode{pythonSameUnicode, pythonNewerUnicode, pythonOlderUnicode} {
+			if repr := pythonRepr(v, escapeSingle, py); !slices.Contains(forms, repr) {
 				forms = append(forms, repr)
 			}
 		}
 	}
 	return forms
 }
+
+// pythonUnicode is the Unicode version of the Python whose repr a form
+// matches, next to Go's tables.
+type pythonUnicode int
+
+const (
+	// pythonSameUnicode assigns the characters Go's tables assign.
+	pythonSameUnicode pythonUnicode = iota
+	// pythonNewerUnicode also assigns characters Go's tables don't yet, and
+	// prints them.
+	pythonNewerUnicode
+	// pythonOlderUnicode lacks the characters Unicode 17 added, Python 3.14's
+	// Unicode 16, and escapes them.
+	pythonOlderUnicode
+)
 
 // assigned are the categories of every character Go's Unicode tables assign:
 // unicode.C also holds the code points they don't, so its parts are named.
@@ -596,10 +670,11 @@ var assigned = []*unicode.RangeTable{unicode.L, unicode.M, unicode.N, unicode.P,
 // \r and \t by name, and a character it does not print by its code: \xNN,
 // \uNNNN or \UNNNNNNNN. Python prints what Go's unicode.IsPrint does, the
 // space alone among spaces, for the characters both their Unicode versions
-// assign. A newer Python prints characters Go's tables don't assign yet, which
-// keepUnassigned keeps as they are. A byte that is no UTF-8, which no Python
+// assign. py says which Python: a newer one prints characters Go's tables
+// don't assign yet, which it keeps as they are, and an older one escapes the
+// characters Unicode 17 added. A byte that is no UTF-8, which no Python
 // string holds, is kept.
-func pythonRepr(v string, escapeSingle, keepUnassigned bool) string {
+func pythonRepr(v string, escapeSingle bool, py pythonUnicode) string {
 	var b strings.Builder
 	for i, r := range v {
 		switch {
@@ -615,7 +690,8 @@ func pythonRepr(v string, escapeSingle, keepUnassigned bool) string {
 			b.WriteString(`\t`)
 		case r == utf8.RuneError && !strings.HasPrefix(v[i:], string(utf8.RuneError)):
 			b.WriteByte(v[i])
-		case unicode.IsPrint(r), keepUnassigned && !unicode.In(r, assigned...):
+		case unicode.IsPrint(r) && (py != pythonOlderUnicode || !unicode.Is(unicode17Added, r)),
+			py == pythonNewerUnicode && !unicode.In(r, assigned...):
 			b.WriteRune(r)
 		case r < 0x100:
 			fmt.Fprintf(&b, `\x%02x`, r)

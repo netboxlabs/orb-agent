@@ -70,9 +70,9 @@ SNMP discovery policies are broken down into two subsections: `config` and `scop
 |:---------:|:----:|:--------:|:-----------:|
 | schedule | cron format | no | Cron expression for scheduling (e.g., "*/5 * * * *"). A host a subnet or range scan finds is crawled right after that scan, then on the schedule. |
 | timeout | integer | no | Timeout for whole policy in seconds (defaults to 120). It also bounds each subnet or range scan, which probes 256 addresses at a time and waits up to `snmp_probe_timeout` for each. A scan that runs out of time still crawls the hosts it found, but the tail of a large range may never be probed, and the scan run is still reported as failed, with how many addresses it started probing. The agent warns when the policy is loaded if a range may not fit. |
-| snmp_timeout | integer | no | Timeout for SNMP operations in seconds for SNMP operations (defaults to 5) |
+| snmp_timeout | integer | no | Seconds to wait for each answer before a request is sent again or fails (defaults to 5). See [Walking the device](#walking-the-device). |
 | snmp_probe_timeout | integer | no | Timeout for SNMP probe operations in seconds (defaults to 1) |
-| retries | integer | no | Number of retries for SNMP operations (defaults to 0) |
+| retries | integer | no | How many times a request that gets no usable answer is sent again, from 0 to 10 (defaults to 3). Subnet and range probes always send once. See [Walking the device](#walking-the-device). |
 | lookup_extensions_dir | string | no | Directory containing device model lookup files |
 | defaults | map | no | Default values for entities (description, comments, tags, etc.) |
 | options | map | no | Per-policy behavior toggles (see [Options Parameters](#options-parameters)) |
@@ -82,7 +82,7 @@ SNMP discovery policies are broken down into two subsections: `config` and `scop
 |:---------:|:----:|:--------:|:-----------:|
 | create_unknown_vlans | bool | no | Emit a placeholder VLAN, named `VLAN<vid>`, for each VID the device does not name: one an interface references, or one its VLAN tables list without a name. Placeholders inherit attributes from `defaults.vlan` for stable matching. Defaults to `true`. Set `false` to emit no placeholders: those VLANs are skipped and left out of interface associations. The option does not affect VLANs the device names, including Cisco VTP names. |
 | discover_asset_tags | bool | no | When `true`, walks `ENTITY-MIB::entPhysicalAssetID` and populates each device's `asset_tag` from its chassis row — standalone devices get the chassis tag; each virtual-chassis member gets its own per-member tag. An operator-supplied `defaults.asset_tag` (literal or OID reference) always takes precedence on the target device. Values that are empty, non-printable, well-known placeholders (`UNKNOWN`, `N/A`, `None`, `0`, …), longer than NetBox's 50-character limit, or duplicated across chassis rows of the same target are skipped with a warning — `asset_tag` is unique in NetBox and is the highest-precedence device matcher, so a duplicated tag would merge two devices into one record. The same protection applies across targets of one policy: the first target to report a tag owns it for the lifetime of the policy, and other targets reporting the same value (vendor-cloned EEPROM data) are skipped with a warning. Defaults to `false` — the column is not even walked when off. |
-| discover_modules | string | no | Controls emission of `Module` / `ModuleBay` entities on modular chassis. One of `off` (default — no modules emitted, zero behaviour change), `linecards` (one Module per chassis slot — line cards and supervisors; PSU / fan recognised by the PID classifier but never emitted), or `full` (linecards plus one Module per transceiver sub-bay; interfaces are linked to the optic or line module holding them when the device populates `entAliasMappingTable`). Detection is vendor-neutral via `ENTITY-MIB::entPhysicalTable` — see the [supported platforms page](./supported_platforms.md#modules--modulebays). See [Modules / ModuleBays](#modules--modulebays) for the emission shape and current sub-bay rendering trade-off. |
+| discover_modules | string | no | Controls emission of `Module` / `ModuleBay` entities on modular chassis. One of `off` (default — no modules emitted, zero behaviour change), `linecards` (one Module per chassis slot — line cards and supervisors; PSU / fan recognised by the PID classifier but never emitted), or `full` (linecards plus one Module per transceiver sub-bay; interfaces are linked to the optic or line module holding them when the device populates `entAliasMappingTable`, and a port holding a transceiver is [typed as a cage](./interface.md#ports-holding-a-transceiver)). Detection is vendor-neutral via `ENTITY-MIB::entPhysicalTable` — see the [supported platforms page](./supported_platforms.md#modules--modulebays). See [Modules / ModuleBays](#modules--modulebays) for the emission shape and current sub-bay rendering trade-off. |
 | discover_vrfs | bool | no | When `true`, discovers VRFs from the device's VRF MIB tables and attaches them to the IP addresses of each VRF's member interfaces (matched by `ifIndex`). A discovered VRF takes precedence over the `vrf` / `vrf_ipv4` / `vrf_ipv6` defaults for those interfaces; other addresses keep the configured defaults. Defaults to `false` — the VRF tables are not even walked when off. See [VRFs](#vrfs) for the MIB tiers, route-distinguisher handling, and limitations. |
 | emit_prefixes | bool | no | Derive one `Prefix` entity per unique (network, VRF) from the discovered IP addresses, matching device-discovery's behavior. **Defaults to `true`** — set `false` to opt out. See [Prefixes](#prefixes). |
 | emit_host_prefixes | bool | no | Derive a `Prefix` from IPv4 `/32` and IPv6 `/128` addresses. **Defaults to `false`** (the opposite of `emit_prefixes`): a host prefix only restates the address, which is already emitted as an `IPAddress` entity unless `emit_ip_addresses` is `false`. Set `true` to derive them anyway, e.g. when loopback `/32`s are deliberately tracked as prefixes in NetBox. IPv6 link-local prefixes (`fe80::/10`) are never derived and are unaffected by this option. See [Prefixes](#prefixes). |
@@ -91,7 +91,7 @@ SNMP discovery policies are broken down into two subsections: `config` and `scop
 | emit_prefix_vlan | string | no | Associate a derived `Prefix` with the VLAN of the SVI-style interface the contributing address lives on. One of `off` (**default**) or `svi-name`. An unrecognized or misspelled value normalizes to `off` rather than erroring, so a typo disables the feature instead of writing a guess into NetBox. See [Prefixes](#prefixes). |
 | emit_lag_membership | bool | no | **Defaults to `true`.** Read link-aggregation membership from `IEEE8023-LAG-MIB::dot3adAggPortTable` and set `lag` on each member port to its aggregate interface. Set `false` to leave `lag` unset and skip the table walk. See [LAG membership](#lag-membership). |
 | emit_device_name | bool | no | **Defaults to `true`.** Set `false` to stop emitting `Device.name` (from `sysName`) on the matched device, so continual discovery under Assurance does not propose a hostname rename when `sysName` differs from the NetBox name. `sysName` is still walked; only the emitted field is suppressed. Intended for use with a target `netbox_id` / `metadata.source_match`. Takes effect only when the device is matchable by a field that also travels on its nested references — `source_match` (netbox_id) or `asset_tag`; if neither is present the name is kept and a warning is logged, to avoid emitting an unmatchable device. Matching by `serial` (not unique in NetBox) or `primary_ip` alone does **not** enable omission. Does not affect virtual-chassis member names. |
-| interface_name_source | string | no | Source for the NetBox interface **name**. One of `auto` (default — ifDescr preferred, ifName used when ifDescr is empty or looks like a hardware description; zero behaviour change), `ifname` (force SNMP `ifName`), or `ifdescr` (force `ifDescr`). Each forced mode falls back to the other field when its primary is empty for an interface. An unrecognized value is warned once and treated as `auto`. ⚠️ Changing this on an existing deployment renames interfaces — see [Interface Name Selection](./interface.md#interface-name-selection). |
+| interface_name_source | string | no | Source for the NetBox interface **name**. One of `auto` (default — ifDescr preferred, ifName used when ifDescr is empty or looks like a hardware description, or when interfaces would share one name; see [Interfaces that share a name](./interface.md#interfaces-that-share-a-name)), `ifname` (force SNMP `ifName`), or `ifdescr` (force `ifDescr`). Each forced mode falls back to the other field when its primary is empty for an interface. An unrecognized value is warned once and treated as `auto`. ⚠️ Changing this on an existing deployment renames interfaces — see [Interface Name Selection](./interface.md#interface-name-selection). |
 | propagate_defaults_to_prefix_scope | bool | no | When `true` AND no explicit `defaults.prefix.scope_*` is set, `defaults.site` cascades to the Prefix scope site and `defaults.location` to the scope location (location wins, carrying the site). A `location` read from an OID does not cascade, since its value is each device's own and a prefix can be shared by devices in different locations: the prefix takes the site. A `netbox_id` target with no site sends no scope that rests on the placeholder site (see `netbox_id`). Defaults to `false`. Any explicit `defaults.prefix.scope_*` skips the cascade wholesale. |
 
 #### Defaults Parameters
@@ -154,6 +154,7 @@ SNMP discovery policies are broken down into two subsections: `config` and `scop
 | ├─ group | string \| map | VLAN group. A bare name attaches every emitted VLAN to an `ipam.vlangroup` scoped to `defaults.site`. The map form takes `name` plus one optional scope: `scope_site`, `scope_site_group`, `scope_region` or `scope_location` (see the [VLAN group map](#vlan-group-map) below). In a per-target `override_defaults`, the group replaces the policy value as a whole |
 | ├─ tenant | string \| map | VLAN tenant, in the same form as the top-level `tenant` |
 | ├─ status | string | VLAN status override (`active`, `reserved`, `deprecated`). When unset, status is derived from `dot1qVlanStaticRowStatus`: `active(1)` → `active`, `notInService(2)` → `reserved`. |
+| ├─ names | map | Name sent for a VLAN ID whatever the device reports, for example `1: "default"`. See [VLAN names](#vlan-names) below. In a per-target `override_defaults`, the map replaces the policy's as a whole |
 
 ##### Tenant Map
 Every tenant default (the top-level `tenant`, `ip_address.tenant`, `prefix.tenant`, `vlan.tenant`, and a VRF map's `tenant`) accepts either a bare string (tenant name) or a map:
@@ -223,6 +224,26 @@ defaults:
 Only one `scope_*` may be set; a map with none behaves like the bare name. Rack and cluster scopes are not supported.
 
 **The group's VID ranges must cover every VLAN discovery sends into it.** NetBox refuses a VLAN whose VID is outside them, and Diode then rejects every interface change that references that VLAN. VLAN 1 is the usual case: most switches report it on many ports, so with ranges starting at 2 those interfaces are never created or updated. Widen the ranges in NetBox.
+
+##### VLAN Names
+
+Switches can report one VLAN under different names, for example VLAN 1 as `default` on one model and as `Default` or `DEFAULT_VLAN` on another. Diode finds the existing VLAN by its VLAN ID before its name, so each switch writes its own name back and the VLAN is renamed on every run. `vlan.names` sets the name sent for a VLAN ID, whatever the switch reports:
+
+```yaml
+defaults:
+  vlan:
+    names:
+      1: "default"
+```
+
+- Every policy that writes these VLANs needs the same map, and so does any other agent or backend that writes them: one without it writes the switch's name back. Policies in one YAML file can share one map through an anchor.
+- It renames only VLANs discovery already sends, the `VLAN<vid>` placeholder included, and adds none: with `create_unknown_vlans: false`, a VLAN the device does not name is still left out.
+- Interfaces and prefixes that reference the VLAN carry the configured name too.
+- Keys are VLAN IDs from 1 to 4094, such as `100` or `"100"`. Write them without a leading zero: YAML reads `0100` as the octal number 64, so `0100: servers` names VLAN 64.
+- Names are text of up to 64 characters, with no control characters; quote one YAML would read as a number or as true or false, such as `"0100"` or `"true"`. Two VLAN IDs cannot share a name, as NetBox allows a name only once in a VLAN group.
+- A policy with a key that is not a VLAN ID from 1 to 4094, or with a name that breaks these rules, is refused.
+- In a per-target `override_defaults`, a map replaces the policy's as a whole; an empty one leaves the policy's in place.
+- Give each VLAN ID a name no other VLAN in its group has. When the group has no VLAN with that ID, Diode looks the VLAN up by its name next, and would change the VLAN ID of the one that has it.
 
 ### Scope Section
 | Parameter | Type | Required | Description |
@@ -587,7 +608,7 @@ The master does still receive a serial in that case, taken from the lowest `entP
 
 ## LAG membership
 
-Link-aggregation membership is read from the standard `IEEE8023-LAG-MIB::dot3adAggPortTable` (`1.2.840.10006.300.43.1.2.1.1`), so it is vendor-neutral. Each row is indexed by the member port's `ifIndex` and names the aggregator by its `ifIndex`; both resolve to interfaces already discovered from `IF-MIB`, and the member's `Interface.lag` is set to the aggregate. `dot3adAggPortAttachedAggID` (the port's current attachment) is used where the agent publishes it; `dot3adAggPortSelectedAggID` stands in on agents that publish only the selection column. A value of `0` means the port is not attached and is ignored. Nothing is created: aggregate interfaces (`ae0`, `Port-channel1`, …) come from the interface walk as before and must be typed `lag` (`ifType` 161) for the reference to be set.
+Link-aggregation membership is read from the standard `IEEE8023-LAG-MIB::dot3adAggPortTable` (`1.2.840.10006.300.43.1.2.1.1`), so it is vendor-neutral. Each row is indexed by the member port's `ifIndex` and names the aggregator by its `ifIndex`; both resolve to interfaces already discovered from `IF-MIB`, and the member's `Interface.lag` is set to the aggregate. `dot3adAggPortAttachedAggID` (the port's current attachment) is used where the agent publishes it; `dot3adAggPortSelectedAggID` stands in on agents that publish only the selection column. A value of `0` means the port is not attached and is ignored. Nothing is created: aggregate interfaces (`ae0`, `Port-channel1`, …) come from the interface walk as before and must be typed `lag` for the reference to be set: reported as `ieee8023adLag` (`ifType` 161), or as `propVirtual` (`ifType` 53) under a LAG name such as `Port-channel1`, `ae0` or `Bundle-Ether1` (see [SNMP ifType Mappings](./interface.md#snmp-iftype-mappings)).
 
 **Junos logical units.** On Junos the aggregation port the MIB names is the logical unit (`xe-0/0/0.0`), not the physical port. NetBox does not allow a LAG parent on a virtual interface, so a member that is itself a subinterface is normalised to its physical parent by name — the same derivation used for `Interface.parent` — and the relationship is emitted once on the physical port: `xe-0/0/24.0 → ae120` and `xe-0/0/24.1876 → ae120` both become `xe-0/0/24 → ae120`. Platforms whose members are the physical ports themselves (Cisco, Arista, and most others) are used as-is.
 
@@ -642,7 +663,7 @@ Prefix entities are derived from the discovered IP addresses — the network of 
 
 ## Modules / ModuleBays
 
-When the `discover_modules` policy option is enabled, snmp-discovery emits NetBox `Module` and `ModuleBay` entities for each chassis slot reported in `ENTITY-MIB` `entPhysicalTable` (and, in `full` mode, for each transceiver sub-bay). Discovery is **vendor-neutral**: rows are selected by `entPhysicalClass` alone — `chassis(3)` anchors the device, `container(5)` rows become module bays, `module(9)` rows become modules — with PID-prefix classification used only to split modules into `supervisor` / `linecard` / `transceiver` / `psu` / `fan` types. The one exception is the built-in port module of fixed-configuration Cisco switches, described below. Any vendor that populates `entPhysicalTable` per ENTITY-MIB (RFC 6933) is supported; see the [supported platforms page](./supported_platforms.md#modules--modulebays) for the list known-tested. The option defaults to `off` so existing operators see zero behaviour change unless they explicitly opt in.
+When the `discover_modules` policy option is enabled, snmp-discovery emits NetBox `Module` and `ModuleBay` entities for each chassis slot reported in `ENTITY-MIB` `entPhysicalTable` (and, in `full` mode, for each transceiver sub-bay). Discovery is **vendor-neutral**: rows are selected by `entPhysicalClass` alone — `chassis(3)` anchors the device, `container(5)` rows become module bays, `module(9)` rows become modules — with PID-prefix classification used only to split modules into `supervisor` / `linecard` / `transceiver` / `psu` / `fan` types. There are two exceptions: the built-in port module of fixed-configuration Cisco switches, described below, and a transceiver nested inside another module whose part number has no optic prefix, which is recognised from its Cisco vendor type or its cage (see the PID classifier on the [supported platforms page](./supported_platforms.md#modules--modulebays)). Any vendor that populates `entPhysicalTable` per ENTITY-MIB (RFC 6933) is supported; see the [supported platforms page](./supported_platforms.md#modules--modulebays) for the list known-tested. The option defaults to `off` so existing operators see zero behaviour change unless they explicitly opt in.
 
 **Three modes:**
 
@@ -650,7 +671,7 @@ When the `discover_modules` policy option is enabled, snmp-discovery emits NetBo
 |---|---|
 | `off` *(default)* | No module / module-bay entities. Existing behaviour. |
 | `linecards` | One `ModuleBay` + `Module` per chassis slot (line cards, supervisors). PSU and fan modules are recognised by the PID classifier so they label correctly in metrics, but are **never** emitted as `Module` entities — useful when operators care about the slot inventory but not power/cooling FRUs. Transceiver sub-bays are skipped. |
-| `full` | `linecards` plus one extra `ModuleBay` + `Module` for every transceiver sub-bay reported by the device. Interfaces are linked to the optic or line module holding them when the device populates `entAliasMappingTable` (RFC 6933); see [Interface.Module routing](#modules--modulebays). |
+| `full` | `linecards` plus one extra `ModuleBay` + `Module` for every transceiver sub-bay reported by the device. Interfaces are linked to the optic or line module holding them when the device populates `entAliasMappingTable` (RFC 6933); see [Interface.Module routing](#modules--modulebays). A port holding a transceiver is [typed as a cage](./interface.md#ports-holding-a-transceiver), such as `10gbase-x-sfpp` rather than `10gbase-t`. |
 
 **Module type names.** A module's type is named by the first of these that gives a value:
 
@@ -692,6 +713,42 @@ silent or answering with something other than SNMP, fails the target, as it
 always did. An SNMP error status ends a table without failing it. The policy's
 `timeout` bounds the whole walk: once it expires, the walk stops at the next
 row and the target fails.
+
+A request that gets no usable answer, either none within `snmp_timeout` or
+one that cannot be decoded or authenticated, is sent again, up to `retries`
+times, so one lost datagram does not fail the target. An answer to any of
+the copies counts, so one request waits up to
+`snmp_timeout` × (`retries` + 1) in all, or until the policy's `timeout`
+expires if that comes first, and a device that never answers fails after
+that long. With a wrong community, or a wrong SNMPv3 user or key at
+`authNoPriv` or `authPriv`, the first request that carries the credentials is
+sent `retries` + 1 times before the target fails, and the device rejects each
+one. A wrong community gets no answer, so the target fails with
+`request timeout`; SNMPv3 fails sooner, with an authentication error, when
+the device reports each rejection.
+
+A target that fails with `request timeout (after N retries)`, where N is
+`retries`, got no usable answer to any of the N + 1 copies of one request:
+they were lost, the device ignored them, as it does with a wrong community,
+or it stopped answering for a while. The copies go out `snmp_timeout` apart,
+so the last leaves `snmp_timeout` × `retries` after the first. If `snmpwalk`
+with the policy's credentials works against the device from the agent's
+host, raise `retries`, `snmp_timeout` or both until that span outlasts the
+silence, and keep the total wait well under the policy's `timeout`, raising
+`timeout` if needed. For the same span, more retries with a shorter
+`snmp_timeout` resend a lost copy sooner, while a longer `snmp_timeout` sends
+fewer copies into a silence but makes each lost copy cost that long.
+For example, `snmp_timeout: 15` with `retries: 5` spreads 6 copies over 75
+seconds and waits up to 90 seconds for one request, so set `timeout` well
+above its default of 120 seconds.
+
+A crawl sends one request at a time, so every lost copy adds its
+`snmp_timeout` to the crawl, and every silence adds its length or more. A
+device that often loses requests or goes silent can then run out of the
+policy's `timeout` without any one request failing, and the target fails
+with `context deadline exceeded`. Raise `timeout` until the crawl fits: a
+shorter `snmp_timeout` makes each lost copy cost less, and more retries keep
+the span.
 
 ## Device Model Lookup
 
@@ -811,12 +868,16 @@ devices:
 
 Overrides are layered — a value from `lookup_extensions_dir` wins over a value from the bundled files, which wins over the raw IANA name. The built-in `manufacturers.yaml` remains IANA-sourced; renames are strictly opt-in via lookup-extension files.
 
+Cumulus Linux reports its own enterprise number, 40310, on every switch it runs on, whoever built the hardware. On those switches the agent also reads the chassis row's `entPhysicalMfgName` (`.1.3.6.1.2.1.47.1.1.1.1.12`), walked only when `sysObjectID` is under `1.3.6.1.4.1.40310`. When the value starts with Mellanox or NVIDIA, the manufacturer is `NVIDIA`, and so is the platform. Any other value, a blank one, or more than one chassis row keeps the IANA name. A manufacturer set in `defaults` or `override_defaults`, or a `manufacturers:` entry for 40310 in `lookup_extensions_dir`, wins over the chassis row. A platform set in the defaults keeps its name, under the `NVIDIA` manufacturer.
+
+NetBox matches a platform by manufacturer and name, so a device whose manufacturer changes this way, or with the bundled rename of enterprise 33049 to `NVIDIA`, moves to a new platform and new device and module types under `NVIDIA` on its next run, even when the platform name is pinned. Config contexts and config templates assigned to the old platform stop applying to it. The old platforms, types and manufacturer stay in NetBox. Remove by hand only the ones no device uses any more: on a fleet that also runs Cumulus Linux on other makers' switches, the `Cumulus Networks inc` rows are still in use. A manufacturer can't be deleted while platforms or types still use it.
+
 ### Override precedence
 
 When multiple sources can supply a device's `manufacturer`, `model`, or `platform`, the highest-priority non-empty value wins:
 
 1. Per-target `override_defaults.device.{model,manufacturer,platform}`, then the policy's `defaults.device.{model,manufacturer,platform}` (hard overrides). A model set here is carried by a stack's master and every member, and chassis rows never replace it. On a device that answers no `sysObjectID`, a model and manufacturer set here together are its device type.
 2. User `lookup_extensions_dir/*.yaml` (`manufacturers:` and `devices:` including dynamic refs). For the model, only an entry that changes or adds one counts, and a stack member's own chassis model (level 3) still wins over it, as it always has.
-3. The chassis row's `entPhysicalModelName` (model only). Every stack member takes any non-empty value. A standalone device of the product lines listed in [Device Model Lookup](#device-model-lookup) takes it unless it is empty, a placeholder, unprintable or over-long, or the device reports more than one chassis row, including rows refused as ambiguous or reporting no serial. A sole chassis row with no serial still names the model.
+3. The chassis row: its `entPhysicalModelName` for the model, and on Cumulus Linux its `entPhysicalMfgName` for the manufacturer. Every stack member takes any non-empty `entPhysicalModelName` as its model. A standalone device of the product lines listed in [Device Model Lookup](#device-model-lookup) takes it unless it is empty, a placeholder, unprintable or over-long, or the device reports more than one chassis row, including rows refused as ambiguous or reporting no serial. A sole chassis row with no serial still names the model. On a Cumulus Linux switch, the sole chassis row's `entPhysicalMfgName` decides whether the manufacturer is `NVIDIA` (see [Manufacturer overrides](#manufacturer-overrides)); it outranks the bundled files but not a `manufacturers:` entry of your own.
 4. Bundled `lookup_extensions/*.yaml` (`manufacturers:` and `devices:`)
 5. Raw IANA manufacturer name / raw `sysObjectID` model

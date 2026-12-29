@@ -1,0 +1,32 @@
+name: "Scan an unpacked binary"
+description: "Unpack a UPX-packed binary from an image and add Trivy's findings for it to the image scan's JSON report."
+inputs:
+  image:
+    description: "Image that holds the binary. It must be Alpine-based: its apk installs upx."
+    required: true
+  binary:
+    description: "Absolute path of the binary in the image."
+    required: true
+  report:
+    description: "Trivy JSON report of the image scan. The binary's findings are added to it."
+    required: true
+  cache-dir:
+    description: "Trivy cache with a vulnerability database, as trivy-action leaves it."
+    required: false
+    default: "${{ github.workspace }}/.cache/trivy"
+  ignorefile:
+    description: "Trivy ignore file, if any."
+    required: false
+    default: ""
+runs:
+  using: "composite"
+  steps:
+    - name: Scan the unpacked binary
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        BINARY: ${{ inputs.binary }}
+        REPORT: ${{ inputs.report }}
+        CACHE_DIR: ${{ inputs.cache-dir }}
+        IGNOREFILE: ${{ inputs.ignorefile }}
+      run: bash "$GITHUB_ACTION_PATH/scan-unpacked.sh"

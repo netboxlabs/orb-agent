@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/config"
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/data"
@@ -1638,8 +1638,8 @@ policies:
 	assert.Contains(t, err.Error(), "fulls")
 }
 
-// gopkg.in/yaml.v3 panicked on a merge key beside a mapping used as a key. In
-// a policy request that is a parse error, so the caller gets an answer.
+// A merge key beside a mapping used as a key is a parse error, so the request
+// gets an answer.
 func TestManager_ParsePolicies_MergeBesideComplexKeyIsAnError(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	manager, err := policy.NewManager(context.Background(), logger, nil, nil)
@@ -1648,7 +1648,7 @@ func TestManager_ParsePolicies_MergeBesideComplexKeyIsAnError(t *testing.T) {
 	require.NotPanics(t, func() {
 		_, err = manager.ParsePolicies([]byte("policies:\n  ? {a: 1}\n  : x\n  <<: {k: v}\n"))
 	})
-	assert.ErrorContains(t, err, "unhashable")
+	assert.ErrorContains(t, err, "as a map key")
 }
 
 // rackPolicy is a policy request with one target, its defaults and the
@@ -1729,6 +1729,54 @@ func TestManager_ParsePolicies_VlanInterfaceNamePrefix(t *testing.T) {
 			}
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
+func TestManager_ParsePolicies_VLANNames(t *testing.T) {
+	manager, err := policy.NewManager(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil)
+	require.NoError(t, err)
+	vlanNames := func(names any) map[string]any {
+		return map[string]any{"vlan": map[string]any{"names": names}}
+	}
+
+	for _, tt := range []struct {
+		name               string
+		defaults, override map[string]any
+		want               config.VLANNames
+		wantErr            string
+	}{
+		{name: "policy map", defaults: vlanNames(map[int]string{1: "default"}), want: config.VLANNames{1: "default"}},
+		// The agent re-encodes a policy from Fleet with string keys.
+		{name: "string keys", defaults: vlanNames(map[string]string{"1": "default"}), want: config.VLANNames{1: "default"}},
+		{
+			name:     "target map replaces the policy's",
+			defaults: vlanNames(map[int]string{1: "default", 20: "users"}),
+			override: vlanNames(map[int]string{1: "Default"}),
+			want:     config.VLANNames{1: "Default"},
+		},
+		{name: "invalid policy map", defaults: vlanNames(map[int]string{0: "none"}), wantErr: `vlan.names: "0" is not a VLAN ID (1-4094)`},
+		{
+			name:     "invalid target map",
+			defaults: vlanNames(map[int]string{1: "default"}),
+			override: vlanNames(map[int]string{2: " "}),
+			wantErr:  "vlan.names: VLAN 2 has no name",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			policies, err := manager.ParsePolicies(rackPolicy(t, "192.0.2.1", tt.defaults, tt.override))
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			p := policies["rack-policy"]
+			merged := p.Config.Defaults
+			if od := p.Scope.Targets[0].OverrideDefaults; od != nil {
+				merged = *config.MergeDefaults(&p.Config.Defaults, od)
+			}
+			assert.Equal(t, tt.want, merged.VLAN.Names)
 		})
 	}
 }
@@ -2029,7 +2077,7 @@ func TestManager_ParsePolicies_RackPlacementSameU(t *testing.T) {
 	}
 }
 
-// yaml.v3 refuses a bool for a number, and reads a scalar rack as its text.
+// go-yaml refuses a bool for a number, and reads a scalar rack as its text.
 func TestManager_ParsePolicies_RackPlacementScalarTypes(t *testing.T) {
 	manager, err := policy.NewManager(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil)
 	require.NoError(t, err)
@@ -2044,7 +2092,8 @@ func TestManager_ParsePolicies_RackPlacementScalarTypes(t *testing.T) {
 		_, err = manager.ParsePolicies(rackPolicy(t, "192.0.2.1", map[string]any{"rack": rack},
 			map[string]any{"position": 40, "face": "front"}))
 		require.Error(t, err, "rack %v", rack)
-		assert.Contains(t, err.Error(), `quote a numeric rack name, e.g. rack: "01"`)
+		// go-yaml names the line once, in front of the refusal.
+		assert.Regexp(t, `construct errors: line \d+: rack \S+ must be text; quote a numeric rack name, e\.g\. rack: "01"`, err.Error())
 	}
 
 	policies, err := manager.ParsePolicies(rackPolicy(t, "192.0.2.1", map[string]any{"rack": "01"},

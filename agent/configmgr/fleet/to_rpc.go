@@ -112,3 +112,21 @@ func (messaging *Messaging) sendAgentPoliciesRequest(ctx context.Context, orgID 
 
 	return nil
 }
+
+// sendBundleListRequest asks Fleet for the agent's bundle list after the
+// agent subscribed to its group topics. Fleet pushes a bundle assigned to a
+// group on the group topic, and that message is not kept for later
+// subscribers, so a push sent before the subscribe finished is lost. Asking
+// only once subscribed covers both orders: if the push went out first, the
+// assignment was already saved and Fleet's reply includes it; if this request
+// reached Fleet first, the agent was already subscribed when the push went out.
+func (messaging *Messaging) sendBundleListRequest(ctx context.Context, orgID string, agentID string, publishFunc func(ctx context.Context, topic string, payload []byte) error) {
+	requester, ok := messaging.filesManager.(bundleListRequester)
+	if !ok {
+		return
+	}
+	outbox := fmt.Sprintf("orgs/%s/agents/%s/outbox", orgID, agentID)
+	requester.RequestBundleList(ctx, func(ctx context.Context, payload []byte) error {
+		return publishFunc(ctx, outbox, payload)
+	})
+}

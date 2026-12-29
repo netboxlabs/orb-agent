@@ -101,7 +101,7 @@ func TestBridge_ZeroDataLoss_CredentialRotation(t *testing.T) {
 	}
 	assert.Empty(t, pub1.snapshot(), "nothing should be published before ready")
 
-	bridge.SetPublisher(pub1)
+	bridge.SetPublisher(withoutHealth(pub1))
 	bridge.SetIngestTopic(ingestTopic)
 	bridge.SetTelemetryTopic(telTopic)
 
@@ -179,7 +179,7 @@ func TestBridge_ZeroDataLoss_CredentialRotation(t *testing.T) {
 		// Then restore with a new publisher
 		newPub := &recordingPublisher{}
 		allPubs = append(allPubs, newPub)
-		bridge.SetPublisher(newPub)
+		bridge.SetPublisher(withoutHealth(newPub))
 		bridge.SetIngestTopic(ingestTopic)
 		bridge.SetTelemetryTopic(telTopic)
 		close(rotationDone)
@@ -290,7 +290,7 @@ func TestBridge_ZeroDataLoss_GRPCPath(t *testing.T) {
 	}
 
 	pub1 := &recordingPublisher{}
-	bridge.SetPublisher(pub1)
+	bridge.SetPublisher(withoutHealth(pub1))
 	bridge.SetIngestTopic(ingestTopic)
 	bridge.SetTelemetryTopic(telTopic)
 
@@ -315,7 +315,7 @@ func TestBridge_ZeroDataLoss_GRPCPath(t *testing.T) {
 	}
 
 	pub2 := &recordingPublisher{}
-	bridge.SetPublisher(pub2)
+	bridge.SetPublisher(withoutHealth(pub2))
 	bridge.SetIngestTopic(ingestTopic)
 	bridge.SetTelemetryTopic(telTopic)
 

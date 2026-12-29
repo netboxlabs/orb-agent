@@ -34,7 +34,8 @@ func (s *spyCollector) CollectTarget(_ context.Context, _ config.Target, _ *conf
 }
 
 // trapNames is what TrapNames returns, standing in for a profile set.
-func (s *spyCollector) TrapNames() map[string]string                            { return s.trapNames }
+func (s *spyCollector) TrapNames() map[string]string { return s.trapNames }
+
 func (s *spyCollector) ProfileAttribute(string) (name, profile string, ok bool) { return "", "", false }
 
 func (s *spyCollector) ForgetPolicy(name string) {

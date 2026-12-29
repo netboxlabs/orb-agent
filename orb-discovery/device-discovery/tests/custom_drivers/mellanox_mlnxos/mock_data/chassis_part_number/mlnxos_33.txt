@@ -1,0 +1,7 @@
+===================================================================================
+Module           Type             Part number      Serial Number    Asic revision
+===================================================================================
+CHASSIS          SX1036           MSX1036B-1SFR    MT0000X00011     N/A
+MGMT             SX1036           MSX1036B-1SFR    MT0000X00011     0
+FAN              SXX0XX_FAN       MSX60-FF         MT0000X00012     N/A
+PS1              SXX0XX_PS        MSX60-PF         MT0000X00013     N/A

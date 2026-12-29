@@ -25,6 +25,7 @@ from napalm.base.helpers import mac as normalize_mac
 from napalm.base.netmiko_helpers import netmiko_args
 from ntc_templates.parse import parse_output
 
+from custom_napalm._part_number import model_from_part_number
 from custom_napalm._vlan import (
     SwitchportInfo,
     classify_switchport,
@@ -376,6 +377,28 @@ def _chunked(seq: list, size: int):
         yield seq[i:i + size]
 
 
+# A running config opens by naming the product: "; J9727A Configuration Editor;
+# Created on release #WB.16.10.0010", on every generation from H.10 to 16.x. A
+# stack's names none ("; hpStack_WC Configuration Editor").
+_CONFIG_EDITOR_RE = re.compile(r"^;\s*(\S+)\s+Configuration Editor;", re.M)
+# HPE product numbers: J9727A, JL322A, R0M67A.
+_PRODUCT_NUMBER_RE = re.compile(r"(?=[A-Z0-9]*\d)[A-Z][A-Z0-9]{4}[A-Z]")
+
+
+def _procurve_chassis_part_number(running_config: str) -> str | None:
+    """
+    Return the product number the running config's header names, e.g. ``J9727A``.
+
+    None for a stack, whose header names no single product. Raises ValueError
+    when there is no Configuration Editor header: the config was not read.
+    """
+    m = _CONFIG_EDITOR_RE.search(running_config)
+    if m is None:
+        raise ValueError("show running-config has no Configuration Editor header")
+    token = m.group(1)
+    return token if _PRODUCT_NUMBER_RE.fullmatch(token) else None
+
+
 class ProcurveDriver(_napalm_base.NetworkDriver):
     """
     HP/Aruba ProCurve NAPALM driver (read-only subset for device-discovery).
@@ -422,6 +445,12 @@ class ProcurveDriver(_napalm_base.NetworkDriver):
     # NAPALM getters
     # ------------------------------------------------------------------
 
+    def _read_chassis_part_number(self) -> str | None:
+        """Return the product number the running config's header names, e.g. ``J9727A``."""
+        return _procurve_chassis_part_number(
+            self.device.send_command("show running-config", read_timeout=HEAVY_COMMAND_READ_TIMEOUT)
+        )
+
     def get_facts(self) -> dict:
         """Return general device facts."""
         hostname = os_version = serial_number = "Unknown"
@@ -455,16 +484,19 @@ class ProcurveDriver(_napalm_base.NetworkDriver):
             os_version = row.get("software_version") or "Unknown"
             serial_number = row.get("serial") or "Unknown"
 
-        # --- model: try the show system header first (real devices emit a banner
-        #     like "HP ProCurve Switch 2650" before the "Status and Counters" block),
-        #     then fall back to "show tech" which contains a "Name: <model>" line ---
+        # --- model: the product number the running config names (J4899B), which
+        #     catalog device types carry; else the show system banner real devices
+        #     print before the "Status and Counters" block ("HP ProCurve Switch
+        #     2650"); else the "Name: <model>" line of the heavy "show tech" ---
         header = raw_system.split("Status and Counters")[0]
         m = re.search(
             r"((?:HP\s+)?(?:ProCurve|Aruba)\s+(?:Switch\s+)?\S+)", header, re.IGNORECASE
         )
-        if m:
-            model = m.group(1).strip()
-        else:
+        model = model_from_part_number(
+            "hp_procurve", self.hostname, m.group(1).strip() if m else "", self._read_chassis_part_number
+        )
+        if not model:
+            model = "Unknown"
             raw_tech = self.device.send_command(
                 "show tech", read_timeout=HEAVY_COMMAND_READ_TIMEOUT
             )

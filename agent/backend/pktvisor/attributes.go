@@ -53,7 +53,7 @@ func reservedAttribute(name string) bool {
 var handlerLabels = map[string][]string{
 	"dhcp":     {"client", "server"},
 	"dns":      {"direction", "lat", "lon", "geo_loc", "asn", "ecs", "qname", "port", "qtype", "rcode"},
-	"flow":     {"device", "device_interface", "lat", "lon", "conversation", "geo_loc", "asn", "ip", "port", "ip_port", "dscp", "ecn", "interface"},
+	"flow":     {"device", "device_interface", "lat", "lon", "conversation", "geo_loc", "asn", "ip", "port", "ip_port", "dscp", "ecn", "interface", "sampling_rate"},
 	"net":      {"direction", "lat", "lon", "geo_loc", "asn", "ipv4", "ipv6"},
 	"netprobe": {"target", "status_code", "rcode"},
 }
@@ -284,7 +284,7 @@ func validateValue(key string, v any) error {
 	return nil
 }
 
-// asMap reads a decoded mapping. yaml.v3 decodes a mapping with a key that is
+// asMap reads a decoded mapping. go-yaml decodes a mapping with a key that is
 // not a string (101:, true:) as map[any]any, so both shapes are accepted, with
 // the keys written the way yaml.Marshal writes them to pktvisord.
 func asMap(v any) (map[string]any, bool) {

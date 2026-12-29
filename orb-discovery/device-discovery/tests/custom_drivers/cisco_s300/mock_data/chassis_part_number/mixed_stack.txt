@@ -1,0 +1,9 @@
+
+NAME: "1"   DESCR: "SG350X-24MP 24-Port Gigabit PoE Stackable Managed Switch"   
+PID: SG350X-24MP-K9   VID: V02   SN: PSN00000011   
+
+NAME: "2"   DESCR: "SG350X-48 48-Port Gigabit Stackable Managed Switch"   
+PID: SG350X-48-K9   VID: V02   SN: PSN00000012   
+
+NAME: "3"   DESCR: "SG350X-24 24-Port Gigabit Stackable Managed Switch"   
+PID: SG350X-24-K9   VID: V02   SN: PSN00000013   

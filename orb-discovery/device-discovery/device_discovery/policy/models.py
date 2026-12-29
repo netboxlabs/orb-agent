@@ -6,6 +6,7 @@ import ipaddress
 import logging
 import re
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
@@ -208,6 +209,71 @@ class VlanGroupParameters(BaseModel):
         return self
 
 
+# NetBox's limit on a VLAN name.
+_MAX_VLAN_NAME_LENGTH = 64
+
+
+def _vlan_names_key(key: object) -> int:
+    """Read a VLAN ID from an integer key or a decimal string key."""
+    bad = ValueError(f'"{key}" is not a VLAN ID (1-4094)')
+    if isinstance(key, bool):
+        raise bad
+    if isinstance(key, str):
+        if not (key.isascii() and key.isdigit()):
+            raise bad
+        key = int(key)
+    if not isinstance(key, int) or not 1 <= key <= 4094:
+        raise bad
+    return key
+
+
+def _vlan_names_value(vid: int, name: object) -> str:
+    """Return the trimmed name given to a VLAN ID, refusing one NetBox would not keep as written."""
+    if name is None:
+        raise ValueError(f"VLAN {vid} has no name")
+    if not isinstance(name, str):
+        raise ValueError(f"VLAN {vid}: the name must be text; quote it")
+    name = name.strip()
+    if not name:
+        raise ValueError(f"VLAN {vid} has no name")
+    if len(name) > _MAX_VLAN_NAME_LENGTH:
+        raise ValueError(f"VLAN {vid}: the name is longer than {_MAX_VLAN_NAME_LENGTH} characters")
+    if any(unicodedata.category(c) == "Cc" for c in name):
+        raise ValueError(f"VLAN {vid}: the name contains a control character")
+    return name
+
+
+def vlan_names(value: object) -> dict[int, str] | None:
+    """
+    Validate ``vlan.names``, the name sent for a VLAN ID whatever the device reports.
+
+    VLAN IDs are integers or decimal strings, the form the agent's re-encoded
+    Fleet policies use. A map NetBox would refuse, or that YAML read
+    differently than written, is refused: a name that is not text (``100:
+    0100`` reads as 64), empty, too long or holding a control character, a
+    VLAN ID written both as a number and as a string, or one name given to
+    two VLANs. An empty map is the same as none.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("expected a mapping of VLAN ID to name")
+    names: dict[int, str] = {}
+    for key, name in value.items():
+        vid = _vlan_names_key(key)
+        if vid in names:
+            raise ValueError(f"VLAN {vid} is named twice")
+        names[vid] = _vlan_names_value(vid, name)
+    named: dict[str, int] = {}
+    for vid in sorted(names):
+        if names[vid] in named:
+            raise ValueError(
+                f'VLAN {named[names[vid]]} and VLAN {vid} are both named "{names[vid]}"'
+            )
+        named[names[vid]] = vid
+    return names or None
+
+
 class VlanParameters(ObjectParameters):
     """Model for VLAN parameters."""
 
@@ -219,6 +285,15 @@ class VlanParameters(ObjectParameters):
         default=None, description="VLAN tenant, optional"
     )
     role: str | None = Field(default=None, description="VLAN role, optional")
+    names: dict[int, str] | None = Field(
+        default=None,
+        description="Name sent for a VLAN ID whatever the device reports, e.g. {1: 'default'}",
+    )
+
+    @field_validator("names", mode="before")
+    @classmethod
+    def _validate_names(cls, v: object) -> dict[int, str] | None:
+        return vlan_names(v)
 
 
 class IpamParameters(ObjectParameters):
@@ -574,7 +649,8 @@ def merge_override_defaults(base: Defaults, override: Defaults) -> Defaults:
 
     Fields merge recursively, except where an override names something else:
     ``vlan.group`` is replaced as a whole so a scope set on the policy cannot
-    leak into a group the override named without one, and a tenant or VRF the
+    leak into a group the override named without one, ``vlan.names`` is
+    replaced as a whole as other backends do, and a tenant or VRF the
     override names differently is replaced as a whole so it takes no group, rd
     or tenant from the policy's: another name or group is another tenant, and
     another name, rd or tenant another VRF. Naming the same one refines it.
@@ -585,6 +661,9 @@ def merge_override_defaults(base: Defaults, override: Defaults) -> Defaults:
     override_group = override_dump.get("vlan", {}).get("group")
     if override_group is not None:
         merged["vlan"]["group"] = override_group
+    override_names = override_dump.get("vlan", {}).get("names")
+    if override_names is not None:
+        merged["vlan"]["names"] = override_names
     if "tenant" in override_dump:
         merged["tenant"] = _merge_tenant(base_dump["tenant"], override_dump["tenant"])
     for block in ("ipaddress", "prefix", "vlan"):

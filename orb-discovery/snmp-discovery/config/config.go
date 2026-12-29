@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // VrfParameters mirrors device-discovery's VrfParameters: a polymorphic
@@ -420,6 +420,8 @@ type VLANDefaults struct {
 	Group       VLANGroupParameters `yaml:"group,omitempty"`
 	Tenant      TenantParameters    `yaml:"tenant,omitempty"`
 	Status      string              `yaml:"status,omitempty"`
+	// Names sets the name sent for a VLAN ID, whatever the device reports.
+	Names VLANNames `yaml:"names,omitempty"`
 }
 
 // Defaults represents the supported default values for a policy
@@ -460,8 +462,7 @@ type RackText string
 // reaches it: yaml leaves the field empty.
 func (r *RackText) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!str" {
-		return fmt.Errorf(`line %d: rack %s must be text; quote a numeric rack name, e.g. rack: "01"`,
-			node.Line, node.Value)
+		return fmt.Errorf(`rack %s must be text; quote a numeric rack name, e.g. rack: "01"`, node.Value)
 	}
 	*r = RackText(node.Value)
 	return nil
@@ -660,6 +661,9 @@ func MergeDefaults(policyDefaults, overrideDefaults *Defaults) *Defaults {
 	if overrideDefaults.VLAN.Status != "" {
 		merged.VLAN.Status = overrideDefaults.VLAN.Status
 	}
+	if len(overrideDefaults.VLAN.Names) > 0 {
+		merged.VLAN.Names = overrideDefaults.VLAN.Names
+	}
 
 	// Override InterfacePatterns if provided
 	if len(overrideDefaults.InterfacePatterns) > 0 {
@@ -689,7 +693,8 @@ const (
 
 // InterfaceNameSource* are the accepted values for
 // options.interface_name_source. Auto (the default) keeps the legacy
-// ifDescr-preferred heuristic.
+// ifDescr-preferred heuristic, and names interfaces that would share one
+// name by ifName.
 const (
 	InterfaceNameSourceAuto    = "auto"
 	InterfaceNameSourceIfName  = "ifname"
@@ -894,7 +899,7 @@ type PolicyConfig struct {
 	Timeout             int      `yaml:"timeout"`
 	SNMPTimeout         int      `yaml:"snmp_timeout"`
 	SNMPProbeTimeout    int      `yaml:"snmp_probe_timeout"`
-	Retries             int      `yaml:"retries"`
+	Retries             *int     `yaml:"retries"`
 	LookupExtensionsDir string   `yaml:"lookup_extensions_dir,omitempty"`
 	Options             Options  `yaml:"options,omitempty"`
 }
