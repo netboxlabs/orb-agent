@@ -516,6 +516,23 @@ func TestPortTablesInDoubt(t *testing.T) {
 	for _, table := range []string{ifSpeed, ifAlias, entDescr, sysContact, ".1.3.6.1.2.1.17.7.1.4.5.1.1"} {
 		cases["a table no port needs: "+table] = doubt{oids: without(device(one), table), inPart: []string{table}}
 	}
+	// Without a row in the tables a port needs, a row of another shows the MIB.
+	for mib, others := range map[string][]string{
+		entClass:   {entDescr, ".1.3.6.1.2.1.47.1.1.1.1.3", ".1.3.6.1.2.1.47.1.1.1.1.13", ".1.3.6.1.2.1.47.1.1.1.1.15", entAlias},
+		bridgePort: {".1.3.6.1.2.1.17.7.1.4.3.1.1", ".1.3.6.1.2.1.17.7.1.4.5.1.1"},
+	} {
+		for _, other := range others {
+			oids := without(device(one), entityMIB, bridgePort)
+			if mib == bridgePort {
+				oids = without(device(one), bridgePort)
+			} else {
+				oids[bridgePort+".1"] = mapping.Value{Value: "1"}
+			}
+			oids[other+".7"] = mapping.Value{Value: "x"}
+			cases["only a row of "+other] = doubt{oids: oids, want: []string{other, mib, other}}
+			cases["only a row of "+other+", and an error"] = doubt{oids: oids, inPart: []string{mib}, err: "an SNMP error ended " + mib + " before its first row"}
+		}
+	}
 	for _, group := range [][]string{interfaces, entities} {
 		for i, table := range group {
 			witness := group[0] // the first of the others
@@ -860,17 +877,22 @@ func TestQueryTargetPortTablesThatAlwaysFail(t *testing.T) {
 // table an SNMP error ended, and the first of each group ahead of its others.
 func TestPortTablesAreTablesOfTheCrawl(t *testing.T) {
 	w := &scriptedWalker{rowWalker: rowWalker{rows: swA()}}
-	r, _ := newNeighborRunner(t, neighborPolicy, w)
+	r, _ := newNeighborRunner(t, strings.Replace(neighborPolicy, "discover_cables: true", everyInventoryTable+"discover_cables: true", 1), w)
 	_, _, err := queryNeighbors(t, r)
 	require.NoError(t, err)
 	assert.Equal(t, []string{oidSysName, ".1.3.6.1.2.1.47.1.1.1.1.5", ".1.3.6.1.2.1.17.1.4.1.2", ".1.3.6.1.2.1.2.2.1.2"}, w.walked()[:4])
 	for _, g := range portTables {
 		assert.Subset(t, w.walked(), g.tables)
+		assert.Subset(t, w.walked(), g.others)
 		if g.inStack != "" {
 			assert.Contains(t, w.walked(), g.inStack)
 		}
 	}
 }
+
+// everyInventoryTable are the options the crawl needs to walk every table of the
+// inventory it knows.
+const everyInventoryTable = "discover_modules: full\n        discover_asset_tags: true\n        "
 
 // sharedAddress is an address more than one device answers: each SNMP session
 // reaches the next of them, and the last one from then on.
@@ -955,6 +977,50 @@ func TestQueryTargetNeighborsOfAnotherDeviceAreNotRead(t *testing.T) {
 	}
 }
 
+// A second read can reach the other device of a shared address. Rows the crawl
+// did not have are not this device's then, and it is left without cables. The
+// same rows settle the table, whoever gave them.
+func TestQueryTargetOfASharedAddressTakesNoRowsOfTheOtherDevice(t *testing.T) {
+	const ifName = ".1.3.6.1.2.1.31.1.1.1.1"
+	named := func(sysName string, ifNames int) map[string]snmp.PDU {
+		rows := lldpAgent(sysName, chassisA, ethernet1(hearsSwB), lldpPort{ifIndex: 2, name: "Ethernet2", mac: "00:00:5e:00:53:12"})
+		for i := 2; i > ifNames; i-- {
+			delete(rows, ifName+"."+strconv.Itoa(i))
+		}
+		return rows
+	}
+	for name, tc := range map[string]struct {
+		ifNames   int
+		wantError string // empty when the neighbors are read
+	}{
+		"the same rows": {ifNames: 1},
+		"one row more":  {ifNames: 2, wantError: "a second read of " + ifName + `: another device answered: .1.3.6.1.2.1.1.5.0 is "sw-b" after "sw-a"`},
+		"none of them":  {ifNames: 0, wantError: "a second read of " + ifName + `: another device answered: .1.3.6.1.2.1.1.5.0 is "sw-b" after "sw-a"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			crawled, other := named("sw-a", 1), named("sw-b", tc.ifNames)
+			w := &sharedAddress{devices: []map[string]snmp.PDU{crawled, other, other, other, crawled}}
+			logs := &lockedBuffer{}
+			r, _ := newPolicyRunner(t, neighborPolicy, w.dial, &recordingClient{}, jsonLogger(logs))
+			logs.Reset()
+
+			entities, read, err := queryNeighbors(t, r)
+			require.NoError(t, err)
+			requireDevice(t, entities, "sw-a")
+			records := recordsWithMessage(t, logs, neighborReadFailed)
+			if tc.wantError == "" {
+				require.NotNil(t, read)
+				assert.True(t, read.lldpRead)
+				assert.Empty(t, records)
+				return
+			}
+			assert.Nil(t, read)
+			require.Len(t, records, 1)
+			assert.Equal(t, tc.wantError, records[0]["error"])
+		})
+	}
+}
+
 // The crawl of an address two gateways share reaches one of them, and its
 // neighbor walk the other. The port the other one is heard on gets no cable to
 // the first, and the first one's own link still goes out when the far end's
@@ -1032,6 +1098,54 @@ func TestAnAddressTakenOverWhileItIsReadMakesNoWrongCable(t *testing.T) {
 	require.Equal(t, 4, cables, "two links, each from both ends")
 	for tables := range more - left + 1 {
 		read(t, int32(tables))
+	}
+}
+
+// Each session to a pair's address can reach either gateway. The crawl reads one
+// of them, but for the last row of a table its ports are known by, and the other
+// one has another card there. Whichever of them the second reads and the neighbor
+// walk reach, every cable sent is a link one of them has.
+func TestSessionsThatReachEitherDeviceMakeNoWrongCable(t *testing.T) {
+	links := map[[2]string]bool{}
+	var far []lldpPort
+	gateway := func(name, chassisMAC, card string) map[string]snmp.PDU {
+		var ports []lldpPort
+		for i, port := range []string{"GigabitEthernet1/1", card + "2/1"} {
+			n := len(far) + 1
+			farPort := fmt.Sprintf("Ethernet%d", n)
+			ports = append(ports, lldpPort{ifIndex: i + 1, name: port, mac: fmt.Sprintf("00:00:5e:00:53:1%d", n), hears: []lldpHeard{heard("sw-c", chassisC, farPort)}})
+			far = append(far, lldpPort{ifIndex: n, name: farPort, mac: fmt.Sprintf("00:00:5e:00:53:3%d", n), hears: []lldpHeard{heard(name, chassisMAC, port)}})
+			links[[2]string{name + "/" + port, "sw-c/" + farPort}] = true
+		}
+		return lldpAgent(name, chassisMAC, ports...)
+	}
+	pair := []map[string]snmp.PDU{gateway("gw-a", chassisA, "TenGigE"), gateway("gw-b", chassisB, "GigabitEthernet")}
+
+	const sessions = 5 // the crawl, three second reads and the neighbor walk
+	for _, table := range portTables[len(portTables)-1].tables {
+		t.Run(table, func(t *testing.T) {
+			for reached := range 1 << sessions {
+				var answers []map[string]snmp.PDU
+				for i := range sessions {
+					answers = append(answers, pair[reached>>i&1])
+				}
+				answers[0] = maps.Clone(answers[0])
+				delete(answers[0], table+".2")
+
+				lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostB: lldpAgent("sw-c", chassisC, far...)})
+				lab.agents.set(hostA, &sharedAddress{devices: answers})
+				lab.read(0)
+				lab.read(1)
+				lab.pause()
+				cables := cablesIn(lab.client.recorded()...)
+				for _, c := range cables {
+					assert.Contains(t, links, endNames(t, c), "sessions %0*b", sessions, reached)
+				}
+				if reached == 0 {
+					assert.Len(t, cables, 4, "two links, each from both ends")
+				}
+			}
+		})
 	}
 }
 
@@ -3197,6 +3311,67 @@ func TestAStackASecondReadShowsNeedsItsMap(t *testing.T) {
 		}
 		assert.Equal(t, round.want, got)
 	}
+}
+
+// A MIB that comes and goes may be away each time the crawl asks for a table a
+// port needs, and there for another table. Then a stack's ports are on no member
+// but the first, and a bridge port's number is read as an interface's: no cable
+// goes out. An agent that serves no more than that other table keeps its cable.
+func TestAMIBSeenInOneTableIsNotMissing(t *testing.T) {
+	stack := withChassis(lldpAgent("stack", chassisA,
+		lldpPort{ifIndex: 1, name: "Gi1/0/1", mac: "00:00:5e:00:53:11"},
+		lldpPort{ifIndex: 2, name: "Gi2/0/1", mac: "00:00:5e:00:53:12", hears: []lldpHeard{heard("sw-b", chassisB, "Ethernet1")}}),
+		"1", "1000")
+	name, alias := lldpID{subtype: neighbors.PortSubtypeInterfaceName, value: "Gi2/0/1"}, lldpID{subtype: neighbors.PortSubtypeInterfaceAlias, value: "uplink"}
+	// Port 1 has the number of its interface, and bridge port 2 is Gi1/0/12.
+	numbered := lldpAgent("stack", chassisA,
+		lldpPort{ifIndex: 1, name: "Gi1/0/1", mac: "00:00:5e:00:53:11"},
+		lldpPort{ifIndex: 2, name: "Gi2/0/1", mac: "00:00:5e:00:53:12", portID: alias, hears: []lldpHeard{heard("sw-b", chassisB, "Ethernet1")}},
+		lldpPort{ifIndex: 12, name: "Gi1/0/12", mac: "00:00:5e:00:53:1c"})
+	delete(numbered, oidLLDPLocal+"7.1.2.12")
+	delete(numbered, oidLLDPLocal+"7.1.3.12")
+	numbered[".1.3.6.1.2.1.17.1.4.1.2.1"] = snmp.PDU{Type: gosnmp.Integer, Value: 1}
+	numbered[".1.3.6.1.2.1.17.1.4.1.2.2"] = snmp.PDU{Type: gosnmp.Integer, Value: 12}
+
+	seen := 0
+	for i, mib := range []struct {
+		root string
+		rows map[string]snmp.PDU
+		port lldpID // as sw-b hears it
+	}{
+		{".1.3.6.1.2.1.47.", stack, name},
+		{".1.3.6.1.2.1.17.", numbered, alias},
+	} {
+		away := maps.Clone(mib.rows)
+		maps.DeleteFunc(away, func(oid string, _ snmp.PDU) bool { return strings.HasPrefix(oid, mib.root) })
+		for _, other := range portTables[i].others {
+			require.True(t, strings.HasPrefix(other, mib.root), other)
+			seen++
+			t.Run(other, func(t *testing.T) {
+				once := maps.Clone(away)
+				once[other+".2"] = snmp.PDU{Type: gosnmp.OctetString, Value: "2"}
+				for state, tc := range map[string]struct {
+					second map[string]snmp.PDU
+					want   int
+				}{
+					"away again":     {away, 0},
+					"back":           {mib.rows, 0},
+					"never has more": {once, 2},
+				} {
+					lab := newCableLab(t, cablePolicy("\n        "+strings.TrimSpace(everyInventoryTable), bothTargets), map[string]map[string]snmp.PDU{
+						hostA: nil,
+						hostB: lldpAgent("sw-b", chassisB, lldpPort{ifIndex: 1, name: "Ethernet1", mac: "00:00:5e:00:53:21", hears: []lldpHeard{{chassis: lldpID{value: chassisA}, port: mib.port, sysName: "stack"}}}),
+					})
+					lab.agents.set(hostA, &secondReadWalker{scriptedWalker: scriptedWalker{rowWalker: rowWalker{rows: once}}, second: (&rowWalker{rows: tc.second}).Walk})
+					lab.read(0)
+					lab.read(1)
+					lab.pause()
+					assert.Len(t, cablesIn(lab.client.recorded()...), tc.want, state)
+				}
+			})
+		}
+	}
+	assert.Equal(t, 7, seen, "tables tried")
 }
 
 // A port number of LLDP's is placed on no interface when two share the MAC its

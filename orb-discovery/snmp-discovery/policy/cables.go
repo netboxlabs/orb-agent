@@ -43,7 +43,8 @@ const (
 // number come from, grouped by what a row of them describes.
 var portTables = []struct {
 	tables  []string
-	inStack string // one more table, which matters only in a stack
+	inStack string   // one more table, which matters only in a stack
+	others  []string // the crawl's other tables of the MIB: a row of one tells that the agent serves it
 }{
 	{
 		tables: []string{
@@ -54,9 +55,20 @@ var portTables = []struct {
 			".1.3.6.1.2.1.47.1.1.1.1.11", // entPhysicalSerialNum
 		},
 		inStack: ".1.3.6.1.2.1.47.1.3.2.1.2", // entAliasMappingIdentifier
+		others: []string{
+			".1.3.6.1.2.1.47.1.1.1.1.2",  // entPhysicalDescr
+			".1.3.6.1.2.1.47.1.1.1.1.3",  // entPhysicalVendorType
+			".1.3.6.1.2.1.47.1.1.1.1.13", // entPhysicalModelName
+			".1.3.6.1.2.1.47.1.1.1.1.15", // entPhysicalAssetID
+			".1.3.6.1.2.1.47.1.3.2.1.2",  // entAliasMappingIdentifier
+		},
 	},
 	{
 		tables: []string{".1.3.6.1.2.1.17.1.4.1.2"}, // dot1dBasePortIfIndex
+		others: []string{
+			".1.3.6.1.2.1.17.7.1.4.3.1.1", // dot1qVlanStaticName
+			".1.3.6.1.2.1.17.7.1.4.5.1.1", // dot1qPvid
+		},
 	},
 	{
 		tables: []string{
@@ -97,8 +109,9 @@ type tableInDoubt struct {
 // group without a row the first table is, since the MIB may be back.
 //
 // Some tables never have a row, and a MIB that is gone has none. So one that has
-// some comes ahead of those and after them: read again, it tells that the MIB is
-// there. The error is set when a group has none after an SNMP error.
+// some, of the group or else of the MIB's others, comes ahead of those and after
+// them: read again, it tells that the MIB is there. The error is set when a group
+// has none after an SNMP error.
 func tablesInDoubt(oids mapping.ObjectIDValueMap, inPart, repeated []string) ([]tableInDoubt, error) {
 	var doubt []tableInDoubt
 	for _, g := range portTables {
@@ -123,7 +136,14 @@ func tablesInDoubt(oids mapping.ObjectIDValueMap, inPart, repeated []string) ([]
 		case withRows < 0 && errored != "":
 			return nil, fmt.Errorf("an SNMP error ended %s before its first row", errored)
 		case withRows < 0:
-			doubt = append(doubt, tableInDoubt{oid: g.tables[0], rows: rows[g.tables[0]]})
+			none := tableInDoubt{oid: g.tables[0], rows: rows[g.tables[0]]}
+			i := slices.IndexFunc(g.others, func(table string) bool { return len(rowsOf(oids, table)) > 0 })
+			if i < 0 {
+				doubt = append(doubt, none)
+				continue
+			}
+			some := tableInDoubt{oid: g.others[i], rows: rowsOf(oids, g.others[i])}
+			doubt = append(doubt, some, none, some)
 			continue
 		}
 
@@ -154,15 +174,12 @@ func tablesInDoubt(oids mapping.ObjectIDValueMap, inPart, repeated []string) ([]
 	return doubt, nil
 }
 
-// settledBy reports whether a second read tells the rows of the table: it gave
-// those of the crawl again, or more and got to the last row of the group. Then the
-// MIB is back, or interfaces came up during the crawl, as sessions do on an access
-// router at any time; some may be gone too. A row that changed may be another
-// interface's by now, and tells nothing.
+// settledBy reports whether a second read, which gave other rows than the crawl,
+// tells those of the table: it got to the last row of the group. Then the MIB is
+// back, or interfaces came up during the crawl, as sessions do on an access router
+// at any time; some may be gone too. A row that changed may be another interface's
+// by now, and tells nothing.
 func (t tableInDoubt) settledBy(again map[string]string) bool {
-	if maps.Equal(t.rows, again) {
-		return true
-	}
 	reached := false
 	for index, value := range again {
 		if crawled, ok := t.rows[index]; ok && crawled != value {
@@ -214,7 +231,14 @@ func (r *Runner) portsReadWhole(ctx context.Context, log *slog.Logger, host *snm
 				if err != nil {
 					return nil, fmt.Errorf("a second read of %s: %w", table.oid, err)
 				}
-				if !table.settledBy(rowsOf(rows, table.oid)) {
+				given := rowsOf(rows, table.oid)
+				if maps.Equal(table.rows, given) {
+					continue // nothing to add, whoever answered
+				}
+				if err := host.Changed(); err != nil {
+					return nil, fmt.Errorf("a second read of %s: %w", table.oid, err)
+				}
+				if !table.settledBy(given) {
 					return nil, fmt.Errorf("a second read of %s gave other rows", table.oid)
 				}
 				maps.Copy(again, rows)

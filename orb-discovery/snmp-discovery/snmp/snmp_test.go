@@ -1062,6 +1062,76 @@ func TestHostWalkTellsWhenItsFirstObjectChanged(t *testing.T) {
 	}
 }
 
+// A second read is a session of its own, which another device may answer. So it
+// ends with the object Walk read first too, and Changed tells of the last one.
+func TestHostWalkAgainTellsWhenTheFirstObjectChanged(t *testing.T) {
+	const name, table = ".1.3.6.1.2.1.1.5.0", ".1.3.6.1.2.1.2.2.1.2"
+	sysName := func(value string) map[string]snmp.PDU {
+		return map[string]snmp.PDU{name: {Value: value, Type: gosnmp.OctetString}}
+	}
+	timeout := errors.New("request timeout (after 0 retries)")
+	for _, tt := range []struct {
+		name     string
+		first    []string // none when the Walk had no first object
+		was, now map[string]snmp.PDU
+		err      error
+		changed  string
+	}{
+		{name: "the same value", first: []string{name}, was: sysName("sw-a"), now: sysName("sw-a")},
+		{name: "never a value", first: []string{name}},
+		{name: "another value", first: []string{name}, was: sysName("sw-a"), now: sysName("sw-b"), changed: `another device answered: .1.3.6.1.2.1.1.5.0 is "sw-b" after "sw-a"`},
+		{name: "no value any more", first: []string{name}, was: sysName("sw-a"), changed: `another device answered: .1.3.6.1.2.1.1.5.0 is "" after "sw-a"`},
+		{name: "a value only then", first: []string{name}, now: sysName("sw-b"), changed: `another device answered: .1.3.6.1.2.1.1.5.0 is "sw-b" after ""`},
+		{name: "no answer", first: []string{name}, was: sysName("sw-a"), err: timeout, changed: timeout.Error()},
+		{name: "a walk without a first object", was: sysName("sw-a"), now: sysName("sw-b")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var asked []string
+			record := func(args mock.Arguments) { asked = append(asked, args.String(0)) }
+			walker := &MockSNMP{}
+			walker.On("Connect").Return(nil)
+			walker.On("Close").Return(nil)
+			walker.On("Walk", table, 1).Run(record).Return(map[string]snmp.PDU{table + ".1": {Value: "Ethernet1", Type: gosnmp.OctetString, IdentifierSize: 1}}, nil)
+			reads := 1
+			if tt.first != nil {
+				reads = 2
+			}
+			walker.On("Walk", name, mock.Anything).Run(record).Return(tt.was, nil).Times(reads)
+			walker.On("Walk", name, mock.Anything).Run(record).Return(tt.now, tt.err).Once()
+			walker.On("Walk", name, mock.Anything).Run(record).Return(sysName("sw-c"), nil).Once()
+			walker.On("Walk", name, mock.Anything).Run(record).Return(tt.was, nil)
+			walker.On("Walk", ".1.3.6.1.2.1.1.4.0", 1).Return(map[string]snmp.PDU(nil), nil)
+			host := snmp.NewHost("192.0.2.1", 161, 1, time.Second, nil, slog.New(slog.DiscardHandler), func(_ string, _ uint16, _ int, _ time.Duration, _ *config.Authentication, _ *slog.Logger) (snmp.Walker, error) {
+				return walker, nil
+			})
+			ctx := snmp.WithEveryRow(t.Context())
+			_, err := host.Walk(ctx, map[string]int{name: 1, table: 1}, tt.first...)
+			require.NoError(t, err)
+			require.NoError(t, host.Changed())
+
+			asked = nil
+			again, err := host.WalkAgain(ctx, table, 1)
+			require.NoError(t, err)
+			assert.Equal(t, append([]string{table}, tt.first...), asked)
+			require.Len(t, again, 1, "the rows of the table alone")
+			assert.Equal(t, "Ethernet1", again[table+".1"].Value)
+			if tt.changed == "" {
+				assert.NoError(t, host.Changed())
+				return
+			}
+			assert.EqualError(t, host.Changed(), tt.changed)
+
+			// The next one reaches the first device again. What a WalkComplete
+			// read in between does not count.
+			_, err = host.WalkComplete(ctx, map[string]int{name: 1, ".1.3.6.1.2.1.1.4.0": 1})
+			require.NoError(t, err)
+			_, err = host.WalkAgain(ctx, table, 1)
+			require.NoError(t, err)
+			assert.NoError(t, host.Changed())
+		})
+	}
+}
+
 // A policy that stops waiting fails the walk at its last read as at any other.
 func TestHostWalkStoppedAtItsLastRead(t *testing.T) {
 	const name = ".1.3.6.1.2.1.1.5.0"
