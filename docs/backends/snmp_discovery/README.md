@@ -608,7 +608,7 @@ The master does still receive a serial in that case, taken from the lowest `entP
 
 **Member AssetTag is cleared.** Diode's highest-precedence matcher for `dcim.device` is `asset_tag` (unique). The master Device carries the policy `defaults.asset_tag` value if configured; member Devices have it explicitly cleared so multiple members do not collapse onto one NetBox row through a shared asset tag. Master / standalone AssetTag behaviour from `defaults.asset_tag` is unchanged. When the `discover_asset_tags` option is enabled, members instead receive their own per-row `entPhysicalAssetID` values — only the operator-supplied defaults tag is never replicated to members.
 
-**Orphaned member ports.** If a chassis row is dropped from the validated payload (empty serial, duplicate serial collapsed against a lower-id row, etc.) but the device still reports ports owned by that member, those interfaces are **skipped with a WARNING** rather than routed to master. Routing them to master would silently misattribute member-N ports to a different device — operators see the warning in logs and the missing port in NetBox, not a corrupted port→device mapping.
+**Orphaned member ports.** If a chassis row is dropped because another row has its serial or its member id, but the device still reports ports owned by that member, those interfaces are **skipped with a WARNING** rather than routed to master, as long as two members are left. Routing them to master would silently misattribute member-N ports to a different device — operators see the warning in logs and the missing port in NetBox, not a corrupted port→device mapping. The ports of a member with no row, or with a row that gives no serial, do go on the master: some platforms list a row without a serial for every unit a stack could have, and the ports of those units too. With fewer than two members left the target is sent as one device, with all the ports.
 
 ## LAG membership
 
@@ -815,17 +815,20 @@ stack member come from, and the one that maps bridge ports to interfaces
 with an SNMP error status is therefore sent again, up to `retries` times, and a
 table it still ends is logged as a warning. When the process that serves a MIB
 leaves the agent, its tables end early with no error at all. So a table of these
-is read again after the walk when it lacks the last row the others of its MIB
-have, when it has no rows, or when an error or a row given before ended it and
+is read again after the walk, in a session of its own, when it lacks the last row
+the others of its MIB have, or when an error or a row given before ended it and
 none of the others ended as it should. In a stack the table that maps its parts
-to its interfaces (`entAliasMappingTable`) always is. The same rows twice are
-what the device has, so an agent that ends a table at a repeated row every time
-keeps its cables. A second read that gets to that last row gives the rows the
-walk missed, and the device is sent with them. So a device whose interfaces come
-and go all the time, as sessions do on an access router, keeps its cables too.
-This needs rows in each table of the MIB, no error that ended one, a table that
-did not end at a repeated row, and no row that changed between the two reads. In
-any other case the device is sent without cables on that run.
+to its interfaces (`entAliasMappingTable`) always is. Of a MIB that gave no rows
+only the first table is, and none is when an error ended one of them. Many
+devices have no BRIDGE-MIB or no ENTITY-MIB: for each they get one more short
+session on every run. The same rows twice are what the device has, so an agent
+that ends a table at a repeated row every time keeps its cables. A second read
+that gets to that last row gives the rows the walk missed, and the device is sent
+with them. So a device whose interfaces come and go all the time, as sessions do
+on an access router, keeps its cables too. This needs rows in each table of the
+MIB, no error that ended one, a table that did not end at a repeated row, and no
+row that changed between the two reads. In any other case the device is sent
+without cables on that run.
 
 A stack that serves no ENTITY-MIB from before the walk until after it cannot be
 told from a single device: that run sends all its interfaces on one device, and
