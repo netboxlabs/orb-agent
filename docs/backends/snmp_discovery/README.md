@@ -642,7 +642,7 @@ Reading neighbors is one more SNMP session per device on each run, and that pass
 - its port ID is the name of one of that device's ports. When it is anything else, such as a MAC, a number or an alias, the far end must report the link too;
 - no other report puts either port somewhere else.
 
-So set each device's LLDP agent, where it lets you choose, to give a MAC as its chassis ID and interface names as its port IDs. [Supported platforms](./supported_platforms.md#cables) has what some devices send and how to set lldpd. When a link gets no cable, the log says why (see **The log line**), so a dry run shows which devices need a change.
+So set each device's LLDP agent, where it lets you choose, to give a MAC as its chassis ID and interface names as its port IDs. [Supported platforms](./supported_platforms.md#cables) has what some devices send and how to set lldpd. When a neighbor gets no cable, the log says why (see **The log line**), so a dry run shows which devices need a change. A link with LLDP off at one end is heard by neither, and the log says nothing of it.
 
 The cables go out when the policy's reads pause, with no scan or crawl of the policy under way and none started for five seconds. [The rules in full](#the-rules-in-full) are at the end of this section.
 
@@ -659,8 +659,9 @@ The cables go out when the policy's reads pause, with no scan or crawl of the po
 **Ports of a stack.** Each port of a stack goes on the device of its member, which `entAliasMappingTable` or the port's name tells (see [Switch stacks / Virtual Chassis](#switch-stacks--virtual-chassis)). A port whose member nothing tells goes on the stack's own device, the one with the stack's name, which is that of its first member. A cable sent to a port on another member's device would stay there, so a port that may be on the wrong one gets no cable until a read settles it: while a member is out, while a new one joins, or when the device does not serve what tells the member of a port. [The rules in full](#the-rules-in-full) have each case.
 
 - Start or edit a policy while its stacks are complete and answer. The first read of a stack has nothing to compare with, so it can send a cable to the wrong member's device. A few later reads can too; the rules in full name them.
-- Nothing needs doing when a member joins, goes out or comes back. The cables go out with the first read that settles where the ports are.
+- Nothing needs doing when a member joins, goes out or comes back, unless that gives the stack another first member for good. The cables go out with the first read that settles where the ports are.
 - When the `stack ports may be on another member's device` warning keeps coming for a stack that is complete, edit the policy or restart the agent. That can happen after a change that lasts, such as a member removed for good whose name another one takes.
+- When another member is the first for good, because the old one was removed or a new one has a lower number, the stack's own name goes to it: delete the old cables of both in NetBox, and the next run adds the new ones.
 
 **What it never does.** It never reads NetBox, moves a cable or removes one. If a port already has a cable to somewhere else, NetBox refuses the new one and keeps the old one; the refusal shows in Diode on every run. So after you move or unplug a cable, delete the old one in NetBox: the next run adds the new one. Sites that model patch panels should expect that refusal for links that run through a panel.
 
@@ -680,7 +681,7 @@ The agent's own log carries the same attributes in the agent's log format.
 |---|---|---|
 | `several_neighbors` | The port hears more than one neighbor. | Nothing when the port leads to a hub, an unmanaged switch or a virtual switch: the cables behind it cannot be told. When it is one host with two LLDP agents, keep the one that gives a MAC as its chassis ID. After a cable was moved, the next run settles it. |
 | `local_port_not_sent` | No cable goes to the port the neighbor was heard on, or nothing tells which port that is. | Nothing for a LAG, a VLAN interface or a port `interface_exclude_patterns` leaves out. On a stack, see **Ports of a stack**. Else have this device's LLDP agent give interface names as port IDs. |
-| `device_not_found` | The neighbor is no device of the policy, or one that was not read. | Add it to the policy. If it is there, see why its read failed. Nothing for a phone, or for a device that is not yours. |
+| `device_not_found` | The neighbor is no device of the policy, or one that was not read. | Add it to the policy. If it is there, see why its read failed, or do as for `device_not_proven`. Nothing for a phone, or for a device that is not yours. |
 | `chassis_id_mismatch` | The neighbor has the name of a device of the policy, but another chassis ID. | When it is another device, give it a name of its own, then add it to the policy: two devices of one name, site and tenant are one device in NetBox. When it is that one and this stays, have its LLDP agent give a MAC as its chassis ID. |
 | `device_ambiguous` | More than one device of the policy can be the neighbor. | List each device once, or give its entries the same site, tenant and `netbox_id`. When two devices give the same chassis MAC, as clones do, give each its own. |
 | `device_not_proven` | Nothing proves which device the neighbor is. | Have its LLDP agent give a MAC as its chassis ID and its `sysName` as its name, and let SNMP read its LLDP-MIB. |
