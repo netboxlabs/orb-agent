@@ -775,37 +775,41 @@ func TestASecondReadGivesTheCrawlItsRows(t *testing.T) {
 		rows[oidEntPhysical+column+".2"] = v
 	}
 	whole := &rowWalker{rows: rows}
+	sizes, cuts := map[string]int{}, map[string][]string{}
 	for _, g := range portTables {
-		for _, table := range g.tables {
-			t.Run(table, func(t *testing.T) {
-				cut := maps.Clone(rows)
-				delete(cut, table+".2")
-				w := &secondReadWalker{scriptedWalker: scriptedWalker{rowWalker: rowWalker{rows: cut}}, second: whole.Walk}
-				logs := &lockedBuffer{}
-				r, _ := newPolicyRunner(t, neighborPolicy, w.dial, &recordingClient{}, jsonLogger(logs))
-				logs.Reset()
-				sizes := map[string]int{}
-				for _, g := range portTables {
-					for i, table := range g.tables {
-						sizes[table] = i%2 + 1
-					}
-				}
-				crawl := func(dial snmp.ClientFactory) (*snmp.Host, mapping.ObjectIDValueMap) {
-					host := snmp.NewHost(hostA, 161, 0, time.Second, &config.Authentication{}, r.logger, dial)
-					oids, err := host.Walk(snmp.WithEveryRow(r.ctx), sizes)
-					require.NoError(t, err)
-					return host, oids
-				}
-				_, want := crawl((&scriptedWalker{rowWalker: *whole}).dial)
-				host, oids := crawl(w.dial)
-				require.NotEqual(t, want, oids)
-				ok, err := r.portsReadWhole(r.ctx, r.logger, host, sizes, oids)
-				require.NoError(t, err)
-				assert.True(t, ok)
-				assert.Equal(t, want, oids)
-				assert.Empty(t, recordsWithMessage(t, logs, neighborReadFailed))
-			})
+		for i, table := range g.tables {
+			sizes[table] = i%2 + 1
+			cuts[table] = []string{table}
+			if i > 0 {
+				cuts["all but one of each MIB"] = append(cuts["all but one of each MIB"], table)
+			}
 		}
+	}
+	for name, tables := range cuts {
+		t.Run(name, func(t *testing.T) {
+			cut := maps.Clone(rows)
+			for _, table := range tables {
+				delete(cut, table+".2")
+			}
+			w := &secondReadWalker{scriptedWalker: scriptedWalker{rowWalker: rowWalker{rows: cut}}, second: whole.Walk}
+			logs := &lockedBuffer{}
+			r, _ := newPolicyRunner(t, neighborPolicy, w.dial, &recordingClient{}, jsonLogger(logs))
+			logs.Reset()
+			crawl := func(dial snmp.ClientFactory) (*snmp.Host, mapping.ObjectIDValueMap) {
+				host := snmp.NewHost(hostA, 161, 0, time.Second, &config.Authentication{}, r.logger, dial)
+				oids, err := host.Walk(snmp.WithEveryRow(r.ctx), sizes)
+				require.NoError(t, err)
+				return host, oids
+			}
+			_, want := crawl((&scriptedWalker{rowWalker: *whole}).dial)
+			host, oids := crawl(w.dial)
+			require.NotEqual(t, want, oids)
+			ok, err := r.portsReadWhole(r.ctx, r.logger, host, sizes, oids)
+			require.NoError(t, err)
+			assert.True(t, ok)
+			assert.Equal(t, want, oids)
+			assert.Empty(t, recordsWithMessage(t, logs, neighborReadFailed))
+		})
 	}
 }
 
