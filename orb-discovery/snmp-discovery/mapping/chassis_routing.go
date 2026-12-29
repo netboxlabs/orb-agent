@@ -300,7 +300,7 @@ func StackPlacesFrom(entities []diode.Entity, oids ObjectIDValueMap, ifIndexByIf
 	}
 	mapped := false
 	for iface, ifIndex := range ifIndexByIface {
-		if _, inTable := router.routeIfIndex(ifIndex); inTable {
+		if id, inTable := router.routeIfIndex(ifIndex); inTable && isMember(id) {
 			mapped = true
 			continue
 		}

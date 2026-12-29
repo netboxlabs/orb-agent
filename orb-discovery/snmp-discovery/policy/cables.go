@@ -741,17 +741,7 @@ func (r *Runner) storeNeighbors(log *slog.Logger, key, runID string, entities []
 	if !ok {
 		return false
 	}
-	places := read.stack
-	view := stackView{numbers: map[string]int{}, chassis: map[int]string{}, unplaced: places.Unplaced, astray: places.Astray, unlisted: places.Unlisted}
-	for device, member := range places.Members {
-		number := member.Number
-		if member.First {
-			view.first, number = number, 0
-		}
-		view.numbers[mapping.DeviceKey(device)] = number
-		view.chassis[number] = member.Serial
-	}
-	if moved := r.stackPorts.hold(key, view, &rec); moved > 0 {
+	if moved := r.stackPorts.hold(key, stackViewOf(read.stack), &rec); moved > 0 {
 		log.Warn(portsMovedMsg, "ports", moved)
 	}
 	r.neighborStore.Hold(key, rec)

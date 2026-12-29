@@ -3256,6 +3256,8 @@ func TestAPortItsStackMapsLate(t *testing.T) {
 	empty := round{mapped: two, wires: links, want: []string{link1, link2}}
 	linked := round{mapped: three, wires: with(late, "Ethernet3"), want: []string{link1, link2, "core-2/" + late + " sw-b/Ethernet3"}}
 	early := round{mapped: two, wires: linked.wires, want: empty.want} // the read of the map came first
+	single := round{mapped: map[string]string{first: chassis1}, wires: wires{first: "Ethernet1"}, want: []string{link1}}
+	lost := round{wires: links, want: []string{link1}} // the map is gone
 	never := round{mapped: two, wires: linked.wires, want: []string{link1, link2, "core/" + late + " sw-b/Ethernet3"}}
 	alone := round{out: chassis1, mapped: three, wires: linked.wires}
 	noMap := round{wires: linked.wires, want: []string{link1, "core/" + second + " sw-b/Ethernet2", "core/" + late + " sw-b/Ethernet3"}}
@@ -3263,14 +3265,15 @@ func TestAPortItsStackMapsLate(t *testing.T) {
 	second2 := round{mapped: active2, wires: with(mgmt, "Ethernet9"), want: []string{link1, link2, "core-2/" + mgmt + " sw-b/Ethernet9"}}
 	restart1 := round{out: chassis1, mapped: active2, wires: second2.wires}
 	for name, rounds := range map[string][]round{
-		"an optic goes in":                        {empty, linked, alone, alone, linked},
-		"the link is up ahead of its row":         {empty, early, linked, alone, linked},
-		"the link is up ahead of its row at once": {early, linked, alone, linked},
-		"the link is up while a member is out":    {empty, alone, alone, linked},
-		"the map never has it":                    {early, never, never, empty, early, never},
-		"the stack maps no port":                  {noMap, noMap},
-		"another member is active":                {first1, second2, first1},
-		"the active member goes out":              {first1, restart1, second2, restart1, first1},
+		"an optic goes in":                         {empty, linked, alone, alone, linked},
+		"the link is up ahead of its row":          {empty, early, linked, alone, linked},
+		"the link is up ahead of its row at once":  {early, linked, alone, linked},
+		"the link is up while a member is out":     {empty, alone, alone, linked},
+		"the map never has it":                     {early, never, never, empty, early, never},
+		"the stack maps no port":                   {noMap, noMap},
+		"the first link of a member without a map": {single, lost, empty},
+		"another member is active":                 {first1, second2, first1},
+		"the active member goes out":               {first1, restart1, second2, restart1, first1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{})
@@ -3451,18 +3454,66 @@ func TestStackPortsHold(t *testing.T) {
 			{"core=1 core-2=2", "core 1/1, core 1/9?, core-2 2/1"},
 		},
 		"another stack, whose members swap numbers": {whole, {"sw=7 sw-2=8", "sw 1/1, sw-2 2/1"}, {"sw=8 sw-2=7", "sw 1/1, sw-2 2/1"}},
-		"a device alone": {{"st=1", "st 1/1"}, {"st=2", "st 2/1?"}, {"", "st 1/1?, st 2/1?"}},
+		// Two that share an address, such as a gateway's.
+		"another device answers now and then": {
+			whole,
+			{"gw=9", "gw 1/1, gw 2/1?"},
+			{"st=2", "-st 2/1, -st 2/2"},
+			{"", "sw 1/1?, sw 2/1?"},
+			{"st=2", "-st 2/1, -st 2/2"},
+			{"gw=9", "gw 1/1, gw 2/1?, ~gw 3/1^"},
+			whole,
+			{"gw=9", "gw 1/1, gw 2/1?, gw 3/1^"},
+		},
+		"another stack answers now and then": {whole, {"sw=7 sw-2=8", "sw 1/1, sw-2 2/1"}, second, {"sw=8", "-sw 2/1"}, whole},
+		// They all are on the stack's own device in every read, whichever chassis it is.
+		"a stack whose ports nothing puts on a member": {
+			{both, "st 1/1?, st 2/1?, st Vlan1"},
+			{"st=2", "st 2/1?, st 2/2?, st 3/1^"},
+			{"st#4=9", "st 4/1?"},
+			{both, "st 1/1?, st 2/1?, st 2/2?"},
+		},
+		"a stack whose first member is out when it puts a port on one": {
+			{both, "st A?, st B?"},
+			{"st=2", "-st B, -st C?"},
+			{both, "st A, st-2 B, st-2 C"},
+		},
+		"the first member out, and only a new port that nothing puts on a member": {whole, {"st=2", "-st A?"}, {"st=2", "-st A?"}, whole},
+		"a read that puts no port on a member": {
+			{both, "st A, st B?"},
+			{both, "st A?, st B?, ~st C?"},
+			{both, "st A?, st B?, st C?, st D?"},
+			{both, "st A, st B?, st C?, st E?"},
+			{both, "st A?, st B?, ~st F?, st Vlan1"},
+		},
+		"a device alone": {{"st=1", "st 1/1"}, {"st=2", "~st 2/1?"}, {"st=2", "st 2/1?"}, {"", "st 1/1?, st 2/1?"}},
 		"a chassis not known in the place of the first": {
 			whole,
-			{"st#2=9", "-st 2/1"},
-			{both, "st 1/1, st-2 2/1"},
-			{"st#2=9", "-st 2/1"},
-			{"st#2=8", "-st 2/1"},
-			{"st#2=8", "st 2/1"},
-			{"st#2=8", "st 2/1"},
-			{"st#2=9", "st 2/1"},
+			{"st#3=9", "-st 3/1"},
+			whole,
+			{"st#3=9", "-st 3/1"},
+			{"st#3=8", "-st 3/1"},
+			{"st#3=8", "st 3/1"},
+			{"st#3=8", "st 3/1"},
+			{"st#3=9", "st 3/1"},
 		},
-		"a chassis not known in the place of the first, and then no inventory": {whole, {"st#2=9", "-st 2/1"}, {"", "st 1/1?, -st 2/1?"}, whole},
+		"the second member replaced while the first is out": {
+			whole,
+			{"st#2=9", "-st 2/1"},
+			{"st#2=9", "-st 2/1, -st 2/2"},
+			{"st#2=9", "-st 2/1, -st 2/2"},
+			{"st=1 st-2=9", whole.ports},
+			{"st#2=9", "-st 2/1"},
+		},
+		"the second member replaced some reads after the first is out": {
+			whole,
+			{"st#2=2", "-st 2/1"},
+			{"st#2=2", "-st 2/1"},
+			{"st#2=9", "-st 2/1, -st 2/2"},
+			{"st#2=9", "st 2/1, st 2/2"},
+			{"st#2=9", "st 2/1, st 2/2"},
+		},
+		"a chassis not known in the place of the first, and then no inventory": {whole, {"st#3=9", "-st 3/1"}, {"", "st 1/1?, -st 2/1?"}, whole},
 		"a chassis not known in the place of the first, and another member is there": {
 			{all, "st 1/1, st-2 2/1, st-3 3/1"}, {"st#2=9 st-3=3", "-st 2/1, st-3 3/1"},
 		},
@@ -3494,6 +3545,14 @@ func TestStackPortsHold(t *testing.T) {
 			{both, "st 1/1, st-2 2/1, st 3/1^, ~st 3/2^*"},
 			{all, "st 1/1, st-2 2/1, st-3 3/1, st-3 3/2"},
 			{"st=1 st-3=3", "st 1/1, -st 2/1^, st-3 3/1, st-3 3/2"},
+		},
+		"a port of a member that is not listed, then of one it is not on": {
+			whole,
+			{both, "st 1/1, st-2 2/1, ~st 3/1^*"},
+			{all, "st 1/1, st-2 2/1, ~st 3/1!*"},
+			{both, "st 1/1, st-2 2/1, ~st 3/1^*"},
+			{all, "st 1/1, st-2 2/1, ~st 3/1!*"},
+			{all, "st 1/1, st-2 2/1, st 3/1!*"},
 		},
 		"a port of a member that is not listed, not in two reads in a row": {
 			whole,
@@ -3544,14 +3603,14 @@ func TestStackPortsHold(t *testing.T) {
 		"a port gone, then on another device":         {whole, {both, "st 1/1, st-2 2/2"}, {both, "st 1/1, st 2/1?, st-2 2/2"}},
 		"a port listed twice":                         {{both, "st 1/1, st A?, st-2 2/1"}, {both, "st 1/1, st A?, st A?, st-2 2/1"}},
 		"a port name each member has": {
-			{both, "st mgmt?, st-2 mgmt"},
-			{both, "st-2 mgmt, st mgmt?"},
+			{both, "st 1/1, st mgmt?, st-2 mgmt"},
+			{both, "st 1/1, st-2 mgmt, st mgmt?"},
 			{"st=2", "-st mgmt"},
-			{"st=1", "st mgmt"},
-			{both, "st mgmt, st-2 mgmt"},
-			{"st=1", "-st mgmt?"},
+			{"st=1", "st 1/1, st mgmt"},
+			{both, "st 1/1, st mgmt, st-2 mgmt"},
+			{"st=1", "st 1/1, -st mgmt?"},
 		},
-		"a port name each member has, and one more comes": {{both, "st mgmt?, st-2 mgmt"}, {all, "st mgmt?, st-2 mgmt, st-3 mgmt"}},
+		"a port name each member has, and one more comes": {{both, "st 1/1, st mgmt?, st-2 mgmt"}, {all, "st 1/1, st mgmt?, st-2 mgmt, st-3 mgmt"}},
 		"a VLAN interface on another device":              {{both, "st 1/1, st-2 2/1, st-2 Vlan1"}, {both, "st 1/1, st-2 2/1, st Vlan1?, st 1/2"}},
 		"a port without a name on one member":             {{both, "st 1/1, st unknown, st-2 2/1, st-2 unknown"}, {both, "st 1/1, st unknown?, st 1/2, st-2 2/1"}},
 		"a port named for another member, with no neighbor": {

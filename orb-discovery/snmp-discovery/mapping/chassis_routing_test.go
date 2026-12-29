@@ -340,6 +340,8 @@ func TestStackPlacesFrom(t *testing.T) {
 	maps.DeleteFunc(firstOut, func(oid string, _ Value) bool {
 		return strings.HasPrefix(oid, ".1.3.6.1.2.1.47.") && strings.HasSuffix(oid, ".1")
 	})
+	oneSerial := fixtureCisco3850TwoMemberStack() // which drops the second row, that the table still leads to
+	oneSerial[oidEntPhysicalSerialNum+"1000"] = oneSerial[oidEntPhysicalSerialNum+"1"]
 	noChassis := ObjectIDValueMap{".1.3.6.1.2.1.1.5.0": {Value: "sw"}}
 
 	names := []string{
@@ -369,6 +371,11 @@ func TestStackPlacesFrom(t *testing.T) {
 		},
 		"a device of one chassis": {
 			alone, true,
+			map[string]StackMember{"3850-stack": first},
+			without("FiftyGigE1/1/0/1", "Gi1/0/1", "1/2/2"), nil, slices.Concat(none, seconds),
+		},
+		"a stack that gives one serial number twice": {
+			oneSerial, true,
 			map[string]StackMember{"3850-stack": first},
 			without("FiftyGigE1/1/0/1", "Gi1/0/1", "1/2/2"), nil, slices.Concat(none, seconds),
 		},
