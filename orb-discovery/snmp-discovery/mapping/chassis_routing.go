@@ -267,13 +267,19 @@ type StackPlaces struct {
 	// another member, when the table does put interfaces of the stack on a
 	// member: some devices list a port there only while an optic is in it.
 	Astray map[string]bool
+	// Unlisted holds those of Unplaced whose names begin with the number of a
+	// member the read does not list. The ports of one that joins can be listed
+	// before its chassis is.
+	Unlisted map[string]bool
 }
 
 // StackMember is the member of a stack a device is.
 type StackMember struct {
-	// Number is the member's number, or 0 for the device that goes by the
-	// stack's own name, whichever member that is.
+	// Number is the member's number.
 	Number int
+	// First tells that it is the member with the lowest number of those the read
+	// lists, whose device goes by the stack's own name.
+	First bool
 	// Serial is the serial number of its chassis.
 	Serial string
 }
@@ -285,13 +291,9 @@ func StackPlacesFrom(entities []diode.Entity, oids ObjectIDValueMap, ifIndexByIf
 	router := newChassisRouter(inv, oids, log)
 	members := MemberDevicesFromEntities(entities, &inv)
 
-	places := StackPlaces{Members: map[*diode.Device]StackMember{}, Unplaced: map[string]bool{}, Astray: map[string]bool{}}
+	places := StackPlaces{Members: map[*diode.Device]StackMember{}, Unplaced: map[string]bool{}, Astray: map[string]bool{}, Unlisted: map[string]bool{}}
 	for i, m := range inv.Members {
-		number := m.ID
-		if i == 0 {
-			number = 0
-		}
-		places.Members[members[m.ID]] = StackMember{Number: number, Serial: m.Serial}
+		places.Members[members[m.ID]] = StackMember{Number: m.ID, First: i == 0, Serial: m.Serial}
 	}
 	isMember := func(id int) bool {
 		return slices.ContainsFunc(inv.Members, func(m ChassisMember) bool { return m.ID == id })
@@ -307,7 +309,11 @@ func StackPlacesFrom(entities []diode.Entity, oids ObjectIDValueMap, ifIndexByIf
 			continue
 		}
 		places.Unplaced[name] = true
-		if id := leadingNumber(name); isMember(id) && id != inv.Members[0].ID {
+		switch id := leadingNumber(name); {
+		case id == 0:
+		case !isMember(id):
+			places.Unlisted[name] = true
+		case id != inv.Members[0].ID:
 			places.Astray[name] = true
 		}
 	}
@@ -318,12 +324,13 @@ func StackPlacesFrom(entities []diode.Entity, oids ObjectIDValueMap, ifIndexByIf
 }
 
 // leadingNumber gives the number a port's name begins with, or 0: the 2 of
-// "FiftyGigE2/1/0/1", a name ParseMemberID does not read.
+// "FiftyGigE2/1/0/1" and of "2:1", names ParseMemberID does not read.
 func leadingNumber(ifName string) int {
-	head, _, cut := strings.Cut(ifName, "/")
-	if !cut {
+	end := strings.IndexAny(ifName, "/:")
+	if end < 0 {
 		return 0
 	}
+	head := ifName[:end]
 	n, _ := strconv.Atoi(head[len(strings.TrimRight(head, "0123456789")):])
 	return n
 }

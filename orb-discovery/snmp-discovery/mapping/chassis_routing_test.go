@@ -344,25 +344,35 @@ func TestStackPlacesFrom(t *testing.T) {
 
 	names := []string{
 		"FiftyGigE1/1/0/1", "FiftyGigE2/1/0/1", "mgmt", "Gi1/0/1", "Gi2/0/1", // a row, or a name that gives a member
-		"FiftyGigE2/1/0/2", "FiftyGigE2/1/0/9", "10GE2/0/1", "2/A1", "ge.2/1", // the number of the second
-		"FiftyGigE1/1/0/2", "FiftyGigE12/1/0/1", "FiftyGigE0/1", "Gi3/0/1", "FiftyGigE3/1/0/1", "Port 2", "Null0", "1/2/2", "x/2/1", "",
+		"FiftyGigE2/1/0/2", "FiftyGigE2/1/0/9", "10GE2/0/1", "2/A1", "ge.2/1", "2:5", "Port 2:6/1", // the number of the second
+		"FiftyGigE1/1/0/2", "FiftyGigE19/1/0/1", "FiftyGigE0/1", "Gi3/0/1", "FiftyGigE3/1/0/1", "3:5", "Port 2", "Port: 2", "Null0", "1/2/2", "1:5", "x/2/1", "",
 	}
-	second := names[5:10]
-	first, both := StackMember{0, "FCW2147L0K3"}, map[string]StackMember{"3850-stack": {0, "FCW2147L0K3"}, "3850-stack-2": {2, "FCW2147L0K4"}}
+	second, none := names[5:12], []string{"FiftyGigE19/1/0/1", "Gi3/0/1", "FiftyGigE3/1/0/1", "3:5"} // of the second member, and of no member
+	first := StackMember{1, true, "FCW2147L0K3"}
+	both := map[string]StackMember{"3850-stack": first, "3850-stack-2": {2, false, "FCW2147L0K4"}}
+	firsts, seconds := []string{"FiftyGigE1/1/0/1", "Gi1/0/1", "FiftyGigE1/1/0/2", "1/2/2", "1:5"}, append([]string{"FiftyGigE2/1/0/1", "Gi2/0/1"}, second...)
 	without := func(placed ...string) []string {
 		return slices.DeleteFunc(slices.Clone(names), func(n string) bool { return slices.Contains(placed, n) })
 	}
 	for name, tc := range map[string]struct {
-		oids             ObjectIDValueMap
-		rows             bool // of entAliasMappingTable
-		members          map[string]StackMember
-		unplaced, astray []string
+		oids                       ObjectIDValueMap
+		rows                       bool // of entAliasMappingTable
+		members                    map[string]StackMember
+		unplaced, astray, unlisted []string
 	}{
-		"a stack that maps some of its ports": {stack, true, both, without(append(slices.Clone(names[:5]), "1/2/2")...), second},
-		"a stack that maps none":              {stack, false, both, without("Gi1/0/1", "Gi2/0/1", "1/2/2"), nil},
-		"a stack without its first member":    {firstOut, true, map[string]StackMember{"3850-stack": {0, "FCW2147L0K4"}}, without("FiftyGigE2/1/0/1", "mgmt", "Gi2/0/1"), nil},
-		"a device of one chassis":             {alone, true, map[string]StackMember{"3850-stack": first}, without("FiftyGigE1/1/0/1", "Gi1/0/1", "1/2/2"), nil},
-		"a device that lists no chassis":      {noChassis, false, map[string]StackMember{}, names, nil},
+		"a stack that maps some of its ports": {stack, true, both, without(append(slices.Clone(names[:5]), "1/2/2")...), second, none},
+		"a stack that maps none":              {stack, false, both, without("Gi1/0/1", "Gi2/0/1", "1/2/2"), nil, none},
+		"a stack without its first member": {
+			firstOut, true,
+			map[string]StackMember{"3850-stack": {2, true, "FCW2147L0K4"}},
+			without("FiftyGigE2/1/0/1", "mgmt", "Gi2/0/1"), nil, slices.Concat(none, firsts),
+		},
+		"a device of one chassis": {
+			alone, true,
+			map[string]StackMember{"3850-stack": first},
+			without("FiftyGigE1/1/0/1", "Gi1/0/1", "1/2/2"), nil, slices.Concat(none, seconds),
+		},
+		"a device that lists no chassis": {noChassis, false, map[string]StackMember{}, names, nil, slices.Concat(none, firsts, seconds)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			oids := maps.Clone(tc.oids)
@@ -389,6 +399,7 @@ func TestStackPlacesFrom(t *testing.T) {
 			assert.Equal(t, tc.members, members)
 			assert.ElementsMatch(t, tc.unplaced, slices.Collect(maps.Keys(places.Unplaced)))
 			assert.ElementsMatch(t, tc.astray, slices.Collect(maps.Keys(places.Astray)))
+			assert.ElementsMatch(t, tc.unlisted, slices.Collect(maps.Keys(places.Unlisted)))
 			for iface := range ifIndexByIface {
 				if places.Unplaced[iface.GetName()] {
 					assert.Same(t, master, iface.Device, "%q", iface.GetName())

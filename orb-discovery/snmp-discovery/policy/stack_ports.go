@@ -8,47 +8,56 @@ import (
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/neighbors"
 )
 
-// stackPorts keeps, by store key, what a policy's reads told of each stack, to
-// know where NetBox has its ports.
+// stackPorts keeps, by store key, what a policy's reads told of each device that
+// lists a chassis, to know where NetBox has the ports of a stack.
 type stackPorts struct {
 	mu     sync.Mutex
 	stacks map[string]stackSeen
 }
 
 // stackSeen is what the reads of one stack told. It has the devices by the number
-// mapping.StackMember gives them, which stays when the stack gets another name.
+// of the member, which stays when the stack gets another name, and the one that
+// goes by the stack's own name by 0.
 type stackSeen struct {
 	names   []string         // its system name, as in neighbors.Record
 	id      *neighbors.ID    // the last chassis ID it gave of itself over LLDP, if any
 	chassis map[int]string   // the serial number of the chassis each device is
+	first   int              // the member number of the one with the stack's own name
+	taker   string           // the serial number of the chassis that took that name in the last read, if one did
 	on      map[string][]int // the devices each port name is on, sorted
-	heard   map[string]bool  // the ports astray that heard a neighbor in the last read
+	again   map[string]bool  // the ports that wait for one more read like the last
 }
 
 // stackView is what one read tells of a stack.
 type stackView struct {
-	numbers          map[string]int  // the number of each device of the record; one without a chassis has none
-	chassis          map[int]string  // as in stackSeen; one for a device with a chassis that is no stack
-	unplaced, astray map[string]bool // port names, as in mapping.StackPlaces
+	numbers map[string]int // the number of each device of the record; one without a chassis has none
+	chassis map[int]string // as in stackSeen; one for a device with a chassis that is no stack
+	first   int            // the member number of the one with the stack's own name
+	// Port names, as in mapping.StackPlaces.
+	unplaced, astray, unlisted map[string]bool
 }
 
 // hold keeps cables off the ports of rec that may be on another member than this
 // read puts them on. It returns how many there are, not counting those that only
-// wait for an optic.
+// wait for the next read.
 //
 // A read lists the members it finds, and the first of them goes by the stack's
 // own name. So while a member is out, a device can be another one than its name
-// says. Its serial number tells, and then no cable goes to any of its ports.
+// says. Its serial number tells, and then no cable goes to any of its ports. A
+// chassis no read listed before may be another member too, when it takes the
+// stack's own name with another number than the one before it had. If the next
+// read has it there as well, it is the one that goes by that name now.
 //
 // A port that nothing puts on a member is on the stack's own device. When an
 // earlier read had it on another one, it still is there: this read lacks what
 // tells the members of ports, and a port no read gave before may be another
-// member's too. A port astray may only have no optic, and then hears no neighbor.
-// When it hears one in two reads in a row that lack nothing, the device never
-// tells its member.
+// member's too. Two kinds of port wait for two reads in a row that lack nothing.
+// One astray may only have no optic, so both reads must hear a neighbor on it.
+// One no read gave before, named for a member the read does not list, may be
+// that of a member that joins.
 func (s *stackPorts) hold(key string, view stackView, rec *neighbors.Record) (moved int) {
 	endsCables := func(f neighbors.Interface) bool { return neighbors.CanCable(f.Type) && !f.HearsOnly }
-	now := stackSeen{names: rec.Names, id: rec.ChassisID, chassis: maps.Clone(view.chassis), on: map[string][]int{}, heard: map[string]bool{}}
+	now := stackSeen{names: rec.Names, id: rec.ChassisID, chassis: maps.Clone(view.chassis), first: view.first, on: map[string][]int{}, again: map[string]bool{}}
 	for _, f := range rec.Interfaces {
 		if device := view.numbers[f.Device]; endsCables(f) && !slices.Contains(now.on[f.Name], device) {
 			now.on[f.Name] = append(now.on[f.Name], device)
@@ -65,7 +74,7 @@ func (s *stackPorts) hold(key string, view stackView, rec *neighbors.Record) (mo
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	was, seen := s.stacks[key]
-	if !seen && len(view.chassis) < 2 {
+	if !seen && len(view.chassis) == 0 {
 		return 0
 	}
 
@@ -82,9 +91,14 @@ func (s *stackPorts) hold(key string, view stackView, rec *neighbors.Record) (mo
 	if now.id == nil {
 		now.id = was.id
 	}
+	own := view.chassis[0]
+	taken := out && own != "" && own != was.taker && view.first != was.first // the stack's own name
+	if taken {
+		now.taker = own
+	}
 	borrowed := func(device int) bool { // the name of another member
 		serial, before := view.chassis[device], was.chassis[device]
-		return out && known[serial] && before != "" && before != serial
+		return before != "" && (out && known[serial] && serial != before || device == 0 && taken)
 	}
 
 	isNew := func(device int) bool { return was.chassis[device] == "" }
@@ -104,16 +118,15 @@ func (s *stackPorts) hold(key string, view stackView, rec *neighbors.Record) (mo
 		if !endsCables(*f) {
 			continue
 		}
+		unseen := was.on != nil && was.on[f.Name] == nil
 		switch {
 		case borrowed(view.numbers[f.Device]), misread(f.Name):
 			moved++
-		case view.astray[f.Name]:
-			now.heard[f.Name] = hears[f.Name] && !lacking
-			if now.heard[f.Name] && was.heard[f.Name] {
+		case view.astray[f.Name], unseen && view.unlisted[f.Name], unseen && lacking && view.unplaced[f.Name]:
+			now.again[f.Name] = !lacking && (hears[f.Name] || !view.astray[f.Name])
+			if now.again[f.Name] && was.again[f.Name] {
 				continue
 			}
-		case lacking && view.unplaced[f.Name] && was.on[f.Name] == nil:
-			moved++
 		default:
 			continue
 		}
@@ -125,6 +138,9 @@ func (s *stackPorts) hold(key string, view stackView, rec *neighbors.Record) (mo
 		if borrowed(device) {
 			delete(now.chassis, device)
 		}
+	}
+	if now.chassis[0] == "" {
+		now.first = was.first
 	}
 	settled := serials(now.chassis)
 	for device, serial := range was.chassis {
