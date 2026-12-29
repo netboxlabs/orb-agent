@@ -111,6 +111,7 @@ type Host struct {
 	ClientFactory  ClientFactory
 	inPart         []string
 	repeated       []string
+	changed        error
 }
 
 // NewHost creates a new Host. logger names the target: Walk's lines and its
@@ -134,8 +135,14 @@ func (s *Host) InPart() []string { return s.inPart }
 // Repeated gives the tables Walk ended at a repeated OID.
 func (s *Host) Repeated() []string { return s.repeated }
 
+// Changed tells when the first object Walk read, under WithEveryRow, was not the
+// same at its end, or could not be read then: another device may have answered
+// for a part of the walk.
+func (s *Host) Changed() error { return s.changed }
+
 // Walk walks the SNMP host. It reads the tables in no order, except that those
-// of first come ahead of the others.
+// of first come ahead of the others. Under WithEveryRow it ends by reading the
+// very first, a single object, once more (see Changed).
 func (s *Host) Walk(ctx context.Context, objectIDs map[string]int, first ...string) (mapping.ObjectIDValueMap, error) {
 	s.logger.Info("scanning")
 	order := make([]string, 0, len(objectIDs))
@@ -148,6 +155,9 @@ func (s *Host) Walk(ctx context.Context, objectIDs map[string]int, first ...stri
 		if !slices.Contains(first, objectID) {
 			order = append(order, objectID)
 		}
+	}
+	if EveryRow(ctx) && len(first) > 0 && order[0] == first[0] {
+		order = append(order, first[0])
 	}
 	return s.walk(ctx, objectIDs, order, ErrWalkTruncated, ErrWalkRepeated, ErrWalkErrored)
 }
@@ -199,18 +209,23 @@ func (s *Host) walk(ctx context.Context, objectIDs map[string]int, order []strin
 	// discovered device.
 	output := make(mapping.ObjectIDValueMap)
 	var before, last string // the last two tables that had a row
-	for _, objectID := range order {
+	for i, objectID := range order {
 		if err := ctx.Err(); err != nil {
 			// The policy stopped waiting: no further table is started.
 			return nil, err
 		}
 		pdu, err := snmpClient.Walk(ctx, objectID, objectIDs[objectID])
 		switch {
-		case err == nil:
-		case ctx.Err() != nil:
+		case err != nil && ctx.Err() != nil:
 			// The policy's timeout ended the walk: nothing more is owed to
 			// this target, and the runner has stopped waiting for it.
 			return nil, err
+		case i > 0 && objectID == order[0]:
+			// Walk reads it twice. Every table is read by now, so the second
+			// time fails nothing.
+			s.changed = changedFrom(output[objectID].Value, objectID, pdu, err)
+			return output, nil
+		case err == nil:
 		case endedAt(err, ErrWalkTruncated):
 			s.logger.Warn("table walk truncated at the row cap; keeping what was collected", "object_id", objectID, "rows", len(pdu))
 		case endedAt(err, ErrWalkRepeated):
@@ -254,6 +269,23 @@ func (s *Host) walk(ctx context.Context, objectIDs map[string]int, order []strin
 		return nil, err
 	}
 	return output, nil
+}
+
+// changedFrom compares an object read again with the value it gave before.
+func changedFrom(was, objectID string, again map[string]PDU, err error) error {
+	if err != nil {
+		return err
+	}
+	var is mapping.Value
+	if pdu, ok := again[objectID]; ok {
+		if is, err = MapPDU(pdu); err != nil {
+			return err
+		}
+	}
+	if is.Value != was {
+		return fmt.Errorf("another device answered: %s is %q after %q", objectID, is.Value, was)
+	}
+	return nil
 }
 
 // MapPDU maps a PDU to a mapping.Value

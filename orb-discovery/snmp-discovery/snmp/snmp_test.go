@@ -1003,6 +1003,83 @@ func TestHostWalkReadsTheseTablesFirst(t *testing.T) {
 	assert.Equal(t, []string{".1.3.6.1.2.1.23", ".1.3.6.1.2.1.7"}, asked[:2])
 }
 
+// Under WithEveryRow, Walk reads the very first object it is told to read once
+// more at its end. Changed tells when that gave another value, none or no
+// answer. What Walk returns is what it read before.
+func TestHostWalkTellsWhenItsFirstObjectChanged(t *testing.T) {
+	const name, table = ".1.3.6.1.2.1.1.5.0", ".1.3.6.1.2.1.2.2.1.2"
+	sysName := func(value string) map[string]snmp.PDU {
+		return map[string]snmp.PDU{name: {Value: value, Type: gosnmp.OctetString}}
+	}
+	timeout := errors.New("request timeout (after 0 retries)")
+	twice := []string{name, table, name}
+	for _, tt := range []struct {
+		name     string
+		first    []string
+		once     bool // not under WithEveryRow
+		was, now map[string]snmp.PDU
+		err      error
+		asked    []string
+		changed  string
+	}{
+		{name: "the same value", first: []string{name}, was: sysName("sw-a"), now: sysName("sw-a"), asked: twice},
+		{name: "another value", first: []string{name}, was: sysName("sw-a"), now: sysName("sw-b"), asked: twice, changed: `another device answered: .1.3.6.1.2.1.1.5.0 is "sw-b" after "sw-a"`},
+		{name: "no value any more", first: []string{name}, was: sysName("sw-a"), asked: twice, changed: `another device answered: .1.3.6.1.2.1.1.5.0 is "" after "sw-a"`},
+		{name: "a value only then", first: []string{name}, now: sysName("sw-b"), asked: twice, changed: `another device answered: .1.3.6.1.2.1.1.5.0 is "sw-b" after ""`},
+		{name: "never a value", first: []string{name}, asked: twice},
+		{name: "no answer", first: []string{name}, was: sysName("sw-a"), err: timeout, asked: twice, changed: timeout.Error()},
+		{name: "a walk that keeps what an agent gives", first: []string{name}, once: true, was: sysName("sw-a"), now: sysName("sw-b"), asked: []string{name, table}},
+		{name: "a first object it is not to walk", first: []string{".1.3.6.1.2.1.1.9.0", name}, was: sysName("sw-a"), now: sysName("sw-b"), asked: []string{name, table}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var asked []string
+			record := func(args mock.Arguments) { asked = append(asked, args.String(0)) }
+			walker := &MockSNMP{}
+			walker.On("Connect").Return(nil)
+			walker.On("Close").Return(nil)
+			walker.On("Walk", name, 1).Run(record).Return(tt.was, nil).Once()
+			walker.On("Walk", name, 1).Run(record).Return(tt.now, tt.err)
+			walker.On("Walk", table, 1).Run(record).Return(map[string]snmp.PDU{table + ".1": {Value: "Ethernet1", Type: gosnmp.OctetString}}, nil)
+			host := snmp.NewHost("192.0.2.1", 161, 1, time.Second, nil, slog.New(slog.DiscardHandler), func(_ string, _ uint16, _ int, _ time.Duration, _ *config.Authentication, _ *slog.Logger) (snmp.Walker, error) {
+				return walker, nil
+			})
+			ctx := snmp.WithEveryRow(t.Context())
+			if tt.once {
+				ctx = t.Context()
+			}
+			rows, err := host.Walk(ctx, map[string]int{name: 1, table: 1}, tt.first...)
+			require.NoError(t, err)
+			assert.Equal(t, "Ethernet1", rows[table+".1"].Value)
+			was, _ := tt.was[name].Value.(string)
+			assert.Equal(t, was, rows[name].Value)
+			assert.Equal(t, tt.asked, asked)
+			if tt.changed == "" {
+				assert.NoError(t, host.Changed())
+			} else {
+				assert.EqualError(t, host.Changed(), tt.changed)
+			}
+		})
+	}
+}
+
+// A policy that stops waiting fails the walk at its last read as at any other.
+func TestHostWalkStoppedAtItsLastRead(t *testing.T) {
+	const name = ".1.3.6.1.2.1.1.5.0"
+	ctx, stop := context.WithCancel(snmp.WithEveryRow(t.Context()))
+	defer stop()
+	walker := &MockSNMP{}
+	walker.On("Connect").Return(nil)
+	walker.On("Close").Return(nil)
+	walker.On("Walk", name, 1).Return(map[string]snmp.PDU{name: {Value: "sw-a", Type: gosnmp.OctetString}}, nil).Once()
+	walker.On("Walk", name, 1).Run(func(mock.Arguments) { stop() }).Return(map[string]snmp.PDU(nil), context.Canceled)
+	host := snmp.NewHost("192.0.2.1", 161, 1, time.Second, nil, slog.New(slog.DiscardHandler), func(_ string, _ uint16, _ int, _ time.Duration, _ *config.Authentication, _ *slog.Logger) (snmp.Walker, error) {
+		return walker, nil
+	})
+	_, err := host.Walk(ctx, map[string]int{name: 1}, name)
+	require.ErrorIs(t, err, context.Canceled)
+	walker.AssertNumberOfCalls(t, "Walk", 2)
+}
+
 // WalkComplete reads its tables in the order of their object IDs, so its caller
 // knows which one it read last.
 func TestHostWalkCompleteReadsItsTablesInOrder(t *testing.T) {

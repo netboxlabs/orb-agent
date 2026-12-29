@@ -863,7 +863,7 @@ func TestPortTablesAreTablesOfTheCrawl(t *testing.T) {
 	r, _ := newNeighborRunner(t, neighborPolicy, w)
 	_, _, err := queryNeighbors(t, r)
 	require.NoError(t, err)
-	assert.Equal(t, []string{".1.3.6.1.2.1.47.1.1.1.1.5", ".1.3.6.1.2.1.17.1.4.1.2", ".1.3.6.1.2.1.2.2.1.2"}, w.walked()[:3])
+	assert.Equal(t, []string{oidSysName, ".1.3.6.1.2.1.47.1.1.1.1.5", ".1.3.6.1.2.1.17.1.4.1.2", ".1.3.6.1.2.1.2.2.1.2"}, w.walked()[:4])
 	for _, g := range portTables {
 		assert.Subset(t, w.walked(), g.tables)
 		if g.inStack != "" {
@@ -992,6 +992,70 @@ func TestASharedAddressMakesNoWrongCable(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+// An address passes from gw-a to gw-b while it is read, after each of the
+// tables in turn. The names of one gateway's ports and what the other one hears
+// make no cable: every one sent is a link one of them has.
+func TestAnAddressTakenOverWhileItIsReadMakesNoWrongCable(t *testing.T) {
+	links := map[[2]string]bool{}
+	var far []lldpPort
+	gateway := func(name, chassisMAC, card string) map[string]snmp.PDU {
+		var ports []lldpPort
+		for i := 1; i <= 2; i++ {
+			n := len(far) + 1
+			port, farPort := fmt.Sprintf("%s1/%d", card, i), fmt.Sprintf("Ethernet%d", n)
+			ports = append(ports, lldpPort{ifIndex: i, name: port, mac: fmt.Sprintf("00:00:5e:00:53:1%d", n), hears: []lldpHeard{heard("sw-c", chassisC, farPort)}})
+			far = append(far, lldpPort{ifIndex: n, name: farPort, mac: fmt.Sprintf("00:00:5e:00:53:3%d", n), hears: []lldpHeard{heard(name, chassisMAC, port)}})
+			links[[2]string{name + "/" + port, "sw-c/" + farPort}] = true
+		}
+		return lldpAgent(name, chassisMAC, ports...)
+	}
+	gwA, gwB := gateway("gw-a", chassisA, "GigabitEthernet"), gateway("gw-b", chassisB, "TenGigE")
+
+	read := func(t *testing.T, tables int32) (cables, left int) {
+		lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostB: lldpAgent("sw-c", chassisC, far...)})
+		w := &leavingWalker{rowWalker: rowWalker{rows: gwA}, left: gwB}
+		w.stays.Store(tables)
+		lab.agents.set(hostA, w)
+		lab.read(0)
+		lab.read(1)
+		lab.pause()
+		for _, c := range cablesIn(lab.client.recorded()...) {
+			assert.Contains(t, links, endNames(t, c), "taken over after %d tables", tables)
+			cables++
+		}
+		return cables, int(w.stays.Load())
+	}
+	const more = 1000
+	cables, left := read(t, more)
+	require.Equal(t, 4, cables, "two links, each from both ends")
+	for tables := range more - left + 1 {
+		read(t, int32(tables))
+	}
+}
+
+// A crawl two devices answered is no read of either, though no table of it is
+// in doubt: the device is sent, without a neighbor walk, and is no other
+// device's far end.
+func TestQueryTargetOfTwoDevicesHasNoNeighborRead(t *testing.T) {
+	other := withChassis(silentSwB(), "1")
+	other[".1.3.6.1.2.1.17.1.4.1.2.1"] = snmp.PDU{Type: gosnmp.Integer, Value: 1}
+	w := &leavingWalker{rowWalker: rowWalker{rows: swA()}, left: other}
+	w.stays.Store(1) // the name
+	logs := &lockedBuffer{}
+	r, _ := newPolicyRunner(t, neighborPolicy, func(string, uint16, int, time.Duration, *config.Authentication, *slog.Logger) (snmp.Walker, error) {
+		return w, nil
+	}, &recordingClient{}, jsonLogger(logs))
+
+	entities, read, err := queryNeighbors(t, r)
+	require.NoError(t, err)
+	requireDevice(t, entities, "sw-a")
+	assert.Nil(t, read)
+	records := recordsWithMessage(t, logs, neighborReadFailed)
+	require.Len(t, records, 1)
+	assert.Equal(t, `another device answered: .1.3.6.1.2.1.1.5.0 is "sw-b" after "sw-a"`, records[0]["error"])
+	assert.Empty(t, recordsWithMessage(t, logs, neighborWalkFailed))
 }
 
 // A panic in the neighbor walk costs the device nothing, and is logged once,
@@ -2879,9 +2943,9 @@ func TestAStackReadInPartMovesNoCable(t *testing.T) {
 		restarted: func() snmp.Walker {
 			return &secondReadWalker{scriptedWalker: scriptedWalker{rowWalker: rowWalker{rows: cut}}, second: (&rowWalker{rows: stack}).Walk}
 		},
-		"the process that serves it ended after the crawl's first table": func() snmp.Walker {
+		"the process that serves it ended after its first table": func() snmp.Walker {
 			w := &leavingWalker{rowWalker: rowWalker{rows: stack}, left: gone}
-			w.stays.Store(1)
+			w.stays.Store(2) // the device's name comes before that table
 			return w
 		},
 		"the process that serves it was away for the crawl": func() snmp.Walker {

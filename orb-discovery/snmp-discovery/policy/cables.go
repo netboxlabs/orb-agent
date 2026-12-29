@@ -68,11 +68,12 @@ var portTables = []struct {
 	},
 }
 
-// portTablesFirst gives the first table of each group of portTables. The crawl
-// reads these ahead of its others, so a MIB that leaves the agent during the
-// crawl has left rows for tablesInDoubt to see.
-func portTablesFirst() []string {
-	var first []string
+// crawlFirst gives what the crawl reads ahead of its other tables: the device's
+// name, which it reads again at its end to tell another device that took the
+// address over, and the first table of each group of portTables, so that a MIB
+// that leaves the agent during the crawl has left rows for tablesInDoubt to see.
+func crawlFirst() []string {
+	first := []string{oidSysName}
 	for _, g := range portTables {
 		first = append(first, g.tables[0])
 	}
@@ -195,12 +196,16 @@ func chassisIn(classes map[string]string) int {
 }
 
 // portsReadWhole is false, with a warning, when the crawl may miss rows of
-// portTables: a port could then be sent under another name, or on another member
-// of a stack, and its cable would stay there. It reads the tables in doubt
-// again, each with the index size sizes gives it, and adds to oids the rows the
-// crawl missed. err is set only when the policy stopped.
+// portTables or have some of another device: a port could then be sent under
+// another name, or on another member of a stack, and its cable would stay there.
+// It reads the tables in doubt again, each with the index size sizes gives it,
+// and adds to oids the rows the crawl missed. err is set only when the policy
+// stopped.
 func (r *Runner) portsReadWhole(ctx context.Context, log *slog.Logger, host *snmp.Host, sizes map[string]int, oids mapping.ObjectIDValueMap) (whole bool, err error) {
 	doubt, failed := tablesInDoubt(oids, host.InPart(), host.Repeated())
+	if changed := host.Changed(); changed != nil {
+		failed = changed // no table of another device tells about this one's
+	}
 	if failed == nil && len(doubt) > 0 {
 		res, err := r.walkAside(ctx, log, func(ctx context.Context) (mapping.ObjectIDValueMap, error) {
 			again := mapping.ObjectIDValueMap{}

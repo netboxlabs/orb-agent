@@ -1082,7 +1082,7 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 	generic := newWalkHandoff(log)
 	startWalk(func() {
 		defer sendWalkPanic(generic)
-		oids, err := host.Walk(walkCtx, genericOIDs, portTablesFirst()...)
+		oids, err := host.Walk(walkCtx, genericOIDs, crawlFirst()...)
 		generic.deliver(walkResult{oids, err})
 	})
 
