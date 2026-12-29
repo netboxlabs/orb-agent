@@ -1,0 +1,158 @@
+package policy
+
+import (
+	"maps"
+	"slices"
+	"sync"
+
+	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/neighbors"
+)
+
+// stackPorts keeps, by store key, what a policy's reads told of each stack, to
+// know where NetBox has its ports.
+type stackPorts struct {
+	mu     sync.Mutex
+	stacks map[string]stackSeen
+}
+
+// stackSeen is what the reads of one stack told. It has the devices by the number
+// mapping.StackMember gives them, which stays when the stack gets another name.
+type stackSeen struct {
+	names   []string         // its system name, as in neighbors.Record
+	id      *neighbors.ID    // the last chassis ID it gave of itself over LLDP, if any
+	chassis map[int]string   // the serial number of the chassis each device is
+	on      map[string][]int // the devices each port name is on, sorted
+	heard   map[string]bool  // the ports astray that heard a neighbor in the last read
+}
+
+// stackView is what one read tells of a stack.
+type stackView struct {
+	numbers          map[string]int  // the number of each device of the record; one without a chassis has none
+	chassis          map[int]string  // as in stackSeen; one for a device with a chassis that is no stack
+	unplaced, astray map[string]bool // port names, as in mapping.StackPlaces
+}
+
+// hold keeps cables off the ports of rec that may be on another member than this
+// read puts them on. It returns how many there are, not counting those that only
+// wait for an optic.
+//
+// A read lists the members it finds, and the first of them goes by the stack's
+// own name. So while a member is out, a device can be another one than its name
+// says. Its serial number tells, and then no cable goes to any of its ports.
+//
+// A port that nothing puts on a member is on the stack's own device. When an
+// earlier read had it on another one, it still is there: this read lacks what
+// tells the members of ports, and a port no read gave before may be another
+// member's too. A port astray may only have no optic, and then hears no neighbor.
+// When it hears one in two reads in a row that lack nothing, the device never
+// tells its member.
+func (s *stackPorts) hold(key string, view stackView, rec *neighbors.Record) (moved int) {
+	endsCables := func(f neighbors.Interface) bool { return neighbors.CanCable(f.Type) && !f.HearsOnly }
+	now := stackSeen{names: rec.Names, id: rec.ChassisID, chassis: maps.Clone(view.chassis), on: map[string][]int{}, heard: map[string]bool{}}
+	for _, f := range rec.Interfaces {
+		if device := view.numbers[f.Device]; endsCables(f) && !slices.Contains(now.on[f.Name], device) {
+			now.on[f.Name] = append(now.on[f.Name], device)
+		}
+	}
+	for _, on := range now.on {
+		slices.Sort(on)
+	}
+	hears := map[string]bool{}
+	for _, n := range rec.Neighbors {
+		hears[n.LocalPort] = true
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	was, seen := s.stacks[key]
+	if !seen && len(view.chassis) < 2 {
+		return 0
+	}
+
+	known, present := serials(was.chassis), serials(view.chassis)
+	sameStack := slices.Equal(now.names, was.names) || was.id != nil && now.id != nil && *was.id == *now.id
+	out := false // a member is
+	for _, serial := range was.chassis {
+		sameStack = sameStack || present[serial]
+		out = out || !present[serial]
+	}
+	if !sameStack {
+		was = stackSeen{} // another device answered
+	}
+	if now.id == nil {
+		now.id = was.id
+	}
+	borrowed := func(device int) bool { // the name of another member
+		serial, before := view.chassis[device], was.chassis[device]
+		return out && known[serial] && before != "" && before != serial
+	}
+
+	isNew := func(device int) bool { return was.chassis[device] == "" }
+	misread := func(name string) bool {
+		on, before := now.on[name], was.on[name]
+		return view.unplaced[name] && (hears[name] || !view.astray[name]) &&
+			before != nil && !slices.Equal(on, before) && !slices.ContainsFunc(on, isNew)
+	}
+	lacking := false
+	for name := range now.on {
+		lacking = lacking || misread(name)
+	}
+
+	held := map[string]bool{}
+	for i := range rec.Interfaces {
+		f := &rec.Interfaces[i]
+		if !endsCables(*f) {
+			continue
+		}
+		switch {
+		case borrowed(view.numbers[f.Device]), misread(f.Name):
+			moved++
+		case view.astray[f.Name]:
+			now.heard[f.Name] = hears[f.Name] && !lacking
+			if now.heard[f.Name] && was.heard[f.Name] {
+				continue
+			}
+		case lacking && view.unplaced[f.Name] && was.on[f.Name] == nil:
+			moved++
+		default:
+			continue
+		}
+		f.HearsOnly, held[f.Name] = true, true
+	}
+
+	// What this read does not tell, or tells wrong, stays as it was.
+	for device := range view.chassis {
+		if borrowed(device) {
+			delete(now.chassis, device)
+		}
+	}
+	settled := serials(now.chassis)
+	for device, serial := range was.chassis {
+		if now.chassis[device] == "" && !settled[serial] {
+			now.chassis[device] = serial
+		}
+	}
+	isOut := func(device int) bool { return now.chassis[device] != view.chassis[device] }
+	for name := range held {
+		delete(now.on, name)
+	}
+	for name, on := range was.on {
+		if held[name] || now.on[name] == nil && slices.ContainsFunc(on, isOut) {
+			now.on[name] = on
+		}
+	}
+	if s.stacks == nil {
+		s.stacks = map[string]stackSeen{}
+	}
+	s.stacks[key] = now
+	return moved
+}
+
+// serials gives the serial numbers of chassis.
+func serials(chassis map[int]string) map[string]bool {
+	out := map[string]bool{}
+	for _, serial := range chassis {
+		out[serial] = true
+	}
+	return out
+}

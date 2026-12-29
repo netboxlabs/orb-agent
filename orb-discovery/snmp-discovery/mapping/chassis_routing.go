@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/netboxlabs/diode-sdk-go/diode"
 )
 
 const (
@@ -249,4 +251,79 @@ func (r *chassisRouter) routeIfIndex(ifIndex int) (int, bool) {
 		ent = parent
 	}
 	return 0, false
+}
+
+// StackPlaces is what a read tells of the members of a stack, and of which of
+// them its interfaces are on.
+type StackPlaces struct {
+	// Members tells which member each device is. A device that is no stack is
+	// one when it lists a chassis.
+	Members map[*diode.Device]StackMember
+	// Unplaced holds the names of the interfaces that neither
+	// entAliasMappingTable nor their name puts on a member. TranslateAsStack
+	// leaves those on the stack's own device.
+	Unplaced map[string]bool
+	// Astray holds those of Unplaced whose names begin with the number of
+	// another member, when the table does put interfaces of the stack on a
+	// member: some devices list a port there only while an optic is in it.
+	Astray map[string]bool
+}
+
+// StackMember is the member of a stack a device is.
+type StackMember struct {
+	// Number is the member's number, or 0 for the device that goes by the
+	// stack's own name, whichever member that is.
+	Number int
+	// Serial is the serial number of its chassis.
+	Serial string
+}
+
+// StackPlacesFrom tells how TranslateAsStack got from oids to entities.
+func StackPlacesFrom(entities []diode.Entity, oids ObjectIDValueMap, ifIndexByIface map[*diode.Interface]int) StackPlaces {
+	log := slog.New(slog.DiscardHandler) // TranslateAsStack logged what these find wrong
+	inv := extractInventory(oids, log)
+	router := newChassisRouter(inv, oids, log)
+	members := MemberDevicesFromEntities(entities, &inv)
+
+	places := StackPlaces{Members: map[*diode.Device]StackMember{}, Unplaced: map[string]bool{}, Astray: map[string]bool{}}
+	for i, m := range inv.Members {
+		number := m.ID
+		if i == 0 {
+			number = 0
+		}
+		places.Members[members[m.ID]] = StackMember{Number: number, Serial: m.Serial}
+	}
+	isMember := func(id int) bool {
+		return slices.ContainsFunc(inv.Members, func(m ChassisMember) bool { return m.ID == id })
+	}
+	mapped := false
+	for iface, ifIndex := range ifIndexByIface {
+		if _, inTable := router.routeIfIndex(ifIndex); inTable {
+			mapped = true
+			continue
+		}
+		name := iface.GetName()
+		if id, named := ParseMemberID(name); named && isMember(id) {
+			continue
+		}
+		places.Unplaced[name] = true
+		if id := leadingNumber(name); isMember(id) && id != inv.Members[0].ID {
+			places.Astray[name] = true
+		}
+	}
+	if !mapped {
+		places.Astray = nil
+	}
+	return places
+}
+
+// leadingNumber gives the number a port's name begins with, or 0: the 2 of
+// "FiftyGigE2/1/0/1", a name ParseMemberID does not read.
+func leadingNumber(ifName string) int {
+	head, _, cut := strings.Cut(ifName, "/")
+	if !cut {
+		return 0
+	}
+	n, _ := strconv.Atoi(head[len(strings.TrimRight(head, "0123456789")):])
+	return n
 }

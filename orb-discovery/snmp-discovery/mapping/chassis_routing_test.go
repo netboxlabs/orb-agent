@@ -2,6 +2,10 @@ package mapping
 
 import (
 	"log/slog"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/netboxlabs/diode-sdk-go/diode"
@@ -321,4 +325,75 @@ func TestRouteInterface_AliasTablePathPrecedesEmptyName(t *testing.T) {
 	ifIndexByIface[ifaceEmpty] = 10201
 	got = routeInterface(ifaceEmpty, ifIndexByIface, router, inv, memberByID, logger)
 	assert.Equal(t, 2, got, "alias-table should route empty-name iface to member 2")
+}
+
+// Each port is on the member its row of entAliasMappingTable or its name gives,
+// and on the stack's own device when neither does. Only then can its name begin
+// with the number of a member it is not on.
+func TestStackPlacesFrom(t *testing.T) {
+	const alias, ifIndex = ".1.3.6.1.2.1.47.1.3.2.1.2.", ".1.3.6.1.2.1.2.2.1.1."
+	mapped := map[string]string{"FiftyGigE1/1/0/1": "1", "FiftyGigE2/1/0/1": "1000", "mgmt": "1000", "FiftyGigE2/1/0/9": "0"} // the chassis its row leads to
+	stack := fixtureCisco3850TwoMemberStack()
+	alone := fixtureCisco3850TwoMemberStack()
+	maps.DeleteFunc(alone, func(oid string, _ Value) bool { return strings.HasSuffix(oid, ".1000") })
+	firstOut := fixtureCisco3850TwoMemberStack()
+	maps.DeleteFunc(firstOut, func(oid string, _ Value) bool {
+		return strings.HasPrefix(oid, ".1.3.6.1.2.1.47.") && strings.HasSuffix(oid, ".1")
+	})
+	noChassis := ObjectIDValueMap{".1.3.6.1.2.1.1.5.0": {Value: "sw"}}
+
+	names := []string{
+		"FiftyGigE1/1/0/1", "FiftyGigE2/1/0/1", "mgmt", "Gi1/0/1", "Gi2/0/1", // a row, or a name that gives a member
+		"FiftyGigE2/1/0/2", "FiftyGigE2/1/0/9", "10GE2/0/1", "2/A1", "ge.2/1", // the number of the second
+		"FiftyGigE1/1/0/2", "FiftyGigE12/1/0/1", "FiftyGigE0/1", "Gi3/0/1", "FiftyGigE3/1/0/1", "Port 2", "Null0", "1/2/2", "x/2/1", "",
+	}
+	second := names[5:10]
+	first, both := StackMember{0, "FCW2147L0K3"}, map[string]StackMember{"3850-stack": {0, "FCW2147L0K3"}, "3850-stack-2": {2, "FCW2147L0K4"}}
+	without := func(placed ...string) []string {
+		return slices.DeleteFunc(slices.Clone(names), func(n string) bool { return slices.Contains(placed, n) })
+	}
+	for name, tc := range map[string]struct {
+		oids             ObjectIDValueMap
+		rows             bool // of entAliasMappingTable
+		members          map[string]StackMember
+		unplaced, astray []string
+	}{
+		"a stack that maps some of its ports": {stack, true, both, without(append(slices.Clone(names[:5]), "1/2/2")...), second},
+		"a stack that maps none":              {stack, false, both, without("Gi1/0/1", "Gi2/0/1", "1/2/2"), nil},
+		"a stack without its first member":    {firstOut, true, map[string]StackMember{"3850-stack": {0, "FCW2147L0K4"}}, without("FiftyGigE2/1/0/1", "mgmt", "Gi2/0/1"), nil},
+		"a device of one chassis":             {alone, true, map[string]StackMember{"3850-stack": first}, without("FiftyGigE1/1/0/1", "Gi1/0/1", "1/2/2"), nil},
+		"a device that lists no chassis":      {noChassis, false, map[string]StackMember{}, names, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			oids := maps.Clone(tc.oids)
+			master := &diode.Device{Name: strPtr("3850-stack")}
+			entities := []diode.Entity{master}
+			ifIndexByIface := map[*diode.Interface]int{}
+			for i, name := range names {
+				iface := &diode.Interface{Name: strPtr(name), Device: master}
+				ifIndexByIface[iface] = i + 1
+				entities = append(entities, iface)
+				if chassis, has := mapped[name]; has && tc.rows {
+					entity := strconv.Itoa(2000 + i)
+					oids[oidEntPhysicalContainedIn+entity] = Value{Value: chassis}
+					oids[alias+entity+".0"] = Value{Value: ifIndex + strconv.Itoa(i+1)}
+				}
+			}
+			entities = TranslateAsStack(entities, oids, ifIndexByIface, nil, "", ModelNotPinned, slog.New(slog.DiscardHandler))
+
+			places := StackPlacesFrom(entities, oids, ifIndexByIface)
+			members := map[string]StackMember{}
+			for device, member := range places.Members {
+				members[*device.Name] = member
+			}
+			assert.Equal(t, tc.members, members)
+			assert.ElementsMatch(t, tc.unplaced, slices.Collect(maps.Keys(places.Unplaced)))
+			assert.ElementsMatch(t, tc.astray, slices.Collect(maps.Keys(places.Astray)))
+			for iface := range ifIndexByIface {
+				if places.Unplaced[iface.GetName()] {
+					assert.Same(t, master, iface.Device, "%q", iface.GetName())
+				}
+			}
+		})
+	}
 }
