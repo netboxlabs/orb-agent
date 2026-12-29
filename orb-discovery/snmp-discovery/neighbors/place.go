@@ -24,39 +24,8 @@ func PlaceLocalPorts(d SNMPData, mapped []LocalInterface, numberIsIfIndex bool) 
 			byIndex[l.IfIndex] = l
 		}
 	}
-	walked := indexWalked(d)
-	finds := portFinds{byName: map[string]pick{}, byMAC: map[string]macFind{}}
-
-	numbers := map[int]struct{}{}
-	for n := range d.LocPorts {
-		numbers[n] = struct{}{}
-	}
-	for _, r := range d.Rem {
-		if r.HasPortNum {
-			numbers[r.PortNum] = struct{}{}
-		}
-	}
-
-	placed := map[int]int{}
-	tied := map[int]int{} // number -> the one interface steps 1 and 2 tied it to
-	var byValue []int
-	for n := range numbers {
-		id, ok := d.LocPorts[n]
-		if !ok {
-			byValue = append(byValue, n)
-			continue
-		}
-		var settled bool
-		switch id.Subtype {
-		case PortSubtypeInterfaceName, PortSubtypeLocal:
-			settled = placeByName(n, id, d, walked, finds, byIndex, placed, tied)
-		case PortSubtypeMAC:
-			settled = placeByMAC(n, id, walked, finds, byIndex, placed, tied)
-		}
-		if !settled {
-			byValue = append(byValue, n)
-		}
-	}
+	numbers := portNumbers(d)
+	placed, tied, byValue := placeByID(d, numbers, byIndex)
 
 	byValueRule := valueRule(d, tied, numberIsIfIndex)
 	for _, n := range byValue {
@@ -68,6 +37,70 @@ func PlaceLocalPorts(d SNMPData, mapped []LocalInterface, numberIsIfIndex bool) 
 	}
 
 	return dropShared(placed)
+}
+
+// NeedsBasePorts reports whether PlaceLocalPorts may take the number of a port
+// that hears a neighbor for an ifIndex only because the bridge port table gives
+// no row for it. A read that lost rows of that table then has the neighbor on
+// another interface.
+func NeedsBasePorts(d SNMPData) bool {
+	numbers := portNumbers(d)
+	_, tied, byValue := placeByID(d, numbers, nil)
+	if len(byValue) == len(numbers) {
+		return false // no port ID to prove a number by
+	}
+	for n, ifIndex := range tied {
+		if n != ifIndex {
+			return false
+		}
+	}
+	noRow := map[int]bool{}
+	for _, n := range byValue {
+		_, inTable := d.BasePorts[n]
+		noRow[n] = !inTable
+	}
+	return slices.ContainsFunc(d.Rem, func(r RemRow) bool { return r.HasPortNum && noRow[r.PortNum] })
+}
+
+// portNumbers gives the LLDP port numbers of the device's own ports and of its
+// neighbors' rows.
+func portNumbers(d SNMPData) map[int]struct{} {
+	numbers := map[int]struct{}{}
+	for n := range d.LocPorts {
+		numbers[n] = struct{}{}
+	}
+	for _, r := range d.Rem {
+		if r.HasPortNum {
+			numbers[r.PortNum] = struct{}{}
+		}
+	}
+	return numbers
+}
+
+// placeByID runs steps 1 and 2: what the port IDs place, the one interface each
+// tied its number to, sent or not, and the numbers they leave to step 3.
+func placeByID(d SNMPData, numbers map[int]struct{}, mapped map[int]LocalInterface) (placed, tied map[int]int, byValue []int) {
+	placed, tied = map[int]int{}, map[int]int{}
+	walked := indexWalked(d)
+	finds := portFinds{byName: map[string]pick{}, byMAC: map[string]macFind{}}
+	for n := range numbers {
+		id, ok := d.LocPorts[n]
+		if !ok {
+			byValue = append(byValue, n)
+			continue
+		}
+		var settled bool
+		switch id.Subtype {
+		case PortSubtypeInterfaceName, PortSubtypeLocal:
+			settled = placeByName(n, id, d, walked, finds, mapped, placed, tied)
+		case PortSubtypeMAC:
+			settled = placeByMAC(n, id, walked, finds, mapped, placed, tied)
+		}
+		if !settled {
+			byValue = append(byValue, n)
+		}
+	}
+	return placed, tied, byValue
 }
 
 // walkedIndex files the walked interfaces once per read, so each port ID looks

@@ -349,6 +349,47 @@ func timedPlacements(place func(ports int) func() map[int]int, ports, n int) tim
 	return time.Since(start)
 }
 
+// A port whose ID finds no interface goes by its number. Where the other ports
+// show that a number is an ifIndex, the bridge port table alone can tell that
+// this one's is not, so it matters whether the read has all its rows.
+func TestNeedsBasePorts(t *testing.T) {
+	const mac = "00005e005311"
+	macID := ID{Subtype: PortSubtypeMAC, Value: "\x00\x00\x5e\x00\x53\x11"}
+	alias := ID{Subtype: PortSubtypeInterfaceAlias, Value: "uplink"}
+	name := func(name string) ID { return ID{Subtype: PortSubtypeInterfaceName, Value: name} }
+	for state, tc := range map[string]struct {
+		change func(d *SNMPData)
+		want   bool
+	}{
+		"the table has no row for the port":             {func(*SNMPData) {}, true},
+		"the device has no table":                       {func(d *SNMPData) { d.BasePorts = nil }, true},
+		"the port gives no ID":                          {func(d *SNMPData) { delete(d.LocPorts, 3) }, true},
+		"the other ports' ID is the MAC of two ports":   {func(d *SNMPData) { d.LocPorts[1], d.LocPorts[2] = macID, macID }, true},
+		"the table has a row for the port":              {func(d *SNMPData) { d.BasePorts[3] = 13 }, false},
+		"the port's ID finds its interface":             {func(d *SNMPData) { d.LocPorts[3] = name("Ethernet13") }, false},
+		"the port hears nothing":                        {func(d *SNMPData) { d.Rem[0].PortNum = 1 }, false},
+		"the neighbor is on no port number":             {func(d *SNMPData) { d.Rem[0].HasPortNum = false }, false},
+		"no port's ID finds an interface":               {func(d *SNMPData) { d.LocPorts[1], d.LocPorts[2] = alias, alias }, false},
+		"the number of another port is not its ifIndex": {func(d *SNMPData) { d.LocPorts[2] = name("Ethernet13") }, false},
+	} {
+		t.Run(state, func(t *testing.T) {
+			d := SNMPData{
+				Interfaces: map[int]WalkedInterface{
+					1:  {Descr: "Ethernet1", Name: "Ethernet1", MAC: mac},
+					2:  {Descr: "Ethernet2", Name: "Ethernet2", MAC: mac},
+					3:  named("Ethernet3"),
+					13: named("Ethernet13"),
+				},
+				BasePorts: map[int]int{1: 1, 2: 2},
+				LocPorts:  map[int]ID{1: name("Ethernet1"), 2: name("Ethernet2"), 3: alias},
+				Rem:       []RemRow{{PortNum: 3, HasPortNum: true}},
+			}
+			tc.change(&d)
+			assert.Equal(t, tc.want, NeedsBasePorts(d))
+		})
+	}
+}
+
 // Placing a device's port numbers grows with its ports as the ports do, not
 // as their square: 64 placements of a 64th of the ports take about as long as
 // one of them all. Both sides span the same time, so a loaded host slows both

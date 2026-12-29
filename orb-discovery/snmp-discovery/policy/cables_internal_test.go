@@ -488,10 +488,6 @@ func TestPortTablesInDoubt(t *testing.T) {
 		"no inventory after an error":          {oids: without(device(one), entityMIB), inPart: []string{entClass}, err: "an SNMP error ended " + entClass + " before its first row"},
 		"no inventory after an error later on": {oids: without(device(one), entityMIB), inPart: []string{entName}, err: "an SNMP error ended " + entName + " before its first row"},
 		"no interfaces":                        {oids: without(device(one), rows(interfaces, ".")...), want: []string{ifDescr}},
-		"no bridge ports":                      {oids: without(device(one), bridgePort), want: []string{bridgePort}},
-		"no bridge ports after an error":       {oids: without(device(one), bridgePort), inPart: []string{bridgePort}, err: "an SNMP error ended " + bridgePort + " before its first row"},
-		"bridge ports ended by an error":       {oids: without(device(one), bridgePort+".3"), inPart: []string{bridgePort}, want: []string{bridgePort}},
-		"every bridge port, and an error":      {oids: device(one), inPart: []string{bridgePort}, want: []string{bridgePort}},
 
 		"every column ends at one interface":                             {oids: without(device(one), rows(interfaces, ".10")...), inPart: interfaces, want: interfaces},
 		"every column ends at one entity":                                {oids: without(device(one), rows(entities, ".1000")...), inPart: entities, want: entities},
@@ -506,32 +502,21 @@ func TestPortTablesInDoubt(t *testing.T) {
 		"all but one column repeat a row":             {oids: without(device(one), rows(entities[1:], ".1000")...), repeated: entities[1:], want: entities[1:], last: "1000"},
 		"one column repeats a row before its last":    {oids: without(device(one), ifName+".10"), repeated: []string{ifName}, want: []string{ifName}, last: "10"},
 		"one column repeats its last row":             {oids: device(one), repeated: []string{ifName}},
-		"the bridge ports repeat a row":               {oids: device(one), repeated: []string{bridgePort}, want: []string{bridgePort}},
 		"a later row in a column that repeats one":    {oids: maps.Clone(later), repeated: []string{ifDescr}, want: []string{ifType, ifMAC, ifName}, last: "11"},
 		"a later row in a column ended by an error":   {oids: maps.Clone(later), inPart: []string{ifDescr}, want: []string{ifType, ifMAC, ifName}},
 		"a later row in a column that ended as usual": {oids: maps.Clone(later), want: []string{ifType, ifMAC, ifName}, last: "11"},
 
 		"a stack with one column cut": {oids: without(device(stack), entName+".1000"), want: []string{entName, entAlias}, last: "1000"},
 	}
-	for _, table := range []string{ifSpeed, ifAlias, entDescr, sysContact, ".1.3.6.1.2.1.17.7.1.4.5.1.1"} {
+	for _, table := range []string{ifSpeed, ifAlias, entDescr, sysContact, bridgePort} {
 		cases["a table no port needs: "+table] = doubt{oids: without(device(one), table), inPart: []string{table}}
 	}
 	// Without a row in the tables a port needs, a row of another shows the MIB.
-	for mib, others := range map[string][]string{
-		entClass:   {entDescr, ".1.3.6.1.2.1.47.1.1.1.1.3", ".1.3.6.1.2.1.47.1.1.1.1.13", ".1.3.6.1.2.1.47.1.1.1.1.15", entAlias},
-		bridgePort: {".1.3.6.1.2.1.17.7.1.4.3.1.1", ".1.3.6.1.2.1.17.7.1.4.5.1.1"},
-	} {
-		for _, other := range others {
-			oids := without(device(one), entityMIB, bridgePort)
-			if mib == bridgePort {
-				oids = without(device(one), bridgePort)
-			} else {
-				oids[bridgePort+".1"] = mapping.Value{Value: "1"}
-			}
-			oids[other+".7"] = mapping.Value{Value: "x"}
-			cases["only a row of "+other] = doubt{oids: oids, want: []string{other, mib, other}}
-			cases["only a row of "+other+", and an error"] = doubt{oids: oids, inPart: []string{mib}, err: "an SNMP error ended " + mib + " before its first row"}
-		}
+	for _, other := range []string{entDescr, ".1.3.6.1.2.1.47.1.1.1.1.3", ".1.3.6.1.2.1.47.1.1.1.1.13", ".1.3.6.1.2.1.47.1.1.1.1.15", entAlias} {
+		oids := without(device(one), entityMIB)
+		oids[other+".7"] = mapping.Value{Value: "x"}
+		cases["only a row of "+other] = doubt{oids: oids, want: []string{other, entClass, other}}
+		cases["only a row of "+other+", and an error"] = doubt{oids: oids, inPart: []string{entClass}, err: "an SNMP error ended " + entClass + " before its first row"}
 	}
 	for _, group := range [][]string{interfaces, entities} {
 		for i, table := range group {
@@ -791,9 +776,6 @@ func TestASecondReadGivesTheCrawlItsRows(t *testing.T) {
 	}
 	whole := &rowWalker{rows: rows}
 	for _, g := range portTables {
-		if len(g.tables) == 1 {
-			continue // no other table tells its last row
-		}
 		for _, table := range g.tables {
 			t.Run(table, func(t *testing.T) {
 				cut := maps.Clone(rows)
@@ -873,15 +855,17 @@ func TestQueryTargetPortTablesThatAlwaysFail(t *testing.T) {
 	}
 }
 
-// The crawl walks each of portTables under that object ID, by which it names a
-// table an SNMP error ended, and the first of each group ahead of its others.
+// The crawl walks each table of the groups under that object ID, by which it
+// names a table an SNMP error ended, and the first of each group ahead of its
+// others.
 func TestPortTablesAreTablesOfTheCrawl(t *testing.T) {
 	w := &scriptedWalker{rowWalker: rowWalker{rows: swA()}}
 	r, _ := newNeighborRunner(t, strings.Replace(neighborPolicy, "discover_cables: true", everyInventoryTable+"discover_cables: true", 1), w)
 	_, _, err := queryNeighbors(t, r)
 	require.NoError(t, err)
 	assert.Equal(t, []string{oidSysName, ".1.3.6.1.2.1.47.1.1.1.1.5", ".1.3.6.1.2.1.17.1.4.1.2", ".1.3.6.1.2.1.2.2.1.2"}, w.walked()[:4])
-	for _, g := range portTables {
+	for _, g := range append(slices.Clone(portTables), bridgePorts) {
+		assert.Contains(t, w.walked()[:4], g.tables[0])
 		assert.Subset(t, w.walked(), g.tables)
 		assert.Subset(t, w.walked(), g.others)
 		if g.inStack != "" {
@@ -898,7 +882,8 @@ const everyInventoryTable = "discover_modules: full\n        discover_asset_tags
 // reaches the next of them, and the last one from then on.
 type sharedAddress struct {
 	scriptedWalker
-	devices []map[string]snmp.PDU
+	devices  []map[string]snmp.PDU
+	sessions int
 }
 
 func (w *sharedAddress) dial(string, uint16, int, time.Duration, *config.Authentication, *slog.Logger) (snmp.Walker, error) {
@@ -906,6 +891,7 @@ func (w *sharedAddress) dial(string, uint16, int, time.Duration, *config.Authent
 }
 
 func (w *sharedAddress) Connect() error {
+	w.sessions++
 	w.rows = w.devices[0]
 	if len(w.devices) > 1 {
 		w.devices = w.devices[1:]
@@ -999,7 +985,8 @@ func TestQueryTargetOfASharedAddressTakesNoRowsOfTheOtherDevice(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			crawled, other := named("sw-a", 1), named("sw-b", tc.ifNames)
-			w := &sharedAddress{devices: []map[string]snmp.PDU{crawled, other, other, other, crawled}}
+			// The crawl, two second reads and the neighbor walk.
+			w := &sharedAddress{devices: []map[string]snmp.PDU{crawled, other, other, crawled}}
 			logs := &lockedBuffer{}
 			r, _ := newPolicyRunner(t, neighborPolicy, w.dial, &recordingClient{}, jsonLogger(logs))
 			logs.Reset()
@@ -1012,6 +999,7 @@ func TestQueryTargetOfASharedAddressTakesNoRowsOfTheOtherDevice(t *testing.T) {
 				require.NotNil(t, read)
 				assert.True(t, read.lldpRead)
 				assert.Empty(t, records)
+				assert.Equal(t, 4, w.sessions)
 				return
 			}
 			assert.Nil(t, read)
@@ -1121,7 +1109,7 @@ func TestSessionsThatReachEitherDeviceMakeNoWrongCable(t *testing.T) {
 	}
 	pair := []map[string]snmp.PDU{gateway("gw-a", chassisA, "TenGigE"), gateway("gw-b", chassisB, "GigabitEthernet")}
 
-	const sessions = 5 // the crawl, three second reads and the neighbor walk
+	const sessions = 4 // the crawl, two second reads and the neighbor walk
 	for _, table := range portTables[len(portTables)-1].tables {
 		t.Run(table, func(t *testing.T) {
 			for reached := range 1 << sessions {
@@ -1133,7 +1121,8 @@ func TestSessionsThatReachEitherDeviceMakeNoWrongCable(t *testing.T) {
 				delete(answers[0], table+".2")
 
 				lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostB: lldpAgent("sw-c", chassisC, far...)})
-				lab.agents.set(hostA, &sharedAddress{devices: answers})
+				w := &sharedAddress{devices: answers}
+				lab.agents.set(hostA, w)
 				lab.read(0)
 				lab.read(1)
 				lab.pause()
@@ -1143,6 +1132,7 @@ func TestSessionsThatReachEitherDeviceMakeNoWrongCable(t *testing.T) {
 				}
 				if reached == 0 {
 					assert.Len(t, cables, 4, "two links, each from both ends")
+					assert.Equal(t, sessions, w.sessions)
 				}
 			}
 		})
@@ -3334,17 +3324,18 @@ func TestAMIBSeenInOneTableIsNotMissing(t *testing.T) {
 	numbered[".1.3.6.1.2.1.17.1.4.1.2.2"] = snmp.PDU{Type: gosnmp.Integer, Value: 12}
 
 	seen := 0
-	for i, mib := range []struct {
-		root string
-		rows map[string]snmp.PDU
-		port lldpID // as sw-b hears it
+	for _, mib := range []struct {
+		root   string
+		tables tableGroup
+		rows   map[string]snmp.PDU
+		port   lldpID // as sw-b hears it
 	}{
-		{".1.3.6.1.2.1.47.", stack, name},
-		{".1.3.6.1.2.1.17.", numbered, alias},
+		{".1.3.6.1.2.1.47.", portTables[0], stack, name},
+		{".1.3.6.1.2.1.17.", bridgePorts, numbered, alias},
 	} {
 		away := maps.Clone(mib.rows)
 		maps.DeleteFunc(away, func(oid string, _ snmp.PDU) bool { return strings.HasPrefix(oid, mib.root) })
-		for _, other := range portTables[i].others {
+		for _, other := range mib.tables.others {
 			require.True(t, strings.HasPrefix(other, mib.root), other)
 			seen++
 			t.Run(other, func(t *testing.T) {
@@ -3406,13 +3397,22 @@ func TestAPortNumberIsNotPlacedByTablesReadInPart(t *testing.T) {
 		"a bridge port":              {numbered, bridgePort, "2", alias},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cut := maps.Clone(tc.rows)
+			cut, gone := maps.Clone(tc.rows), maps.Clone(tc.rows)
 			delete(cut, tc.table+tc.lost)
+			maps.DeleteFunc(gone, func(oid string, _ snmp.PDU) bool { return strings.HasPrefix(oid, tc.table) })
 			for state, a := range map[string]snmp.Walker{
 				"whole": &rowWalker{rows: tc.rows},
 				"in part": &secondReadWalker{
 					scriptedWalker: scriptedWalker{rowWalker: rowWalker{rows: cut}, script: map[string]walkScript{strings.TrimSuffix(tc.table, "."): {err: snmp.ErrWalkErrored}}},
 					second:         (&rowWalker{rows: tc.rows}).Walk,
+				},
+				"in part, without an error": &secondReadWalker{
+					scriptedWalker: scriptedWalker{rowWalker: rowWalker{rows: cut}},
+					second:         (&rowWalker{rows: tc.rows}).Walk,
+				},
+				"in part, and gone since": &secondReadWalker{
+					scriptedWalker: scriptedWalker{rowWalker: rowWalker{rows: cut}},
+					second:         (&rowWalker{rows: gone}).Walk,
 				},
 			} {
 				lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{
@@ -3425,6 +3425,75 @@ func TestAPortNumberIsNotPlacedByTablesReadInPart(t *testing.T) {
 				lab.pause()
 				assert.Empty(t, cablesIn(lab.client.recorded()...), state)
 			}
+		})
+	}
+}
+
+// Only a port number needs the bridge ports. A device whose ports give IDs that
+// find their interfaces keeps its cables whatever those answer, and reads them
+// once. Where one gives none, they are read again, and must give the same rows.
+func TestBridgePortsAreReadAgainForAPortNumber(t *testing.T) {
+	const bridgePort, pvid = ".1.3.6.1.2.1.17.1.4.1.2", ".1.3.6.1.2.1.17.7.1.4.5.1.1"
+	alias := lldpID{subtype: neighbors.PortSubtypeInterfaceAlias, value: "uplink"}
+	named, numbered := swA(), swA(lldpPort{ifIndex: 1, name: "Ethernet1", mac: "00:00:5e:00:53:11"},
+		lldpPort{ifIndex: 2, name: "Ethernet2", mac: "00:00:5e:00:53:12", portID: alias, hears: []lldpHeard{hearsSwB}})
+	named[bridgePort+".1"], numbered[bridgePort+".1"] = snmp.PDU{Type: gosnmp.Integer, Value: 1}, snmp.PDU{Type: gosnmp.Integer, Value: 1}
+	for _, rows := range []map[string]snmp.PDU{named, numbered} {
+		rows[pvid+".1"] = snmp.PDU{Type: gosnmp.Gauge32, Value: uint(1)}
+	}
+	juniper := maps.Clone(numbered)
+	juniper[oidSysObjectID] = snmp.PDU{Type: gosnmp.ObjectIdentifier, Value: ".1.3.6.1.4.1.2636.1.1.1.2.31"}
+	refused := errors.New("request timeout (after 0 retries)")
+	for name, tc := range map[string]struct {
+		rows   map[string]snmp.PDU
+		crawl  error // ends the table in the crawl
+		second error // and the second read of it
+		reads  int
+		failed string
+	}{
+		"IDs":                              {rows: named, reads: 1},
+		"IDs, and an SNMP error":           {rows: named, crawl: snmp.ErrWalkErrored, reads: 1},
+		"IDs, and a row given again":       {rows: named, crawl: snmp.ErrWalkRepeated, reads: 1},
+		"a number":                         {rows: numbered, reads: 2},
+		"a number, and a row given again":  {rows: numbered, crawl: snmp.ErrWalkRepeated, second: snmp.ErrWalkRepeated, reads: 2},
+		"a number, and an SNMP error":      {rows: numbered, crawl: snmp.ErrWalkErrored, reads: 2},
+		"a number, and an error each time": {rows: numbered, crawl: snmp.ErrWalkErrored, second: snmp.ErrWalkErrored, reads: 2, failed: snmp.ErrWalkErrored.Error()},
+		"a number, and no second answer":   {rows: numbered, second: refused, reads: 2, failed: refused.Error()},
+		"a number that is an ifIndex":      {rows: juniper, reads: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			script := func(err error) map[string]walkScript {
+				if err == nil {
+					return nil
+				}
+				return map[string]walkScript{bridgePort: {err: err}}
+			}
+			w := &secondReadWalker{
+				scriptedWalker: scriptedWalker{rowWalker: rowWalker{rows: tc.rows}, script: script(tc.crawl)},
+				second:         (&scriptedWalker{rowWalker: rowWalker{rows: tc.rows}, script: script(tc.second)}).Walk,
+			}
+			logs := &lockedBuffer{}
+			r, _ := newPolicyRunner(t, neighborPolicy, w.dial, &recordingClient{}, jsonLogger(logs))
+			logs.Reset()
+			entities, read, err := queryNeighbors(t, r)
+			require.NoError(t, err)
+			requireDevice(t, entities, "sw-a")
+			require.NotNil(t, read, "the device's ports are known")
+			assert.Equal(t, tc.failed == "", read.lldpRead)
+			reads := map[string]int{}
+			for _, oid := range w.walked() {
+				reads[oid]++
+			}
+			assert.Equal(t, tc.reads, reads[bridgePort])
+			assert.Equal(t, 1, reads[pvid], "the table has rows of its own to tell by")
+			assert.Empty(t, recordsWithMessage(t, logs, neighborReadFailed))
+			records := recordsWithMessage(t, logs, neighborWalkFailed)
+			if tc.failed == "" {
+				assert.Empty(t, records)
+				return
+			}
+			require.Len(t, records, 1)
+			assert.Equal(t, "a second read of "+bridgePort+": "+tc.failed, records[0]["error"])
 		})
 	}
 }
@@ -3849,7 +3918,7 @@ func TestManyLocalPortsAreReadWhole(t *testing.T) {
 	host := snmp.NewHost("192.0.2.1", 161, 0, time.Second, auth, logger, w.dial)
 	logs.Reset()
 
-	values, ok, err := r.walkNeighbors(r.ctx, logger, host, "sw-a")
+	values, ok, err := r.walkNeighbors(r.ctx, logger, host, nil, mapping.ObjectIDValueMap{oidSysName: {Value: "sw-a"}}, "")
 	require.NoError(t, err)
 	assert.True(t, ok, "the neighbors are read")
 	data := neighbors.ParseSNMP(func(yield func(string, string) bool) {

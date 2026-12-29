@@ -36,16 +36,21 @@ const (
 	portsMovedMsg         = "ports on another device of the stack than before; no cable is sent on them"
 
 	oidSysName          = ".1.3.6.1.2.1.1.5.0"
+	oidIfDescr          = ".1.3.6.1.2.1.2.2.1.2"
+	oidBasePortIfIndex  = ".1.3.6.1.2.1.17.1.4.1.2"
 	oidEntPhysicalClass = ".1.3.6.1.2.1.47.1.1.1.1.5"
 )
 
-// portTables are the tables a port's device, name, type, MAC and LLDP port
-// number come from, grouped by what a row of them describes.
-var portTables = []struct {
+// tableGroup is the tables the cables need of one MIB, whose rows describe the
+// same things.
+type tableGroup struct {
 	tables  []string
 	inStack string   // one more table, which matters only in a stack
 	others  []string // the crawl's other tables of the MIB: a row of one tells that the agent serves it
-}{
+}
+
+// portTables are the tables a port's device, name, type and MAC come from.
+var portTables = []tableGroup{
 	{
 		tables: []string{
 			oidEntPhysicalClass,          // which tells a stack
@@ -64,15 +69,8 @@ var portTables = []struct {
 		},
 	},
 	{
-		tables: []string{".1.3.6.1.2.1.17.1.4.1.2"}, // dot1dBasePortIfIndex
-		others: []string{
-			".1.3.6.1.2.1.17.7.1.4.3.1.1", // dot1qVlanStaticName
-			".1.3.6.1.2.1.17.7.1.4.5.1.1", // dot1qPvid
-		},
-	},
-	{
 		tables: []string{
-			".1.3.6.1.2.1.2.2.1.2",    // ifDescr
+			oidIfDescr,
 			".1.3.6.1.2.1.2.2.1.3",    // ifType, which tells a sub-interface from its port
 			".1.3.6.1.2.1.2.2.1.6",    // ifPhysAddress
 			".1.3.6.1.2.1.31.1.1.1.1", // ifName
@@ -80,23 +78,43 @@ var portTables = []struct {
 	},
 }
 
-// crawlFirst gives what the crawl reads ahead of its other tables: the device's
-// name, which it reads again at its end to tell another device that took the
-// address over, and the first table of each group of portTables, so that a MIB
-// that leaves the agent during the crawl has left rows for tablesInDoubt to see.
-func crawlFirst() []string {
-	first := []string{oidSysName}
-	for _, g := range portTables {
-		first = append(first, g.tables[0])
-	}
-	return first
+// bridgePorts tells how to read some LLDP port numbers (see walkNeighbors).
+var bridgePorts = tableGroup{
+	tables: []string{oidBasePortIfIndex},
+	others: []string{
+		".1.3.6.1.2.1.17.7.1.4.3.1.1", // dot1qVlanStaticName
+		".1.3.6.1.2.1.17.7.1.4.5.1.1", // dot1qPvid
+	},
 }
 
-// tableInDoubt is a table of portTables that may miss rows the device has.
+// crawlFirst is what the crawl reads ahead of its other tables: the device's
+// name, which it reads again at its end to tell another device that took the
+// address over, and the first table of each tableGroup, so that a MIB that leaves
+// the agent during the crawl has left rows to tell by.
+var crawlFirst = []string{oidSysName, oidEntPhysicalClass, oidBasePortIfIndex, oidIfDescr}
+
+// tableInDoubt is a table that may miss rows the device has.
 type tableInDoubt struct {
 	oid  string
 	rows map[string]string // as the crawl read them
 	last string            // the last row of its group, when the crawl can tell it
+}
+
+// firstInDoubt is what to read again when no other table tells whether the first
+// one of the group is whole. A MIB that is gone gives no rows, as one the device
+// never had. So where this one has none and another of the MIB has some, that one
+// comes before it and after it: read again, it tells that the MIB is there.
+func (g tableGroup) firstInDoubt(oids mapping.ObjectIDValueMap) []tableInDoubt {
+	first := tableInDoubt{oid: g.tables[0], rows: rowsOf(oids, g.tables[0])}
+	if len(first.rows) == 0 {
+		for _, table := range g.others {
+			if rows := rowsOf(oids, table); len(rows) > 0 {
+				other := tableInDoubt{oid: table, rows: rows}
+				return []tableInDoubt{other, first, other}
+			}
+		}
+	}
+	return []tableInDoubt{first}
 }
 
 // tablesInDoubt gives the tables of portTables that may miss rows the device
@@ -109,9 +127,8 @@ type tableInDoubt struct {
 // group without a row the first table is, since the MIB may be back.
 //
 // Some tables never have a row, and a MIB that is gone has none. So one that has
-// some, of the group or else of the MIB's others, comes ahead of those and after
-// them: read again, it tells that the MIB is there. The error is set when a group
-// has none after an SNMP error.
+// some comes ahead of those and after them (see firstInDoubt). The error is set
+// when a group has none after an SNMP error.
 func tablesInDoubt(oids mapping.ObjectIDValueMap, inPart, repeated []string) ([]tableInDoubt, error) {
 	var doubt []tableInDoubt
 	for _, g := range portTables {
@@ -136,14 +153,7 @@ func tablesInDoubt(oids mapping.ObjectIDValueMap, inPart, repeated []string) ([]
 		case withRows < 0 && errored != "":
 			return nil, fmt.Errorf("an SNMP error ended %s before its first row", errored)
 		case withRows < 0:
-			none := tableInDoubt{oid: g.tables[0], rows: rows[g.tables[0]]}
-			i := slices.IndexFunc(g.others, func(table string) bool { return len(rowsOf(oids, table)) > 0 })
-			if i < 0 {
-				doubt = append(doubt, none)
-				continue
-			}
-			some := tableInDoubt{oid: g.others[i], rows: rowsOf(oids, g.others[i])}
-			doubt = append(doubt, some, none, some)
+			doubt = append(doubt, g.firstInDoubt(oids)...)
 			continue
 		}
 
@@ -215,9 +225,8 @@ func chassisIn(classes map[string]string) int {
 // portsReadWhole is false, with a warning, when the crawl may miss rows of
 // portTables or have some of another device: a port could then be sent under
 // another name, or on another member of a stack, and its cable would stay there.
-// It reads the tables in doubt again, each with the index size sizes gives it,
-// and adds to oids the rows the crawl missed. err is set only when the policy
-// stopped.
+// It reads the tables in doubt again and adds to oids the rows the crawl missed
+// (see readAgain). err is set only when the policy stopped.
 func (r *Runner) portsReadWhole(ctx context.Context, log *slog.Logger, host *snmp.Host, sizes map[string]int, oids mapping.ObjectIDValueMap) (whole bool, err error) {
 	doubt, failed := tablesInDoubt(oids, host.InPart(), host.Repeated())
 	if changed := host.Changed(); changed != nil {
@@ -225,25 +234,7 @@ func (r *Runner) portsReadWhole(ctx context.Context, log *slog.Logger, host *snm
 	}
 	if failed == nil && len(doubt) > 0 {
 		res, err := r.walkAside(ctx, log, func(ctx context.Context) (mapping.ObjectIDValueMap, error) {
-			again := mapping.ObjectIDValueMap{}
-			for _, table := range doubt {
-				rows, err := host.WalkAgain(ctx, table.oid, sizes[table.oid])
-				if err != nil {
-					return nil, fmt.Errorf("a second read of %s: %w", table.oid, err)
-				}
-				given := rowsOf(rows, table.oid)
-				if maps.Equal(table.rows, given) {
-					continue // nothing to add, whoever answered
-				}
-				if err := host.Changed(); err != nil {
-					return nil, fmt.Errorf("a second read of %s: %w", table.oid, err)
-				}
-				if !table.settledBy(given) {
-					return nil, fmt.Errorf("a second read of %s gave other rows", table.oid)
-				}
-				maps.Copy(again, rows)
-			}
-			return again, nil
+			return readAgain(ctx, host, sizes, doubt)
 		})
 		if err != nil {
 			return false, err
@@ -255,6 +246,30 @@ func (r *Runner) portsReadWhole(ctx context.Context, log *slog.Logger, host *snm
 		warnFailed(log, neighborReadFailedMsg, failed)
 	}
 	return failed == nil, nil
+}
+
+// readAgain reads the tables in doubt again, each with the index size sizes gives
+// it, and gives the rows the crawl missed. It fails when that does not settle one.
+func readAgain(ctx context.Context, host *snmp.Host, sizes map[string]int, doubt []tableInDoubt) (mapping.ObjectIDValueMap, error) {
+	missed := mapping.ObjectIDValueMap{}
+	for _, table := range doubt {
+		rows, err := host.WalkAgain(ctx, table.oid, sizes[table.oid])
+		if err != nil {
+			return nil, fmt.Errorf("a second read of %s: %w", table.oid, err)
+		}
+		given := rowsOf(rows, table.oid)
+		if maps.Equal(table.rows, given) {
+			continue // nothing to add, whoever answered
+		}
+		if err := host.Changed(); err != nil {
+			return nil, fmt.Errorf("a second read of %s: %w", table.oid, err)
+		}
+		if !table.settledBy(given) {
+			return nil, fmt.Errorf("a second read of %s gave other rows", table.oid)
+		}
+		maps.Copy(missed, rows)
+	}
+	return missed, nil
 }
 
 // walkAside runs a walk the device does not depend on, with half the time left:
@@ -309,12 +324,21 @@ type neighborRead struct {
 
 // walkNeighbors walks the LLDP tables, each column of the remote table up to
 // one row past the remote row limit, so a device that serves more costs no
-// more than that to read. sysName is the one the crawl read. ok is false when
-// the tables could not be read whole or another device answered. err is set
-// only when the policy stopped.
-func (r *Runner) walkNeighbors(ctx context.Context, log *slog.Logger, host *snmp.Host, sysName string) (values mapping.ObjectIDValueMap, ok bool, err error) {
+// more than that to read. oids is what the crawl read, by objects of the index
+// sizes sizes gives. ok is false when the tables could not be read whole or
+// another device answered. err is set only when the policy stopped.
+//
+// The bridge port table tells which numbers of LLDP ports are no ifIndex, and no
+// other table tells its last row. So it is read again too, but only when a port
+// is placed by its not having one: most devices' port IDs name their interfaces.
+func (r *Runner) walkNeighbors(ctx context.Context, log *slog.Logger, host *snmp.Host, sizes map[string]int, oids mapping.ObjectIDValueMap, vendor string) (values mapping.ObjectIDValueMap, ok bool, err error) {
 	res, err := r.walkAside(ctx, log, func(ctx context.Context) (mapping.ObjectIDValueMap, error) {
-		return host.WalkComplete(snmp.WithMaxRows(ctx, neighbors.MaxRemoteRows+1, neighbors.RemoteTable), neighbors.LLDPObjectIDs())
+		lldp, err := host.WalkComplete(snmp.WithMaxRows(ctx, neighbors.MaxRemoteRows+1, neighbors.RemoteTable), neighbors.LLDPObjectIDs())
+		if err != nil || portNumberIsIfIndex(vendor) || !neighbors.NeedsBasePorts(neighbors.ParseSNMP(oidValues(oids, lldp))) {
+			return lldp, err
+		}
+		_, err = readAgain(ctx, host, sizes, bridgePorts.firstInDoubt(oids))
+		return lldp, err
 	})
 	switch {
 	case err != nil:
@@ -330,7 +354,7 @@ func (r *Runner) walkNeighbors(ctx context.Context, log *slog.Logger, host *snmp
 	// Two devices can answer one address, such as a gateway address a pair
 	// shares or a cluster's at a failover, and this walk is a session of its
 	// own: what another device hears is not on this one's ports.
-	if answered := res.oids[oidSysName].Value; answered != sysName {
+	if answered, sysName := res.oids[oidSysName].Value, oids[oidSysName].Value; answered != sysName {
 		log.Warn(neighborWalkFailedMsg, "error", fmt.Errorf("another device answered: sysName %q after %q", answered, sysName))
 		return nil, false, nil
 	}
@@ -377,11 +401,15 @@ func (r *Runner) readNeighbors(log *slog.Logger, oids, lldp mapping.ObjectIDValu
 	return &neighborRead{
 		data:            data,
 		lldpRead:        lldpRead,
-		numberIsIfIndex: vendor == "juniper",
+		numberIsIfIndex: portNumberIsIfIndex(vendor),
 		ifIndexByIface:  ifIndexByIface,
 		ifIndexByIP:     ifIndexByIP,
 	}
 }
+
+// portNumberIsIfIndex tells the vendors whose LLDP port number is documented to
+// be the ifIndex.
+func portNumberIsIfIndex(vendor string) bool { return vendor == "juniper" }
 
 // oidValues yields the OID and value of every entry of sets, in order.
 func oidValues(sets ...mapping.ObjectIDValueMap) iter.Seq2[string, string] {

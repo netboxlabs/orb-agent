@@ -1082,7 +1082,7 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 	generic := newWalkHandoff(log)
 	startWalk(func() {
 		defer sendWalkPanic(generic)
-		oids, err := host.Walk(walkCtx, genericOIDs, crawlFirst()...)
+		oids, err := host.Walk(walkCtx, genericOIDs, crawlFirst...)
 		generic.deliver(walkResult{oids, err})
 	})
 
@@ -1176,7 +1176,7 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 		}
 	}
 	if cables {
-		lldp, lldpWalked, err = r.walkNeighbors(ctx, log, host, oids[oidSysName].Value)
+		lldp, lldpWalked, err = r.walkNeighbors(ctx, log, host, genericOIDs, oids, vendor)
 		if err != nil {
 			return nil, nil, nil, err
 		}
