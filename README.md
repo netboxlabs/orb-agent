@@ -139,6 +139,11 @@ A special `common` subsection under `backends` defines configuration settings th
             service: "network-monitoring"
 ```
 
+The Diode `target` in this example is for a self-hosted Diode server. For NetBox Enterprise, use the target that fits the install:
+
+- **Embedded Cluster, or Helm with the Gateway API**: `grpcs://<host>`, with no path. From NetBox Enterprise 2.6.0, a target that ends in `/diode` fails on these installs.
+- **Helm, or the Admin Console on an existing cluster, behind an nginx Ingress**: `grpcs://<host>/diode`
+
 ### Policies
 The `policies` section specifies what discovery policies should be passed to each backend. Policies define specific settings for discovery (such as scheduling and default properties) and the scope (targets). Backends can run multiple policies simultaneously, but for each backend all policies must have a unique name. These policies are defined in the `policies` section and are grouped under a subsection for each backend:
 
