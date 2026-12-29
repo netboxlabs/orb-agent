@@ -411,6 +411,7 @@ type matcher struct {
 	readsOf    map[string][]string
 	familyOf   map[string][]string
 	withPort   map[port][]string
+	hearOnly   map[port]bool
 	finds      map[ID]*chassisFind
 	filed      map[*Record]map[ifLookup][]int
 	walks      map[*Record]*unitWalk
@@ -447,6 +448,7 @@ func newMatcher(s *Store) *matcher {
 		readsOf:    map[string][]string{},
 		familyOf:   map[string][]string{},
 		withPort:   map[port][]string{},
+		hearOnly:   map[port]bool{},
 		finds:      map[ID]*chassisFind{},
 		filed:      map[*Record]map[ifLookup][]int{},
 		walks:      map[*Record]*unitWalk{},
@@ -523,7 +525,7 @@ func (m *matcher) neighborOfRow(v *view, i int) *neighbor {
 // reasonOf says why the read of key sends no cable for a neighbor of its own.
 func (m *matcher) reasonOf(n *neighbor, key string) string {
 	switch {
-	case !n.placed:
+	case !n.placed || m.hearsOnly(n.port):
 		return ReasonLocalPortNotSent
 	case len(m.neighborsOf(n.port)) > 1:
 		return ReasonSeveralNeighbors
@@ -2026,9 +2028,15 @@ func (m *matcher) candidate(p port) *candidate {
 	return c
 }
 
-// verdict adds check 3 to checks 1 and 2: "" when the link gets a cable.
+// verdict adds check 3 to checks 1 and 2: "" when the link gets a cable. One on
+// a port that only hears gets none, but stands against other links as it is.
 func (m *matcher) verdict(c *candidate) string {
-	if c.reason != "" {
+	switch {
+	case m.hearsOnly(c.near):
+		return ReasonLocalPortNotSent
+	case m.hearsOnly(c.far):
+		return ReasonPortNotFound
+	case c.reason != "":
 		return c.reason
 	}
 	for _, p := range [2]port{c.near, c.far} {
@@ -2039,6 +2047,19 @@ func (m *matcher) verdict(c *candidate) string {
 		}
 	}
 	return ""
+}
+
+// hearsOnly reports whether a read of the device says that no cable ends on p.
+func (m *matcher) hearsOnly(p port) bool {
+	only, ok := m.hearOnly[p]
+	if !ok {
+		only = slices.ContainsFunc(m.keysWithPort(p), func(key string) bool {
+			rec := m.s.record(key)
+			return slices.ContainsFunc(m.interfacesAt(rec, p), func(i int) bool { return rec.Interfaces[i].HearsOnly })
+		})
+		m.hearOnly[p] = only
+	}
+	return only
 }
 
 // strays says why a neighbor that leads to one port may have been heard on

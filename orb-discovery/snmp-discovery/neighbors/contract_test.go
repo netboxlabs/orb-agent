@@ -44,13 +44,14 @@ type contractRecord struct {
 }
 
 type contractInterface struct {
-	Device   string      `json:"device"`
-	Name     string      `json:"name"`
-	AltNames []string    `json:"alt_names"`
-	Type     string      `json:"type"`
-	MAC      string      `json:"mac"`
-	Parent   string      `json:"parent"`
-	PortID   *contractID `json:"port_id"`
+	Device    string      `json:"device"`
+	Name      string      `json:"name"`
+	AltNames  []string    `json:"alt_names"`
+	Type      string      `json:"type"`
+	MAC       string      `json:"mac"`
+	Parent    string      `json:"parent"`
+	PortID    *contractID `json:"port_id"`
+	HearsOnly bool        `json:"hears_only"`
 }
 
 type contractNeighbor struct {
@@ -134,14 +135,15 @@ func (r contractRecord) toRecord(t *testing.T) neighbors.Record {
 	}
 	for _, i := range r.Interfaces {
 		rec.Interfaces = append(rec.Interfaces, neighbors.Interface{
-			Device:   i.Device,
-			Name:     i.Name,
-			AltNames: i.AltNames,
-			Type:     i.Type,
-			MAC:      i.MAC,
-			Parent:   i.Parent,
-			PortID:   i.PortID.toID(t),
-			Payload:  r.Key + " " + i.Device + " " + i.Name,
+			Device:    i.Device,
+			Name:      i.Name,
+			AltNames:  i.AltNames,
+			Type:      i.Type,
+			MAC:       i.MAC,
+			Parent:    i.Parent,
+			PortID:    i.PortID.toID(t),
+			HearsOnly: i.HearsOnly,
+			Payload:   r.Key + " " + i.Device + " " + i.Name,
 		})
 	}
 	toRows := func(rows []contractNeighbor) []neighbors.Neighbor {

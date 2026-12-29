@@ -1650,6 +1650,52 @@ func TestAPortWithoutANameGetsNoCable(t *testing.T) {
 	}
 }
 
+// A port no cable goes to still hears. sw-b's Ethernet1 was on one port of the
+// device and is on such a port now, which hears it. sw-b's older report still
+// names the first port, and must not put a cable there.
+func TestAPortWithoutACableStillHears(t *testing.T) {
+	toB := heard("sw-b", chassisB, "Ethernet1")
+	swB := func(sysName, port string) map[string]snmp.PDU {
+		return lldpAgent("sw-b", chassisB, lldpPort{ifIndex: 1, name: "Ethernet1", mac: "00:00:5e:00:53:21", hears: []lldpHeard{heard(sysName, chassisA, port)}})
+	}
+	first := lldpPort{ifIndex: 1, name: "Gi1/0/1", mac: "00:00:5e:00:53:11"}
+	second := lldpPort{ifIndex: 2, name: "Gi2/0/2", mac: "00:00:5e:00:53:12"}
+	secondHears := second
+	secondHears.hears = []lldpHeard{toB}
+	short := withChassis(lldpAgent("stack", chassisA, first, secondHears), "1", "1000")
+	maps.DeleteFunc(short, func(oid string, _ snmp.PDU) bool {
+		return strings.HasPrefix(oid, oidEntPhysical) && strings.HasSuffix(oid, ".1")
+	})
+
+	for name, reads := range map[string][]map[string]snmp.PDU{
+		"a port without a name": {
+			lldpAgent("stack", chassisA, first, lldpPort{ifIndex: 2, mac: second.mac, portID: lldpID{subtype: neighbors.PortSubtypeMAC, value: rawMAC(second.mac)}, hears: []lldpHeard{toB}}),
+		},
+		"a port on another device of the stack than before": {
+			withChassis(lldpAgent("stack", chassisA, first, second), "1", "1000"), short,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostB: swB("stack", "Gi1/0/1")})
+			for i, rows := range reads {
+				lab.agents.set(hostA, &rowWalker{rows: rows})
+				lab.logs.Reset()
+				sent := len(lab.client.recorded())
+				lab.read(0)
+				if i == len(reads)-1 {
+					lab.read(1)
+				}
+				lab.pause()
+				assert.Empty(t, cablesIn(lab.client.recorded()[sent:]...), "read %d", i)
+			}
+			reasons := noCableReasons(t, lab.logs)
+			assert.Equal(t, "contradicted", reasons[hostB+"/Ethernet1"])
+			assert.Len(t, reasons, 2)
+			assert.Contains(t, slices.Collect(maps.Values(reasons)), "local_port_not_sent")
+		})
+	}
+}
+
 // A routed port rides nested in its address, or alone in its place, and still
 // gets a cable; its end carries no parent and no primary IP.
 func TestRoutedPortGetsACable(t *testing.T) {
@@ -3007,6 +3053,7 @@ func TestStackPortsHold(t *testing.T) {
 		"another name and back, a port gone":              {{ports: []string{"st 1/1", "st 1/9", "st-2 2/1"}}, {ports: []string{"core 1/1", "core-2 2/1"}}, whole},
 		"another name of one member":                      {whole, {ports: []string{"st 1/1", "x-2 2/1"}}, {ports: []string{"st 1/1", "x-2 2/1"}}},
 		"a device alone":                                  {{ports: []string{"st 1/1"}}, {ports: []string{"st 2/1"}}, {ports: []string{"st 1/1", "st 2/1"}}},
+		"a port without a name on one member":             {{ports: []string{"st 1/1", "st unknown", "st-2 2/1", "st-2 unknown"}}, {ports: []string{"st 1/1", "st unknown", "st 1/2", "st-2 2/1"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var s stackPorts
@@ -3014,7 +3061,7 @@ func TestStackPortsHold(t *testing.T) {
 				var rec neighbors.Record
 				for _, p := range r.ports {
 					device, port, _ := strings.Cut(p, " ")
-					f := neighbors.Interface{Device: device, Name: port, Type: "1000base-t", Payload: p}
+					f := neighbors.Interface{Device: device, Name: port, Type: "1000base-t", HearsOnly: port == mapping.DefaultInterfaceName}
 					if strings.HasPrefix(port, "Vlan") {
 						f.Type = "virtual"
 					}
@@ -3022,14 +3069,8 @@ func TestStackPortsHold(t *testing.T) {
 				}
 				assert.Equal(t, len(r.held), s.hold("sw", &rec), "read %d", i)
 				for j, p := range r.ports {
-					f := rec.Interfaces[j]
-					if slices.Contains(r.held, p) {
-						assert.Equal(t, "virtual", f.Type, "read %d, %s", i, p)
-						assert.Nil(t, f.Payload, "read %d, %s", i, p)
-					} else {
-						assert.Equal(t, strings.Contains(p, "Vlan"), f.Type == "virtual", "read %d, %s", i, p)
-						assert.Equal(t, p, f.Payload, "read %d, %s", i, p)
-					}
+					want := slices.Contains(r.held, p) || strings.HasSuffix(p, " "+mapping.DefaultInterfaceName)
+					assert.Equal(t, want, rec.Interfaces[j].HearsOnly, "read %d, %s", i, p)
 				}
 			}
 			assert.Zero(t, s.hold("another", &neighbors.Record{Interfaces: []neighbors.Interface{{Device: "st", Name: "2/1", Type: "1000base-t"}}}))

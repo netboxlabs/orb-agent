@@ -4,14 +4,15 @@ import "strings"
 
 // Interface is one interface of a device, as the matcher needs to know it.
 type Interface struct {
-	Device   string   // identity of the NetBox device this interface belongs to
-	Name     string   // the name this read sends
-	AltNames []string // other names the device gives it
-	Type     string   // NetBox interface type
-	MAC      string   // 12 lower-case hex digits; "" when none, and all zeros is none
-	Parent   string   // name of its parent interface on the same Device, "" when none
-	PortID   *ID      // its own LLDP port ID, when known
-	Payload  any      // what the cable builder needs to reference it; never read here
+	Device    string   // identity of the NetBox device this interface belongs to
+	Name      string   // the name this read sends
+	AltNames  []string // other names the device gives it
+	Type      string   // NetBox interface type
+	MAC       string   // 12 lower-case hex digits; "" when none, and all zeros is none
+	Parent    string   // name of its parent interface on the same Device, "" when none
+	PortID    *ID      // its own LLDP port ID, when known
+	HearsOnly bool     // a port like any other, but no cable ends on it
+	Payload   any      // what the cable builder needs to reference it; never read here
 }
 
 // Neighbor is one row heard on a local port, as collected.

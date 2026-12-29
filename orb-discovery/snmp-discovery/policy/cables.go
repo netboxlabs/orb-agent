@@ -504,11 +504,9 @@ func recordInterface(iface *diode.Interface, walked neighbors.WalkedInterface, u
 	}
 
 	f = neighbors.Interface{Device: key, Name: iface.GetName(), Type: iface.GetType(), MAC: walked.MAC}
-	if f.Name == mapping.DefaultInterfaceName {
-		// Any interface without a name goes by this one, so it is no port of
-		// the device a cable could stay on.
-		f.Type = "virtual"
-	}
+	// Any interface without a name goes by this one, so it is no port of the
+	// device a cable could stay on.
+	f.HearsOnly = f.Name == mapping.DefaultInterfaceName
 	if iface.Parent != nil {
 		f.Parent = iface.Parent.GetName()
 	}
@@ -673,16 +671,17 @@ type portPlaces struct {
 	on      map[string][]string
 }
 
-// hold takes the ports of rec that an earlier read gave on another device of the
-// stack out of the matching, and returns how many. A read lists the members it
-// finds, and the first of them goes by the stack's own name. So while one is out,
+// hold keeps cables off the ports of rec that an earlier read gave on another
+// device of the stack, and returns how many. A read lists the members it finds,
+// and the first of them goes by the stack's own name. So while one is out,
 // another's ports can go on its device, and a cable sent there would stay. A
 // port no read gave before is held on such a device too.
 func (s *stackPorts) hold(key string, rec *neighbors.Record) (held int) {
+	endsCables := func(f neighbors.Interface) bool { return neighbors.CanCable(f.Type) && !f.HearsOnly }
 	now := portPlaces{devices: map[string]bool{}, on: map[string][]string{}}
 	for _, f := range rec.Interfaces {
 		now.devices[f.Device] = true
-		if neighbors.CanCable(f.Type) && !slices.Contains(now.on[f.Name], f.Device) {
+		if endsCables(f) && !slices.Contains(now.on[f.Name], f.Device) {
 			now.on[f.Name] = append(now.on[f.Name], f.Device)
 		}
 	}
@@ -716,8 +715,8 @@ func (s *stackPorts) hold(key string, rec *neighbors.Record) (held int) {
 	}
 	for i := range rec.Interfaces {
 		f := &rec.Interfaces[i]
-		if neighbors.CanCable(f.Type) && (moved[f.Name] || mixed[f.Device] && was.on[f.Name] == nil) {
-			f.Type, f.Payload = "virtual", nil
+		if endsCables(*f) && (moved[f.Name] || mixed[f.Device] && was.on[f.Name] == nil) {
+			f.HearsOnly = true
 			held++
 		}
 	}
