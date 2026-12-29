@@ -121,11 +121,12 @@ Member-port → aggregate associations (`Interface.lag`) come from the standard 
 
 Cables (`discover_cables`) come from LLDP-MIB: `lldpLocChassisId`, `lldpLocPortTable` and `lldpRemTable`. No vendor MIB is read, so any device that implements LLDP-MIB is covered. The option and its rules are in the [Cables](./README.md#cables) section of the README.
 
-* A device that hides LLDP-MIB can still be the far end of a link that another device finds by name.
+* A device that hides LLDP-MIB can still be the far end of a link that another device finds by name, when the chassis MAC it sends over LLDP is the MAC of one of its interfaces.
 * An LLDP local port number whose own port ID names no interface, by name or by MAC, is placed only where the device's other ports prove the numbering, and not where two proven numberings disagree on it; on a device whose `sysObjectID` is under `1.3.6.1.4.1.2636` the number is read as the ifIndex.
 * A device that returns no `lldpLocPortTable`, and whose `sysObjectID` is not under `1.3.6.1.4.1.2636`, places none of the neighbors it reports, since nothing proves how its numbers read. Its neighbors are counted as `local_port_not_sent`, and it gets cables only from what the other end reports.
 * Some LLDP agents send a chassis or port ID with the NUL that ends its text as a C string, and others do not. One NUL after text is left out of the ID, except after a single character in an ID whose subtype is local or missing: the two bytes can be a port number.
 * RouterOS can give a port of a bridge or a bond an LLDP port ID with their names before the port's, such as `bridge1/ether2`. That names no port, so a link to such a port gets no cable (`port_not_found`).
+* A Linux server whose bridge, bond or VLAN interface has the MAC of its network port gets no cable on that port while its LLDP agent gives the MAC as the port ID, since several interfaces have it (`local_port_not_sent` at the server, `port_ambiguous` or `port_not_found` at the switch). Have the agent give interface names, in lldpd with `configure lldp portidsubtype ifname`.
 * LLDP-V2-MIB is not read.
 
 ## Interface ↔ VLAN associations

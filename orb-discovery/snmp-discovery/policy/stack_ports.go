@@ -24,7 +24,7 @@ type stackSeen struct {
 	id      *neighbors.ID               // the last chassis ID it gave of itself over LLDP, if any
 	chassis map[int]string              // the serial number of the chassis each device is
 	first   int                         // the member number of the one with the stack's own name
-	taker   string                      // the serial number of the chassis that had that name in the last read, if with another number while a member was out
+	taker   string                      // the serial number of the chassis that had that name in the last read, if with a higher number while a member was out
 	told    bool                        // whether a read put a port on a member
 	tells   bool                        // whether the last one did
 	on      map[string][]int            // the devices each port name is on, sorted
@@ -60,7 +60,7 @@ func stackViewOf(places mapping.StackPlaces) stackView {
 // own name. So while a member is out, a device can be another one than its name
 // says. Its serial number tells, and then no cable goes to any of its ports. A
 // chassis no read listed before may be another member too, when it has that name
-// with another number than the first member's. If the next read has it there as
+// with a higher number than the first member's. If the next read has it there as
 // well, it is the one that goes by the name now. But one with the number of a
 // member, in the first read without the first, has only replaced that member.
 //
@@ -74,8 +74,8 @@ func stackViewOf(places mapping.StackPlaces) stackView {
 // gave before, named for a member the read does not list, may be that of a
 // member that joins.
 //
-// A device of which no read puts a port on a member has them all on the stack's
-// own device in every read.
+// Until a read puts a port of a device on a member, all its ports are on the
+// stack's own device.
 func (s *stackPorts) hold(key string, view stackView, rec *neighbors.Record) (moved int) {
 	endsCables := func(f neighbors.Interface) bool { return neighbors.CanCable(f.Type) && !f.HearsOnly }
 	now := stackSeen{names: rec.Names, id: rec.ChassisID, chassis: maps.Clone(view.chassis), first: view.first, on: map[string][]int{}, again: map[string]mapping.Unplaced{}}

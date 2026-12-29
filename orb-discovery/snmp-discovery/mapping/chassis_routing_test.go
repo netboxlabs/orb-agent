@@ -342,6 +342,8 @@ func TestStackPlacesFrom(t *testing.T) {
 	})
 	blank := fixtureCisco3850TwoMemberStack() // a row for the second, which is not there
 	blank[oidEntPhysicalSerialNum+"1000"] = Value{Value: " "}
+	inside := maps.Clone(blank) // a chassis in the first one, which is no member
+	inside[oidEntPhysicalContainedIn+"1000"] = Value{Value: "1"}
 	oneSerial := fixtureCisco3850TwoMemberStack() // which drops the second row, that the table still leads to
 	oneSerial[oidEntPhysicalSerialNum+"1000"] = oneSerial[oidEntPhysicalSerialNum+"1"]
 	noChassis := ObjectIDValueMap{".1.3.6.1.2.1.1.5.0": {Value: "sw"}}
@@ -391,6 +393,12 @@ func TestStackPlacesFrom(t *testing.T) {
 			without("Gi1/0/1", "1/2/2"),
 			map[Unplaced][]string{Absent: seconds, Unlisted: none},
 		},
+		"a device of one chassis that maps no port, with another inside it": {
+			inside, false,
+			map[string]StackMember{"3850-stack": first},
+			without("Gi1/0/1", "1/2/2"),
+			map[Unplaced][]string{Unlisted: slices.Concat(none, seconds)},
+		},
 		"a stack that gives one serial number twice": {
 			oneSerial, true,
 			map[string]StackMember{"3850-stack": first},
@@ -439,4 +447,20 @@ func TestStackPlacesFrom(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Of two interfaces with one name, the table can put one on a member and leave
+// the other on the stack's own device.
+func TestStackPlacesFromTwoPortsOfOneName(t *testing.T) {
+	oids := fixtureCisco3850TwoMemberStack()
+	oids[oidEntPhysicalContainedIn+"2000"] = Value{Value: "1000"}
+	oids[".1.3.6.1.2.1.47.1.3.2.1.2.2000.0"] = Value{Value: ".1.3.6.1.2.1.2.2.1.1.1"}
+	master := &diode.Device{Name: strPtr("3850-stack")}
+	mapped, other := &diode.Interface{Name: strPtr("mgmt"), Device: master}, &diode.Interface{Name: strPtr("mgmt"), Device: master}
+	ifIndexByIface := map[*diode.Interface]int{mapped: 1, other: 2}
+	entities := TranslateAsStack([]diode.Entity{master, mapped, other}, oids, ifIndexByIface, nil, "", ModelNotPinned, slog.New(slog.DiscardHandler))
+
+	assert.Equal(t, "3850-stack-2", *mapped.Device.Name)
+	assert.Same(t, master, other.Device)
+	assert.Equal(t, map[string]Unplaced{"mgmt": Untold}, StackPlacesFrom(entities, oids, ifIndexByIface).Unplaced)
 }
