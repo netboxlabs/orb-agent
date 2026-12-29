@@ -894,6 +894,39 @@ func resolveInterfaceName(source, ifDescr, ifName string) string {
 	}
 }
 
+// NamedOtherwise gives the ifIndexes of the interfaces that another read of the
+// device may name another way. One that comes up or goes away while the device is
+// read can have a row of ifDescr and none of ifName, or the other way round. Then
+// its name here is from the column it has. Where no interface has both, the device
+// lists some in one table and some in the other, and every read names them alike.
+func NamedOtherwise(oids ObjectIDValueMap, source string) map[int]bool {
+	const another = "another"
+	both, out := false, map[int]bool{}
+	for oid, value := range oids {
+		text := trimSNMPString(value.Value)
+		var other, name string // the oid of its row in the other column, and its name with one there
+		index, isDescr := strings.CutPrefix(oid, oidIfDescr)
+		if isDescr {
+			other, name = oidIfName+index, resolveInterfaceName(source, text, another)
+		} else {
+			var isName bool
+			if index, isName = strings.CutPrefix(oid, oidIfName); !isName {
+				continue
+			}
+			other, name = oidIfDescr+index, resolveInterfaceName(source, another, text)
+		}
+		if _, has := oids[other]; has {
+			both = true
+		} else if ifIndex, err := strconv.Atoi(index); err == nil && name != text {
+			out[ifIndex] = true
+		}
+	}
+	if !both {
+		return nil
+	}
+	return out
+}
+
 // NewInterfaceMapper creates a new InterfaceMapper. nameSource is one of
 // config.InterfaceNameSource{Auto,IfName,IfDescr}; an empty or unrecognized
 // value is normalized to "auto". This normalization is a silent defensive

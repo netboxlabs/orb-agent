@@ -1,6 +1,9 @@
 package mapping
 
 import (
+	"maps"
+	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -44,6 +47,56 @@ func TestResolveInterfaceName(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, resolveInterfaceName(tc.source, tc.ifDescr, tc.ifName))
+		})
+	}
+}
+
+// An interface without a row in the column its name comes from goes by the other
+// one's text in this read. A row without a text is a row.
+func TestNamedOtherwise(t *testing.T) {
+	const none = "-"
+	type columns struct{ ifDescr, ifName string }
+	whole := columns{"GigabitEthernet1/0/1", "Gi1/0/1"}
+	for name, tc := range map[string]struct {
+		rows   []columns // by ifIndex, from 1
+		source string
+		want   []int
+	}{
+		"every row is there":                      {[]columns{whole, whole}, "auto", nil},
+		"no ifDescr":                              {[]columns{whole, {none, "Gi1/0/2"}, whole}, "auto", []int{2}},
+		"no ifDescr, source unset":                {[]columns{whole, {none, "Gi1/0/2"}}, "", []int{2}},
+		"no ifDescr, named by ifDescr":            {[]columns{whole, {none, "Gi1/0/2"}}, "ifdescr", []int{2}},
+		"no ifDescr, named by ifName":             {[]columns{whole, {none, "Gi1/0/2"}}, "ifname", nil},
+		"an empty ifDescr":                        {[]columns{whole, {"", "Gi1/0/2"}}, "auto", nil},
+		"no ifName":                               {[]columns{whole, {"GigabitEthernet1/0/2", none}}, "auto", nil},
+		"no ifName, named by ifDescr":             {[]columns{whole, {"GigabitEthernet1/0/2", none}}, "ifdescr", nil},
+		"no ifName, named by ifName":              {[]columns{whole, {"GigabitEthernet1/0/2", none}}, "ifname", []int{2}},
+		"an empty ifName, named by ifName":        {[]columns{whole, {"GigabitEthernet1/0/2", ""}}, "ifname", nil},
+		"no ifName, ifDescr ends in a space":      {[]columns{whole, {"mgmt0: ", none}}, "auto", nil},
+		"no ifName, ifDescr tells the hardware":   {[]columns{whole, {"Unit: 1 Slot: 0 Port: 2 Gigabit", none}}, "auto", []int{2}},
+		"the same, named by ifDescr":              {[]columns{whole, {"Unit: 1 Slot: 0 Port: 2 Gigabit", none}}, "ifdescr", nil},
+		"some interfaces in each column":          {[]columns{{"eth0", none}, {none, "GigabitEthernet 1/1"}, {none, "GigabitEthernet 1/2"}}, "auto", nil},
+		"the same, named by ifName":               {[]columns{{"eth0", none}, {none, "GigabitEthernet 1/1"}}, "ifname", nil},
+		"one of each, and one in both":            {[]columns{{"eth0", none}, {none, "Gi1/0/2"}, whole}, "auto", []int{2}},
+		"one of each, and one in both, by ifName": {[]columns{{"eth0", none}, {none, "Gi1/0/2"}, whole}, "ifname", []int{1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			oids := ObjectIDValueMap{
+				".1.3.6.1.2.1.2.2.1.3.9":       {Value: "6"},
+				".1.3.6.1.2.1.31.1.1.1.18.8":   {Value: "uplink"},
+				".1.3.6.1.2.1.2.2.1.2.x":       {Value: "eth9"},
+				".1.3.6.1.2.1.31.1.1.1.10.7.1": {Value: "1"},
+			}
+			for i, row := range tc.rows {
+				n := strconv.Itoa(i + 1)
+				if row.ifDescr != none {
+					oids[".1.3.6.1.2.1.2.2.1.2."+n] = Value{Value: row.ifDescr}
+				}
+				if row.ifName != none {
+					oids[".1.3.6.1.2.1.31.1.1.1.1."+n] = Value{Value: row.ifName}
+				}
+			}
+			assert.Equal(t, tc.want, slices.Sorted(maps.Keys(NamedOtherwise(oids, tc.source))))
 		})
 	}
 }

@@ -3266,6 +3266,70 @@ func TestStackPortsHold(t *testing.T) {
 	}
 }
 
+// An interface that comes up while the crawl reads, or goes away, as those of a
+// stack's member do, can have a row of only one of ifDescr and ifName. When that
+// is not the one it is named by, it goes by its name in this read only, so no
+// cable goes to it.
+func TestAPortWithANameOfOneReadGetsNoCable(t *testing.T) {
+	const ifDescr, ifName, none = ".1.3.6.1.2.1.2.2.1.2.", ".1.3.6.1.2.1.31.1.1.1.1.", "-"
+	const byIfName = "\n        interface_name_source: ifname"
+	type texts [4]string // the ifDescr, or the ifName, of ports 1 to 3 and of one more interface
+	long := texts{"Ethernet port 1", "Ethernet port 2", "Ethernet port 3", "loopback"}
+	short := texts{"Eth1", "Eth2", "Eth3", "Lo"}
+	without := func(of texts, n int) texts { of[n-1] = none; return of }
+	hardware := texts{"Unit: 1 Port: 1", "Unit: 1 Port: 2", "Unit: 1 Port: 3", "loopback"}
+	same := texts{"Ethernet", "Ethernet", "Ethernet", "loopback"}
+	for name, tc := range map[string]struct {
+		options       string
+		descrs, names texts
+		want          []string
+	}{
+		"each has both":                               {"", long, short, long[:3]},
+		"one has no ifDescr":                          {"", without(long, 2), short, []string{long[0], long[2]}},
+		"one has no ifDescr, named by ifName":         {byIfName, without(long, 2), short, short[:3]},
+		"one has an empty ifDescr":                    {"", texts{long[0], "", long[2], long[3]}, short, []string{short[1], long[0], long[2]}},
+		"one has no ifName":                           {"", long, without(short, 2), long[:3]},
+		"one has no ifName, named by ifName":          {byIfName, long, without(short, 2), []string{short[0], short[2]}},
+		"one has no ifName, ifDescr tells what it is": {"", hardware, without(short, 2), []string{short[0], short[2]}},
+		"one has no ifName, all of one ifDescr":       {"", same, without(short, 2), nil},
+		"all of one ifDescr":                          {"", same, short, short[:3]},
+		"the ports have no ifDescr, others do":        {"", texts{none, none, none, long[3]}, texts{short[0], short[1], short[2], none}, short[:3]},
+		"none has an ifDescr":                         {"", texts{none, none, none, none}, short, short[:3]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var near, far []lldpPort
+			for n := 1; n <= 3; n++ {
+				eth, ethernet := fmt.Sprintf("Eth%d", n), fmt.Sprintf("Ethernet%d", n)
+				near = append(near, lldpPort{ifIndex: n, name: eth, mac: fmt.Sprintf("00:00:5e:00:53:1%d", n), hears: []lldpHeard{heard("sw-b", chassisB, ethernet)}})
+				far = append(far, lldpPort{ifIndex: n, name: ethernet, mac: fmt.Sprintf("00:00:5e:00:53:2%d", n), hears: []lldpHeard{heard("sw-a", chassisA, eth)}})
+			}
+			rows := lldpAgent("sw-a", chassisA, near...)
+			for n := range 4 {
+				for column, text := range map[string]string{ifDescr: tc.descrs[n], ifName: tc.names[n]} {
+					oid := column + strconv.Itoa(n+1)
+					delete(rows, oid)
+					if text != none {
+						rows[oid] = snmp.PDU{Type: gosnmp.OctetString, Value: text}
+					}
+				}
+			}
+			lab := newCableLab(t, cablePolicy(tc.options, bothTargets), map[string]map[string]snmp.PDU{
+				hostA: rows,
+				hostB: lldpAgent("sw-b", chassisB, far...),
+			})
+			lab.read(0)
+			lab.read(1)
+			lab.pause()
+			got := map[string]bool{}
+			for _, c := range cablesIn(lab.client.recorded()...) {
+				near, _ := strings.CutPrefix(endNames(t, c)[0], "sw-a/")
+				got[near] = true
+			}
+			assert.ElementsMatch(t, tc.want, slices.Collect(maps.Keys(got)))
+		})
+	}
+}
+
 // Only the map of its parts to its interfaces tells that the stack's eth2 is on
 // the second member. The crawl lost that member's row and, while the process was
 // away, the map. A second read of the row alone would make the device a stack

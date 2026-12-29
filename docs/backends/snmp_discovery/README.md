@@ -830,6 +830,12 @@ that ended one, a table that did not end at a repeated row, no row that changed
 between the two reads, and the same `sysName` after both. In any other case the
 device is sent without cables on that run.
 
+An interface that comes up or goes away during the walk can have a row in only one
+of `ifDescr` and `ifName`. When its name comes from the other one (see
+`interface_name_source`), it goes by the one it has on that run only, and no cable
+is sent on it. Where no interface has a row in both, the device lists its ports in
+one of the two, and they get their cables.
+
 LLDP can number ports by bridge port, and only `dot1dBasePortIfIndex` tells which
 interface that is. Few devices need it, since LLDP gives an ID for each port too,
 and most name an interface or give its MAC. When the ID of a port that hears a

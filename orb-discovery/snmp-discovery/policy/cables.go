@@ -122,9 +122,11 @@ func (g tableGroup) firstInDoubt(oids mapping.ObjectIDValueMap) []tableInDoubt {
 // again, as repeated. The exit of the process that serves a MIB ends one too, and
 // no request sees that. Either way the last rows are missing, so a table is in
 // doubt when it lacks the last row of its group, and each is when none of them
-// ended as it should. In a stack, or what a second read may show to be one, the
-// map from entities to interfaces always is: no other table has its rows. Of a
-// group without a row the first table is, since the MIB may be back.
+// ended as it should. One that lacks another row is not: that interface came up or
+// went away during the walk (see mapping.NamedOtherwise). In a stack, or what a
+// second read may show to be one, the map from entities to interfaces always is: no
+// other table has its rows. Of a group without a row the first table is, since the
+// MIB may be back.
 //
 // Some tables never have a row, and a MIB that is gone has none. So one that has
 // some comes ahead of those and after them (see firstInDoubt). The error is set
@@ -318,6 +320,7 @@ type neighborRead struct {
 	data            neighbors.SNMPData
 	lldpRead        bool
 	numberIsIfIndex bool
+	namedOtherwise  map[int]bool             // by ifIndex (see mapping.NamedOtherwise)
 	ifIndexByIface  map[*diode.Interface]int // interfaces as mapped
 	ifIndexByIP     map[*diode.IPAddress]int // the interface each address entity is assigned to
 }
@@ -402,6 +405,7 @@ func (r *Runner) readNeighbors(log *slog.Logger, oids, lldp mapping.ObjectIDValu
 		data:            data,
 		lldpRead:        lldpRead,
 		numberIsIfIndex: portNumberIsIfIndex(vendor),
+		namedOtherwise:  mapping.NamedOtherwise(oids, r.config.Options.InterfaceNameSourceMode()),
 		ifIndexByIface:  ifIndexByIface,
 		ifIndexByIP:     ifIndexByIP,
 	}
@@ -507,6 +511,7 @@ func buildNeighborRecord(entities []diode.Entity, read *neighborRead) (rec neigh
 		if !keep {
 			continue
 		}
+		f.HearsOnly = f.HearsOnly || read.namedOtherwise[ifIndex]
 		if n, isPlaced := portOn[ifIndex]; isPlaced {
 			if id, has := read.data.LocPorts[n]; has {
 				f.PortID = &id
