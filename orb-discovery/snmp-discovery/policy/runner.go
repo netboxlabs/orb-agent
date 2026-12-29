@@ -113,6 +113,7 @@ type Runner struct {
 	assetTagOwners   map[string]string
 	assetTagOwnersMu sync.Mutex
 	neighborStore    *neighbors.Store // nil unless discover_cables is on
+	stackPorts       stackPorts       // the devices the ports of its stacks are on
 	cables           cableRound       // the reads whose cables wait for the reads to pause
 	// An unscoped VLAN is a config mistake, not an event: the policy either
 	// sets a scope or it does not. Warn once per runner rather than once per

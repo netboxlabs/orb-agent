@@ -2832,6 +2832,147 @@ func TestAStackReadInPartMovesNoCable(t *testing.T) {
 	}
 }
 
+// While the first member of a stack is out, a read lists the second alone, and
+// its ports go on the device named after the stack, the first member's. NetBox
+// has them on the second member's own device, so no cable goes where that read
+// puts them: neither from the read nor, as the far end, from sw-b's or sw-c's.
+// Ports the read leaves where they were keep theirs.
+func TestAStackWithoutOneOfItsMembersMovesNoCable(t *testing.T) {
+	const portsMoved = "ports on another device of the stack than before; no cable is sent on them"
+	port := func(member, ifIndex int, hears ...lldpHeard) lldpPort {
+		return lldpPort{ifIndex: ifIndex, name: fmt.Sprintf("Gi%d/0/%d", member, ifIndex), mac: fmt.Sprintf("00:00:5e:00:53:1%d", ifIndex), hears: hears}
+	}
+	toB, toC := heard("sw-b", chassisB, "Ethernet1"), heard("sw-c", chassisC, "Ethernet3")
+	stack := func(ports ...lldpPort) map[string]snmp.PDU { return lldpAgent("stack", chassisA, ports...) }
+	whole := withChassis(stack(port(1, 1, toB), port(2, 2, toC)), "1", "1000")
+	gone := func(rows map[string]snmp.PDU, entity string) map[string]snmp.PDU {
+		maps.DeleteFunc(rows, func(oid string, _ snmp.PDU) bool {
+			return strings.HasPrefix(oid, oidEntPhysical) && strings.HasSuffix(oid, "."+entity)
+		})
+		return rows
+	}
+	second := gone(withChassis(stack(port(2, 2, toC)), "1", "1000"), "1")
+	first := gone(withChassis(stack(port(1, 1, toB), port(2, 2, toC)), "1", "1000"), "1000")
+	noInventory := stack(port(1, 1, toB), port(2, 2, toC))
+	renamed := withChassis(lldpAgent("core", chassisA, port(1, 1, toB), port(2, 2, toC)), "1", "1000")
+	named := func(sysName string) map[string]map[string]snmp.PDU {
+		return map[string]map[string]snmp.PDU{
+			hostB: lldpAgent("sw-b", chassisB, lldpPort{ifIndex: 1, name: "Ethernet1", mac: "00:00:5e:00:53:21", hears: []lldpHeard{heard(sysName, chassisA, "Gi1/0/1")}}),
+			hostC: lldpAgent("sw-c", chassisC, lldpPort{ifIndex: 3, name: "Ethernet3", mac: macC3, hears: []lldpHeard{heard(sysName, chassisA, "Gi2/0/2")}}),
+		}
+	}
+	link1, link2 := "stack/Gi1/0/1 sw-b/Ethernet1", "stack-2/Gi2/0/2 sw-c/Ethernet3"
+	both := []string{link2, link1}
+
+	type round struct {
+		stack map[string]snmp.PDU // nil: no answer
+		want  []string
+		moved float64 // ports the warning counts, 0 for none
+	}
+	for name, rounds := range map[string][]round{
+		"the first member":                         {{whole, both, 0}, {second, nil, 1}, {second, nil, 1}, {whole, both, 0}},
+		"the second member, its ports still there": {{whole, both, 0}, {first, []string{link1}, 1}, {whole, both, 0}},
+		"the whole inventory":                      {{whole, both, 0}, {noInventory, []string{link1}, 1}, {whole, both, 0}},
+		"after a read that failed":                 {{whole, both, 0}, {nil, nil, 0}, {second, nil, 1}, {whole, both, 0}},
+		// Nothing tells that this read is not of the device NetBox should have.
+		"in the first read of the policy": {{second, []string{"stack/Gi2/0/2 sw-c/Ethernet3"}, 0}, {whole, both, 0}},
+		// A name no device of the stack had is a new one, not another member's.
+		"none, but another name": {{whole, both, 0}, {renamed, []string{"core-2/Gi2/0/2 sw-c/Ethernet3", "core/Gi1/0/1 sw-b/Ethernet1"}, 0}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lab := newCableLab(t, cablePolicy("", threeTargets), map[string]map[string]snmp.PDU{})
+			for i, round := range rounds {
+				lab.agents.set(hostA, &rowWalker{rows: round.stack})
+				if round.stack == nil {
+					lab.agents.set(hostA, &scriptedWalker{script: map[string]walkScript{oidSysName: {err: errors.New("request timeout (after 0 retries)")}}})
+				}
+				sysName, _ := round.stack[oidSysName].Value.(string)
+				for host, rows := range named(sysName) {
+					lab.agents.set(host, &rowWalker{rows: rows})
+				}
+				lab.logs.Reset()
+				sent := len(lab.client.recorded())
+				for target := range 3 {
+					lab.read(target)
+				}
+				lab.pause()
+				got := map[string]bool{}
+				for _, c := range cablesIn(lab.client.recorded()[sent:]...) {
+					ends := endNames(t, c)
+					got[ends[0]+" "+ends[1]] = true
+				}
+				assert.Equal(t, round.want, slices.Sorted(maps.Keys(got)), "round %d", i)
+				var moved float64
+				for _, w := range recordsWithMessage(t, lab.logs, portsMoved) {
+					assert.Equal(t, "WARN", w["level"])
+					moved += w["ports"].(float64)
+				}
+				assert.Equal(t, round.moved, moved, "round %d", i)
+			}
+		})
+	}
+}
+
+// Each case lists the reads of one target, each with the ports it gives, as
+// "device port", and those of them it holds: ports an earlier read gave on
+// another device of the stack, and new ones beside them.
+func TestStackPortsHold(t *testing.T) {
+	type read struct{ ports, held []string }
+	whole := read{ports: []string{"st 1/1", "st Vlan1", "st-2 2/1"}}
+	short := read{ports: []string{"st 2/1", "st Vlan1"}, held: []string{"st 2/1"}} // the second member alone
+	for name, reads := range map[string][]read{
+		"a stack with all its members":                    {whole, whole},
+		"one member out for two reads":                    {whole, short, short, whole},
+		"one member out in the first read":                {{ports: short.ports}, whole, whole},
+		"a member out, its ports listed later on":         {whole, {ports: []string{"st 1/1"}}, {ports: []string{"st 1/1"}}, {ports: []string{"st 1/1", "st 2/1"}, held: []string{"st 2/1"}}},
+		"a first member with no port, and it is out":      {{ports: []string{"st Vlan1", "st-2 2/1"}}, short},
+		"a member more":                                   {whole, {ports: append(slices.Clone(whole.ports), "st-3 3/1")}, whole},
+		"a port new while a member is out":                {whole, {ports: []string{"st 2/1", "st 2/2"}, held: []string{"st 2/1", "st 2/2"}}, {ports: []string{"st 1/1", "st-2 2/1", "st-2 2/2"}}},
+		"a port new while a member is out, then in place": {whole, {ports: []string{"st 1/1", "st 2/2"}}, {ports: []string{"st 1/1", "st-2 2/1", "st-2 2/2"}}},
+		"a port new on a member that did not move":        {{ports: []string{"st 1/1", "st-2 2/1", "st-3 3/1"}}, {ports: []string{"st 2/1", "st-3 3/1", "st-3 3/2"}, held: []string{"st 2/1"}}},
+		"a port gone, then on another device":             {whole, {ports: []string{"st 1/1", "st-2 2/2"}}, {ports: []string{"st 1/1", "st 2/1", "st-2 2/2"}}},
+		"a port listed twice":                             {whole, {ports: append(slices.Clone(whole.ports), "st 1/1")}},
+		"a port name each member has":                     {{ports: []string{"st mgmt", "st-2 mgmt"}}, {ports: []string{"st-2 mgmt", "st mgmt"}}},
+		"a port name each member has, a member out":       {{ports: []string{"st mgmt", "st-2 mgmt"}}, {ports: []string{"st mgmt"}, held: []string{"st mgmt"}}},
+		"a VLAN interface on another device":              {{ports: []string{"st 1/1", "st-2 2/1", "st-2 Vlan1"}}, {ports: []string{"st 1/1", "st-2 2/1", "st Vlan1", "st 1/2"}}},
+		"another name, and the first one again":           {whole, {ports: []string{"core 1/1", "core-2 2/1"}}, whole},
+		"another name, a port gone and back":              {{ports: []string{"st 1/1", "st 1/9", "st-2 2/1"}}, {ports: []string{"core 1/1", "core-2 2/1"}}, {ports: []string{"core 1/1", "core 1/9", "core-2 2/1"}}},
+		"another name and back, a port gone":              {{ports: []string{"st 1/1", "st 1/9", "st-2 2/1"}}, {ports: []string{"core 1/1", "core-2 2/1"}}, whole},
+		"another name of one member":                      {whole, {ports: []string{"st 1/1", "x-2 2/1"}}, {ports: []string{"st 1/1", "x-2 2/1"}}},
+		"a device alone":                                  {{ports: []string{"st 1/1"}}, {ports: []string{"st 2/1"}}, {ports: []string{"st 1/1", "st 2/1"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var s stackPorts
+			for i, r := range reads {
+				var rec neighbors.Record
+				for _, p := range r.ports {
+					device, port, _ := strings.Cut(p, " ")
+					f := neighbors.Interface{Device: device, Name: port, Type: "1000base-t", Payload: p}
+					if strings.HasPrefix(port, "Vlan") {
+						f.Type = "virtual"
+					}
+					rec.Interfaces = append(rec.Interfaces, f)
+				}
+				assert.Equal(t, len(r.held), s.hold("sw", &rec), "read %d", i)
+				for j, p := range r.ports {
+					f := rec.Interfaces[j]
+					if slices.Contains(r.held, p) {
+						assert.Equal(t, "virtual", f.Type, "read %d, %s", i, p)
+						assert.Nil(t, f.Payload, "read %d, %s", i, p)
+					} else {
+						assert.Equal(t, strings.Contains(p, "Vlan"), f.Type == "virtual", "read %d, %s", i, p)
+						assert.Equal(t, p, f.Payload, "read %d, %s", i, p)
+					}
+				}
+			}
+			assert.Zero(t, s.hold("another", &neighbors.Record{Interfaces: []neighbors.Interface{{Device: "st", Name: "2/1", Type: "1000base-t"}}}))
+			if name == "a device alone" {
+				assert.Empty(t, s.stacks, "only a stack's ports are kept")
+			}
+		})
+	}
+}
+
 // Only the map of its parts to its interfaces tells that the stack's eth2 is on
 // the second member. The crawl lost that member's row and, while the process was
 // away, the map. A second read of the row alone would make the device a stack

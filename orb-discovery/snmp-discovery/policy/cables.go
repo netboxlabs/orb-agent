@@ -33,6 +33,7 @@ const (
 	neighborNoCableMsg    = "neighbor without a cable"
 	cablesNotAcceptedMsg  = "cables not accepted"
 	cableStepFailedMsg    = "cable step failed; the device was sent without cables"
+	portsMovedMsg         = "ports on another device of the stack than before; no cable is sent on them"
 
 	oidSysName          = ".1.3.6.1.2.1.1.5.0"
 	oidEntPhysicalClass = ".1.3.6.1.2.1.47.1.1.1.1.5"
@@ -657,6 +658,84 @@ func (r *Runner) stopCables() {
 	}
 }
 
+// stackPorts keeps, by store key, where the policy's reads first gave the ports
+// of each stack. NetBox has them there.
+type stackPorts struct {
+	mu     sync.Mutex
+	stacks map[string]portPlaces
+}
+
+// portPlaces is the devices a read gave, and those each port name is on, sorted.
+type portPlaces struct {
+	devices map[string]bool
+	on      map[string][]string
+}
+
+// hold takes the ports of rec that an earlier read gave on another device of the
+// stack out of the matching, and returns how many. A read lists the members it
+// finds, and the first of them goes by the stack's own name. So while one is out,
+// another's ports can go on its device, and a cable sent there would stay. A
+// port no read gave before is held on such a device too.
+func (s *stackPorts) hold(key string, rec *neighbors.Record) (held int) {
+	now := portPlaces{devices: map[string]bool{}, on: map[string][]string{}}
+	for _, f := range rec.Interfaces {
+		now.devices[f.Device] = true
+		if neighbors.CanCable(f.Type) && !slices.Contains(now.on[f.Name], f.Device) {
+			now.on[f.Name] = append(now.on[f.Name], f.Device)
+		}
+	}
+	for _, on := range now.on {
+		slices.Sort(on)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	was, seen := s.stacks[key]
+	if !seen && len(now.devices) < 2 {
+		return 0
+	}
+	sameStack := false
+	for device := range was.devices {
+		sameStack = sameStack || now.devices[device]
+	}
+	if !sameStack {
+		was = portPlaces{} // it has another name now, or another device answered
+	}
+
+	isNew := func(device string) bool { return !was.devices[device] }
+	moved, mixed := map[string]bool{}, map[string]bool{} // port names; devices they are on now
+	for name, on := range now.on {
+		if before := was.on[name]; before != nil && !slices.Equal(on, before) && !slices.ContainsFunc(on, isNew) {
+			moved[name] = true
+			for _, device := range on {
+				mixed[device] = true
+			}
+		}
+	}
+	for i := range rec.Interfaces {
+		f := &rec.Interfaces[i]
+		if neighbors.CanCable(f.Type) && (moved[f.Name] || mixed[f.Device] && was.on[f.Name] == nil) {
+			f.Type, f.Payload = "virtual", nil
+			held++
+		}
+	}
+	if held > 0 {
+		return held // where this read puts a port is not where it is
+	}
+
+	isOut := func(device string) bool { return !now.devices[device] }
+	for name, on := range was.on {
+		if now.on[name] == nil && slices.ContainsFunc(on, isOut) {
+			now.on[name] = on
+		}
+	}
+	if s.stacks == nil {
+		s.stacks = map[string]portPlaces{}
+	}
+	s.stacks[key] = now
+	return 0
+}
+
 // storeNeighbors stores what a completed read heard; its cables wait for the
 // policy's reads to pause (paused). It never fails the run. It reports
 // whether the read's record is in the store.
@@ -675,6 +754,9 @@ func (r *Runner) storeNeighbors(log *slog.Logger, key, runID string, entities []
 	rec, ok := buildNeighborRecord(entities, read)
 	if !ok {
 		return false
+	}
+	if held := r.stackPorts.hold(key, &rec); held > 0 {
+		log.Warn(portsMovedMsg, "ports", held)
 	}
 	r.neighborStore.Hold(key, rec)
 	c := &r.cables
