@@ -13,26 +13,32 @@ var noopMeter = noopmetric.NewMeterProvider().Meter("gnmi-telemetry-noop")
 // lists them all, so an instrument added here is reserved by the same edit
 // that registers it.
 //
-// TargetUp is exported because the collector registers that gauge itself, over
-// its own target loops, and names it from here rather than from a literal of
-// its own.
+// TargetUp and TargetLastSuccess are exported because the collector registers
+// those gauges itself, over its own target loops, and names them from here
+// rather than from literals of its own.
 const (
 	targetsActive = "targets_active"
 	// TargetUp is the name, without the prefix, of the gauge the collector
 	// registers for a target's liveness.
-	TargetUp         = "target_up"
-	reconnects       = "subscription_reconnects_total"
-	notifications    = "notifications_total"
-	updatesDropped   = "updates_dropped_total"
-	modeFallbacks    = "mode_fallback_total"
-	profileFallbacks = "profile_fallback_total"
-	exportsFailed    = "exports_failed_total"
+	TargetUp = "target_up"
+	// TargetLastSuccess is the name, without the prefix, of the gauge the
+	// collector registers for when a target last collected, in Unix seconds.
+	// The name carries the unit, as a timestamp's does downstream, so it reads
+	// the same whether or not the receiver adds unit suffixes.
+	TargetLastSuccess = "target_last_success_timestamp_seconds"
+	reconnects        = "subscription_reconnects_total"
+	notifications     = "notifications_total"
+	updatesDropped    = "updates_dropped_total"
+	modeFallbacks     = "mode_fallback_total"
+	profileFallbacks  = "profile_fallback_total"
+	exportsFailed     = "exports_failed_total"
 )
 
 // healthNames is every health metric name, the list HealthNames hands out.
 var healthNames = []string{
 	targetsActive,
 	TargetUp,
+	TargetLastSuccess,
 	reconnects,
 	notifications,
 	updatesDropped,

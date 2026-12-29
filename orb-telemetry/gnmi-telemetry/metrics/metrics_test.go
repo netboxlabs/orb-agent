@@ -424,9 +424,10 @@ func TestHealthNamesAreTheInstrumentsThisPackageRegisters(t *testing.T) {
 	GetExportsFailed().Add(ctx, 1)
 
 	reserved := HealthNames()
-	assert.Contains(t, reserved, TargetUp, "the collector's own gauge is reserved with them")
+	assert.Contains(t, reserved, TargetUp, "the collector's own gauges are reserved with them")
+	assert.Contains(t, reserved, TargetLastSuccess)
 	for _, suffix := range reserved {
-		if suffix == TargetUp {
+		if suffix == TargetUp || suffix == TargetLastSuccess {
 			continue
 		}
 		assert.True(t, hasMetric(t, reader, "gnmi."+suffix),
