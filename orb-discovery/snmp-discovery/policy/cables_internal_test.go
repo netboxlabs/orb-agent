@@ -2849,17 +2849,30 @@ func TestAStackReadInPartMovesNoCable(t *testing.T) {
 		return strings.HasPrefix(oid, oidEntPhysical) && strings.HasSuffix(oid, ".1000")
 	})
 
+	// Every table ends after the first member's row, so none of them shows that
+	// rows are missing: only how they ended tells.
+	endedAt := func(err error, vendor bool) func() snmp.Walker {
+		rows := maps.Clone(firstMember)
+		if vendor {
+			rows[".1.3.6.1.2.1.1.2.0"] = snmp.PDU{Type: gosnmp.ObjectIdentifier, Value: ".1.3.6.1.4.1.9.1.1208"}
+		}
+		return func() snmp.Walker {
+			return &secondReadWalker{
+				scriptedWalker: scriptedWalker{rowWalker: rowWalker{rows: rows}, script: map[string]walkScript{strings.TrimSuffix(oidEntPhysical, "."): {err: err}}},
+				second:         (&rowWalker{rows: stack}).Walk,
+			}
+		}
+	}
+
 	const restarted = "the process that serves it restarted"
 	for name, inPart := range map[string]func() snmp.Walker{
 		"an SNMP error": func() snmp.Walker {
 			return &scriptedWalker{rowWalker: rowWalker{rows: cut}, script: map[string]walkScript{oidEntPhysical + "5": {err: snmp.ErrWalkErrored}}}
 		},
-		"a row it gave before": func() snmp.Walker {
-			return &secondReadWalker{
-				scriptedWalker: scriptedWalker{rowWalker: rowWalker{rows: firstMember}, script: map[string]walkScript{strings.TrimSuffix(oidEntPhysical, "."): {err: snmp.ErrWalkRepeated}}},
-				second:         (&rowWalker{rows: stack}).Walk,
-			}
-		},
+		"an SNMP error in each table":                       endedAt(snmp.ErrWalkErrored, false),
+		"an SNMP error in each table, then a vendor's walk": endedAt(snmp.ErrWalkErrored, true),
+		"a row it gave before":                              endedAt(snmp.ErrWalkRepeated, false),
+		"a row it gave before, then a vendor's walk":        endedAt(snmp.ErrWalkRepeated, true),
 		"the process that serves it ended": func() snmp.Walker {
 			return &secondReadWalker{scriptedWalker: scriptedWalker{rowWalker: rowWalker{rows: cut}}, second: (&rowWalker{rows: gone}).Walk}
 		},
