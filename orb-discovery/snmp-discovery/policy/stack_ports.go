@@ -20,28 +20,27 @@ type stackPorts struct {
 // of the member, which stays when the stack gets another name, and the one that
 // goes by the stack's own name by 0.
 type stackSeen struct {
-	names   []string         // its system name, as in neighbors.Record
-	id      *neighbors.ID    // the last chassis ID it gave of itself over LLDP, if any
-	chassis map[int]string   // the serial number of the chassis each device is
-	first   int              // the member number of the one with the stack's own name
-	taker   string           // the serial number of the chassis that had that name in the last read, if with another number while a member was out
-	told    bool             // whether a read put a port on a member
-	tells   bool             // whether the last one did
-	on      map[string][]int // the devices each port name is on, sorted
-	again   map[string]bool  // the ports that wait for one more read like the last, with true for one astray
+	names   []string                    // its system name, as in neighbors.Record
+	id      *neighbors.ID               // the last chassis ID it gave of itself over LLDP, if any
+	chassis map[int]string              // the serial number of the chassis each device is
+	first   int                         // the member number of the one with the stack's own name
+	taker   string                      // the serial number of the chassis that had that name in the last read, if with another number while a member was out
+	told    bool                        // whether a read put a port on a member
+	tells   bool                        // whether the last one did
+	on      map[string][]int            // the devices each port name is on, sorted
+	again   map[string]mapping.Unplaced // the ports that wait for one more read like the last
 }
 
 // stackView is what one read tells of a stack.
 type stackView struct {
-	numbers map[string]int // the number of each device of the record; one without a chassis has none
-	chassis map[int]string // as in stackSeen; one for a device with a chassis that is no stack
-	first   int            // the member number of the one with the stack's own name
-	// Port names, as in mapping.StackPlaces.
-	unplaced, astray, unlisted map[string]bool
+	numbers  map[string]int              // the number of each device of the record; one without a chassis has none
+	chassis  map[int]string              // as in stackSeen; one for a device with a chassis that is no stack
+	first    int                         // the member number of the one with the stack's own name
+	unplaced map[string]mapping.Unplaced // by port name, as in mapping.StackPlaces
 }
 
 func stackViewOf(places mapping.StackPlaces) stackView {
-	view := stackView{numbers: map[string]int{}, chassis: map[int]string{}, unplaced: places.Unplaced, astray: places.Astray, unlisted: places.Unlisted}
+	view := stackView{numbers: map[string]int{}, chassis: map[int]string{}, unplaced: places.Unplaced}
 	for device, member := range places.Members {
 		number := member.Number
 		if member.First {
@@ -68,22 +67,27 @@ func stackViewOf(places mapping.StackPlaces) stackView {
 // A port that nothing puts on a member is on the stack's own device. When an
 // earlier read had it on another one, it still is there: this read lacks what
 // tells the members of ports. So does one that puts no port on a member, after
-// one that did. Then a port no read gave before may be another member's too. Two
-// kinds of port wait for two reads in a row that lack nothing. One astray may
-// only have no optic, so both reads must hear a neighbor on it. One no read gave
-// before, named for a member the read does not list, may be that of a member
-// that joins.
+// one that did. Then a port no read gave before may be another member's too.
+// Others wait for two reads in a row that lack nothing and tell the same of the
+// port. One astray may only have no optic, and one of an absent member is that
+// member's once it joins, so both reads must hear a neighbor on it. One no read
+// gave before, named for a member the read does not list, may be that of a
+// member that joins.
 //
 // A device of which no read puts a port on a member has them all on the stack's
 // own device in every read.
 func (s *stackPorts) hold(key string, view stackView, rec *neighbors.Record) (moved int) {
 	endsCables := func(f neighbors.Interface) bool { return neighbors.CanCable(f.Type) && !f.HearsOnly }
-	now := stackSeen{names: rec.Names, id: rec.ChassisID, chassis: maps.Clone(view.chassis), first: view.first, on: map[string][]int{}, again: map[string]bool{}}
+	now := stackSeen{names: rec.Names, id: rec.ChassisID, chassis: maps.Clone(view.chassis), first: view.first, on: map[string][]int{}, again: map[string]mapping.Unplaced{}}
+	above := map[string]string{} // the parent of each interface that is no port
 	for _, f := range rec.Interfaces {
+		if !neighbors.CanCable(f.Type) {
+			above[f.Name] = f.Parent
+		}
 		if !endsCables(f) {
 			continue
 		}
-		now.tells = now.tells || !view.unplaced[f.Name]
+		now.tells = now.tells || view.unplaced[f.Name] == 0
 		if device := view.numbers[f.Device]; !slices.Contains(now.on[f.Name], device) {
 			now.on[f.Name] = append(now.on[f.Name], device)
 		}
@@ -93,7 +97,9 @@ func (s *stackPorts) hold(key string, view stackView, rec *neighbors.Record) (mo
 	}
 	hears := map[string]bool{}
 	for _, n := range rec.Neighbors {
-		hears[n.LocalPort] = true
+		for name := n.LocalPort; name != "" && !hears[name]; name = above[name] {
+			hears[name] = true
+		}
 	}
 
 	s.mu.Lock()
@@ -120,7 +126,7 @@ func (s *stackPorts) hold(key string, view stackView, rec *neighbors.Record) (mo
 	for serial := range known {
 		out = out || !present[serial]
 	}
-	if out && view.first != was.first {
+	if out && view.first > was.first {
 		now.taker = view.chassis[0]
 	}
 	taken := now.taker != "" && now.taker != was.taker
@@ -130,9 +136,12 @@ func (s *stackPorts) hold(key string, view stackView, rec *neighbors.Record) (mo
 	}
 
 	isNew := func(device int) bool { return was.chassis[device] == "" }
+	elsewhere := func(name string) bool { // by its name
+		return view.unplaced[name] == mapping.Astray || view.unplaced[name] == mapping.Absent
+	}
 	misread := func(name string) bool {
 		on, before := now.on[name], was.on[name]
-		return view.unplaced[name] && (hears[name] || !view.astray[name]) &&
+		return view.unplaced[name] != 0 && (hears[name] || !elsewhere(name)) &&
 			before != nil && !slices.Equal(on, before) && !slices.ContainsFunc(on, isNew)
 	}
 	lacking := was.tells && !now.tells
@@ -146,16 +155,16 @@ func (s *stackPorts) hold(key string, view stackView, rec *neighbors.Record) (mo
 		if !now.told || !endsCables(*f) {
 			continue
 		}
-		unseen, astray := was.on != nil && was.on[f.Name] == nil, view.astray[f.Name]
+		unseen, why := was.on != nil && was.on[f.Name] == nil, view.unplaced[f.Name]
 		switch {
 		case borrowed(view.numbers[f.Device]), misread(f.Name):
 			moved++
-		case astray, unseen && view.unlisted[f.Name], unseen && lacking && view.unplaced[f.Name]:
-			if lacking || astray && !hears[f.Name] {
+		case elsewhere(f.Name), unseen && why == mapping.Unlisted, unseen && lacking && why != 0:
+			if lacking || elsewhere(f.Name) && !hears[f.Name] {
 				break
 			}
-			now.again[f.Name] = astray
-			if before, waited := was.again[f.Name]; waited && before == astray {
+			now.again[f.Name] = why
+			if was.again[f.Name] == why {
 				continue
 			}
 		default:

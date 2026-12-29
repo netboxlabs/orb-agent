@@ -259,19 +259,32 @@ type StackPlaces struct {
 	// Members tells which member each device is. A device that is no stack is
 	// one when it lists a chassis.
 	Members map[*diode.Device]StackMember
-	// Unplaced holds the names of the interfaces that neither
-	// entAliasMappingTable nor their name puts on a member. TranslateAsStack
-	// leaves those on the stack's own device.
-	Unplaced map[string]bool
-	// Astray holds those of Unplaced whose names begin with the number of
-	// another member, when the table does put interfaces of the stack on a
-	// member: some devices list a port there only while an optic is in it.
-	Astray map[string]bool
-	// Unlisted holds those of Unplaced whose names begin with the number of a
-	// member the read does not list. The ports of one that joins can be listed
-	// before its chassis is.
-	Unlisted map[string]bool
+	// Unplaced holds, by name, the interfaces that neither entAliasMappingTable
+	// nor their name puts on a member. TranslateAsStack leaves those on the
+	// stack's own device.
+	Unplaced map[string]Unplaced
 }
+
+// Unplaced is what the name of an interface that nothing puts on a member tells
+// of it.
+type Unplaced int
+
+const (
+	// Untold is a name without the number of another member, or one of a stack
+	// of which the table puts no interface on a member.
+	Untold Unplaced = iota + 1
+	// Astray is a name with the number of another member. Some devices list a
+	// port in the table only while an optic is in it.
+	Astray
+	// Absent is a name with the number of a member that is not there: the read
+	// lists others, puts ports on the one it lists, or has a row without a
+	// serial number for it. Some devices list a member's ports before it joins.
+	Absent
+	// Unlisted is a name with the number of a member the read does not list, when
+	// it tells no more than that. The ports of one that joins can be listed
+	// before its chassis is.
+	Unlisted
+)
 
 // StackMember is the member of a stack a device is.
 type StackMember struct {
@@ -291,7 +304,7 @@ func StackPlacesFrom(entities []diode.Entity, oids ObjectIDValueMap, ifIndexByIf
 	router := newChassisRouter(inv, oids, log)
 	members := MemberDevicesFromEntities(entities, &inv)
 
-	places := StackPlaces{Members: map[*diode.Device]StackMember{}, Unplaced: map[string]bool{}, Astray: map[string]bool{}, Unlisted: map[string]bool{}}
+	places := StackPlaces{Members: map[*diode.Device]StackMember{}, Unplaced: map[string]Unplaced{}}
 	for i, m := range inv.Members {
 		places.Members[members[m.ID]] = StackMember{Number: m.ID, First: i == 0, Serial: m.Serial}
 	}
@@ -308,17 +321,18 @@ func StackPlacesFrom(entities []diode.Entity, oids ObjectIDValueMap, ifIndexByIf
 		if id, named := ParseMemberID(name); named && isMember(id) {
 			continue
 		}
-		places.Unplaced[name] = true
+		places.Unplaced[name] = Untold
+	}
+	for name := range places.Unplaced {
 		switch id := leadingNumber(name); {
 		case id == 0:
+		case !isMember(id) && (mapped || inv.IsStack() || inv.Vacant[id]):
+			places.Unplaced[name] = Absent
 		case !isMember(id):
-			places.Unlisted[name] = true
-		case id != inv.Members[0].ID:
-			places.Astray[name] = true
+			places.Unplaced[name] = Unlisted
+		case mapped && id != inv.Members[0].ID:
+			places.Unplaced[name] = Astray
 		}
-	}
-	if !mapped {
-		places.Astray = nil
 	}
 	return places
 }

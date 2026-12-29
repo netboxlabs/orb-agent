@@ -340,6 +340,8 @@ func TestStackPlacesFrom(t *testing.T) {
 	maps.DeleteFunc(firstOut, func(oid string, _ Value) bool {
 		return strings.HasPrefix(oid, ".1.3.6.1.2.1.47.") && strings.HasSuffix(oid, ".1")
 	})
+	blank := fixtureCisco3850TwoMemberStack() // a row for the second, which is not there
+	blank[oidEntPhysicalSerialNum+"1000"] = Value{Value: " "}
 	oneSerial := fixtureCisco3850TwoMemberStack() // which drops the second row, that the table still leads to
 	oneSerial[oidEntPhysicalSerialNum+"1000"] = oneSerial[oidEntPhysicalSerialNum+"1"]
 	noChassis := ObjectIDValueMap{".1.3.6.1.2.1.1.5.0": {Value: "sw"}}
@@ -357,29 +359,45 @@ func TestStackPlacesFrom(t *testing.T) {
 		return slices.DeleteFunc(slices.Clone(names), func(n string) bool { return slices.Contains(placed, n) })
 	}
 	for name, tc := range map[string]struct {
-		oids                       ObjectIDValueMap
-		rows                       bool // of entAliasMappingTable
-		members                    map[string]StackMember
-		unplaced, astray, unlisted []string
+		oids     ObjectIDValueMap
+		rows     bool // of entAliasMappingTable
+		members  map[string]StackMember
+		unplaced []string
+		tells    map[Unplaced][]string // those of unplaced whose names tell of another member
 	}{
-		"a stack that maps some of its ports": {stack, true, both, without(append(slices.Clone(names[:5]), "1/2/2")...), second, none},
-		"a stack that maps none":              {stack, false, both, without("Gi1/0/1", "Gi2/0/1", "1/2/2"), nil, none},
+		"a stack that maps some of its ports": {stack, true, both, without(append(slices.Clone(names[:5]), "1/2/2")...), map[Unplaced][]string{Astray: second, Absent: none}},
+		"a stack that maps none":              {stack, false, both, without("Gi1/0/1", "Gi2/0/1", "1/2/2"), map[Unplaced][]string{Absent: none}},
 		"a stack without its first member": {
 			firstOut, true,
 			map[string]StackMember{"3850-stack": {2, true, "FCW2147L0K4"}},
-			without("FiftyGigE2/1/0/1", "mgmt", "Gi2/0/1"), nil, slices.Concat(none, firsts),
+			without("FiftyGigE2/1/0/1", "mgmt", "Gi2/0/1"),
+			map[Unplaced][]string{Absent: slices.Concat(none, firsts)},
 		},
 		"a device of one chassis": {
 			alone, true,
 			map[string]StackMember{"3850-stack": first},
-			without("FiftyGigE1/1/0/1", "Gi1/0/1", "1/2/2"), nil, slices.Concat(none, seconds),
+			without("FiftyGigE1/1/0/1", "Gi1/0/1", "1/2/2"),
+			map[Unplaced][]string{Absent: slices.Concat(none, seconds)},
+		},
+		"a device of one chassis that maps no port": {
+			alone, false,
+			map[string]StackMember{"3850-stack": first},
+			without("Gi1/0/1", "1/2/2"),
+			map[Unplaced][]string{Unlisted: slices.Concat(none, seconds)},
+		},
+		"a device of one chassis that maps no port, with a row for another": {
+			blank, false,
+			map[string]StackMember{"3850-stack": first},
+			without("Gi1/0/1", "1/2/2"),
+			map[Unplaced][]string{Absent: seconds, Unlisted: none},
 		},
 		"a stack that gives one serial number twice": {
 			oneSerial, true,
 			map[string]StackMember{"3850-stack": first},
-			without("FiftyGigE1/1/0/1", "Gi1/0/1", "1/2/2"), nil, slices.Concat(none, seconds),
+			without("FiftyGigE1/1/0/1", "Gi1/0/1", "1/2/2"),
+			map[Unplaced][]string{Absent: slices.Concat(none, seconds)},
 		},
-		"a device that lists no chassis": {noChassis, false, map[string]StackMember{}, names, nil, slices.Concat(none, firsts, seconds)},
+		"a device that lists no chassis": {noChassis, false, map[string]StackMember{}, names, map[Unplaced][]string{Unlisted: slices.Concat(none, firsts, seconds)}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			oids := maps.Clone(tc.oids)
@@ -404,11 +422,18 @@ func TestStackPlacesFrom(t *testing.T) {
 				members[*device.Name] = member
 			}
 			assert.Equal(t, tc.members, members)
-			assert.ElementsMatch(t, tc.unplaced, slices.Collect(maps.Keys(places.Unplaced)))
-			assert.ElementsMatch(t, tc.astray, slices.Collect(maps.Keys(places.Astray)))
-			assert.ElementsMatch(t, tc.unlisted, slices.Collect(maps.Keys(places.Unlisted)))
+			unplaced := map[string]Unplaced{}
+			for _, name := range tc.unplaced {
+				unplaced[name] = Untold
+			}
+			for why, names := range tc.tells {
+				for _, name := range names {
+					unplaced[name] = why
+				}
+			}
+			assert.Equal(t, unplaced, places.Unplaced)
 			for iface := range ifIndexByIface {
-				if places.Unplaced[iface.GetName()] {
+				if places.Unplaced[iface.GetName()] != 0 {
 					assert.Same(t, master, iface.Device, "%q", iface.GetName())
 				}
 			}

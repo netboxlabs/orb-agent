@@ -3143,7 +3143,7 @@ func TestAStackWithoutOneOfItsMembersMovesNoCable(t *testing.T) {
 	port := func(member, ifIndex int, hears ...lldpHeard) lldpPort {
 		return lldpPort{ifIndex: ifIndex, name: fmt.Sprintf("Gi%d/0/%d", member, ifIndex), mac: fmt.Sprintf("00:00:5e:00:53:1%d", ifIndex), hears: hears}
 	}
-	toB, toC := heard("sw-b", chassisB, "Ethernet1"), heard("sw-c", chassisC, "Ethernet3")
+	toB, toC, toC4 := heard("sw-b", chassisB, "Ethernet1"), heard("sw-c", chassisC, "Ethernet3"), heard("sw-c", chassisC, "Ethernet4")
 	stack := func(ports ...lldpPort) map[string]snmp.PDU { return lldpAgent("stack", chassisA, ports...) }
 	whole := withChassis(stack(port(1, 1, toB), port(2, 2, toC), port(2, 4)), "1", "1000")
 	gone := func(rows map[string]snmp.PDU, entity string) map[string]snmp.PDU {
@@ -3160,14 +3160,28 @@ func TestAStackWithoutOneOfItsMembersMovesNoCable(t *testing.T) {
 	renamed := withChassis(lldpAgent("core", chassisA, port(1, 1, toB), port(2, 2, toC)), "1", "1000")
 	renamedAlone := withChassis(lldpAgent("core", chassisA, port(1, 1, toB)), "1")
 	renamedNoInventory := lldpAgent("core", chassisA, port(1, 1, toB), port(2, 2, toC))
+	// These list the ports of a member they do not have.
+	third := func(entities []string, hears ...lldpHeard) map[string]snmp.PDU {
+		return withChassis(stack(port(1, 1, toB), port(2, 2, toC), port(3, 5, hears...)), entities...)
+	}
+	two, three := []string{"1", "1000"}, []string{"1", "1000", "2000"}
+	mapped := func(rows map[string]snmp.PDU) map[string]snmp.PDU { // its first port alone
+		rows[".1.3.6.1.2.1.47.1.3.2.1.2.1.0"] = snmp.PDU{Type: gosnmp.ObjectIdentifier, Value: ".1.3.6.1.2.1.2.2.1.1.1"}
+		return rows
+	}
+	aloneBefore := mapped(withChassis(stack(port(1, 1, toB), port(2, 2)), "1"))
+	aloneJoining := mapped(withChassis(stack(port(1, 1, toB), port(2, 2, toC)), "1"))
+	aloneJoined := mapped(withChassis(stack(port(1, 1, toB), port(2, 2, toC)), "1", "1000"))
 	named := func(sysName string) map[string]map[string]snmp.PDU {
 		return map[string]map[string]snmp.PDU{
 			hostB: lldpAgent("sw-b", chassisB, lldpPort{ifIndex: 1, name: "Ethernet1", mac: "00:00:5e:00:53:21", hears: []lldpHeard{heard(sysName, chassisA, "Gi1/0/1")}}),
-			hostC: lldpAgent("sw-c", chassisC, lldpPort{ifIndex: 3, name: "Ethernet3", mac: macC3, hears: []lldpHeard{heard(sysName, chassisA, "Gi2/0/2")}}),
+			hostC: lldpAgent("sw-c", chassisC,
+				lldpPort{ifIndex: 3, name: "Ethernet3", mac: macC3, hears: []lldpHeard{heard(sysName, chassisA, "Gi2/0/2")}},
+				lldpPort{ifIndex: 4, name: "Ethernet4", mac: "00:00:5e:00:53:34", hears: []lldpHeard{heard(sysName, chassisA, "Gi3/0/5")}}),
 		}
 	}
-	link1, link2 := "stack/Gi1/0/1 sw-b/Ethernet1", "stack-2/Gi2/0/2 sw-c/Ethernet3"
-	both := []string{link2, link1}
+	link1, link2, link3 := "stack/Gi1/0/1 sw-b/Ethernet1", "stack-2/Gi2/0/2 sw-c/Ethernet3", "stack-3/Gi3/0/5 sw-c/Ethernet4"
+	both, all := []string{link2, link1}, []string{link2, link3, link1}
 	renamedBoth := []string{"core-2/Gi2/0/2 sw-c/Ethernet3", "core/Gi1/0/1 sw-b/Ethernet1"}
 
 	type round struct {
@@ -3187,6 +3201,10 @@ func TestAStackWithoutOneOfItsMembersMovesNoCable(t *testing.T) {
 		"the whole inventory, and it gets another name": {{whole, both, 0}, {renamedNoInventory, renamedBoth[1:], 1}, {renamed, renamedBoth, 0}},
 		"one that joins, its ports ahead of it":         {{alone, []string{link1}, 0}, {joining, []string{link1}, 0}, {whole, both, 0}},
 		"one that joins, and the first is out":          {{alone, []string{link1}, 0}, {second, nil, 1}, {whole, both, 0}},
+		// Its link is there before the read that lists it: sw-c reports it at once.
+		"one that joins, its ports always there":           {{third(two), both, 0}, {third(two, toC4), both, 0}, {third(three, toC4), all, 0}},
+		"one that joins one alone, its ports always there": {{aloneBefore, []string{link1}, 0}, {aloneJoining, []string{link1}, 0}, {aloneJoined, both, 0}},
+		"the third member for good, its ports still there": {{third(three, toC4), all, 0}, {third(two), both, 0}, {third(two), both, 0}},
 		// Its other ports have such names as a second member's.
 		"a switch that is no stack":           {{alone, []string{link1}, 0}, {joining, []string{link1}, 0}, {joining, []string{link1, "stack/Gi2/0/2 sw-c/Ethernet3"}, 0}},
 		"a switch replaced by one numbered 2": {{alone, []string{link1}, 0}, {second, nil, 1}, {second, []string{"stack/Gi2/0/2 sw-c/Ethernet3"}, 0}},
@@ -3387,10 +3405,11 @@ func TestAPortWithANameOfOneReadGetsNoCable(t *testing.T) {
 }
 
 // Each case lists the reads of one target: the serial number of the chassis each
-// device is, and the ports, as "device port". After a port name, ? says that nothing
-// puts the port on a member, ! that it is named for another member besides, and *
-// that it hears a neighbor. A port that ends no cable begins with -, or with ~ when
-// it has no warning. An id is the chassis ID the device gives of itself over LLDP.
+// device is, and the ports, as "device port". A mark after a port name says that
+// nothing puts the port on a member, and what its name tells: nothing ?, another
+// member !, one that is not there %, or one the read does not list ^. One with *
+// hears a neighbor. A port that ends no cable begins with -, or with ~ when it has
+// no warning. An id is the chassis ID the device gives of itself over LLDP.
 func TestStackPortsHold(t *testing.T) {
 	type read struct{ chassis, ports string }
 	const both, all = "st=1 st-2=2", "st=1 st-2=2 st-3=3"
@@ -3517,6 +3536,12 @@ func TestStackPortsHold(t *testing.T) {
 		"a chassis not known in the place of the first, and another member is there": {
 			{all, "st 1/1, st-2 2/1, st-3 3/1"}, {"st#2=9 st-3=3", "-st 2/1, st-3 3/1"},
 		},
+		// The lowest number has the stack's own name, whoever else is there.
+		"a chassis not known with a lower number than the first, while another member is out": {
+			{"st#2=2 st-3=3", "st 2/1, st-3 3/1"},
+			{"st=1 st-2=2", "st 1/1, st-2 2/1"},
+			{"st=1 st-2=2 st-3=3", "st 1/1, st-2 2/1, st-3 3/1"},
+		},
 		"the first member gets another number while the second is out": {
 			whole,
 			{"st#4=1", "-st 4/1"},
@@ -3538,39 +3563,60 @@ func TestStackPortsHold(t *testing.T) {
 		"a device alone gets a member, and the read has only that one": {
 			{"st=1", "st 1/1"}, {"st#2=2", "-st 2/1"}, whole, {"st#2=2", "-st 2/1"}, whole,
 		},
-		"a port of a member that is not listed": {
-			whole,
-			{both, "st 1/1, st-2 2/1, ~st 3/1^"},
-			{both, "st 1/1, st-2 2/1, st 3/1^"},
-			{both, "st 1/1, st-2 2/1, st 3/1^, ~st 3/2^*"},
-			{all, "st 1/1, st-2 2/1, st-3 3/1, st-3 3/2"},
-			{"st=1 st-3=3", "st 1/1, -st 2/1^, st-3 3/1, st-3 3/2"},
+		"a port of a member that is not there": {
+			{both, "st 1/1, st-2 2/1, ~st 3/1%"},
+			{both, "st 1/1, st-2 2/1, ~st 3/1%, ~st 3/2%"},
+			{both, "st 1/1, st-2 2/1, ~st 3/1%*, ~st 3/2%"},
+			{all, "st 1/1, st-2 2/1, st-3 3/1*, st-3 3/2"},
 		},
-		"a port of a member that is not listed, then of one it is not on": {
+		"a port of a member that is not there, with a neighbor in two reads in a row": {
+			{both, "st 1/1, st-2 2/1, ~st 3/1%*"},
+			{both, "st 1/1, st-2 2/1, st 3/1%*"},
+			{both, "st 1/1, st-2 2/1, ~st 3/1%"},
+			{both, "st 1/1, st-2 2/1, ~st 3/1%*"},
+			{both, "st 1/1, st-2 2/1, st 3/1%*"},
+		},
+		"a port of a member that is not there, then of one it is not on": {
 			whole,
-			{both, "st 1/1, st-2 2/1, ~st 3/1^*"},
+			{both, "st 1/1, st-2 2/1, ~st 3/1%*"},
 			{all, "st 1/1, st-2 2/1, ~st 3/1!*"},
-			{both, "st 1/1, st-2 2/1, ~st 3/1^*"},
+			{both, "st 1/1, st-2 2/1, ~st 3/1%*"},
 			{all, "st 1/1, st-2 2/1, ~st 3/1!*"},
 			{all, "st 1/1, st-2 2/1, st 3/1!*"},
 		},
+		"a port of a member that is not there, and another loses its member": {
+			{both, "st 1/1, st-2 A"},
+			{both, "st 1/1, -st A?, ~st 3/1%*"},
+			{both, "st 1/1, -st A?, ~st 3/1%*"},
+			{both, "st 1/1, st-2 A, ~st 3/1%*"},
+			{both, "st 1/1, st-2 A, st 3/1%*"},
+		},
+		// A port that hears nothing is no reason to hold a new one that nothing names.
+		"the last member gone, its ports listed": {
+			three,
+			{both, "st 1/1, st-2 2/1, ~st 3/1%, st A?"},
+			{both, "st 1/1, st-2 2/1, -st 3/1%*, st A?, ~st B?"},
+			{both, "st 1/1, st-2 2/1, ~st 3/1%, st A?, st B?"},
+			{all, "st 1/1, st-2 2/1, st-3 3/1, st A?, st B?"},
+		},
+		"a port of a member that is not listed": {
+			{"st=1", "st 1/1"},
+			{"st=1", "st 1/1, ~st 3/1^"},
+			{"st=1", "st 1/1, st 3/1^"},
+			{"st=1", "st 1/1, st 3/1^, ~st 3/2^*"},
+			{"st=1 st-3=3", "st 1/1, st-3 3/1, st-3 3/2"},
+			{"st=1", "st 1/1, -st 3/1^, -st 3/2^"},
+		},
 		"a port of a member that is not listed, not in two reads in a row": {
-			whole,
-			{both, "st 1/1, st-2 2/1, ~st 3/1^"},
-			whole,
-			{both, "st 1/1, st-2 2/1, ~st 3/1^"},
-			{both, "st 1/1, st-2 2/1, ~st 3/2^, st 3/1^"},
+			{"st=1", "st 1/1"},
+			{"st=1", "st 1/1, ~st 3/1^"},
+			{"st=1", "st 1/1"},
+			{"st=1", "st 1/1, ~st 3/1^"},
+			{"st=1", "st 1/1, ~st 3/2^, st 3/1^"},
 		},
 		"a port of a member that is not listed, in the first read": {
-			{both, "st 1/1, st-2 2/1, st 101/1^"},
-			{both, "st 1/1, st-2 2/1, st 101/1^, ~st 101/2^"},
-		},
-		"a port of a member that is not listed, and another loses its member": {
-			{both, "st 1/1, st-2 A"},
-			{both, "st 1/1, -st A?, ~st 3/1^"},
-			{both, "st 1/1, -st A?, ~st 3/1^"},
-			{both, "st 1/1, st-2 A, ~st 3/1^"},
-			{both, "st 1/1, st-2 A, st 3/1^"},
+			{"st=1", "st 1/1, st 101/1^"},
+			{"st=1", "st 1/1, st 101/1^, ~st 101/2^"},
 		},
 		"a port of a second member on a device alone": {
 			{"st=1", "st 1/1"},
@@ -3639,6 +3685,14 @@ func TestStackPortsHold(t *testing.T) {
 			{both, "st 1/1, -st 2/1!*, ~st A?"},
 			{both, "st 1/1, ~st 2/1!, st A?"},
 		},
+		"ports named for another member or for one that is not there, their neighbors on their sub-interfaces": {
+			{both, "st 1/1, st-2 2/1, ~st 2/9!, st 2/9.7!*, ~st 3/9%, st 3/9.7%*"},
+			{both, "st 1/1, st-2 2/1, st 2/9!, st 2/9.7!*, st 3/9%, st 3/9.7%*"},
+		},
+		"a port named for another member, its neighbor on one of its lanes": {
+			{both, "st 1/1, st-2 2/1, ~st 2/9!, ~st 2/9:1!*"},
+			{both, "st 1/1, st-2 2/1, ~st 2/9!, st 2/9:1!*"},
+		},
 		"a port named for another member that gets there": {
 			{both, "st 1/1, ~st 2/9!*, st-2 2/1"},
 			{both, "st 1/1, st-2 2/9*, st-2 2/1"},
@@ -3651,7 +3705,7 @@ func TestStackPortsHold(t *testing.T) {
 			var s stackPorts
 			for i, r := range reads {
 				var rec neighbors.Record
-				told := stackView{numbers: map[string]int{}, chassis: map[int]string{}, unplaced: map[string]bool{}, astray: map[string]bool{}, unlisted: map[string]bool{}}
+				told := stackView{numbers: map[string]int{}, chassis: map[int]string{}, unplaced: map[string]mapping.Unplaced{}}
 				for _, member := range strings.Fields(r.chassis) {
 					device, serial, _ := strings.Cut(member, "=")
 					if device == "id" {
@@ -3676,17 +3730,10 @@ func TestStackPortsHold(t *testing.T) {
 					device, port, _ := strings.Cut(p, " ")
 					name, _, _ := strings.Cut(device, "-")
 					rec.Names = []string{name}
-					port, astray := strings.CutSuffix(port, "!")
-					port, unlisted := strings.CutSuffix(port, "^")
-					port, unplaced := strings.CutSuffix(port, "?")
-					if astray || unlisted || unplaced {
-						told.unplaced[port] = true
-					}
-					if unlisted {
-						told.unlisted[port] = true
-					}
-					if astray {
-						told.astray[port] = true
+					for mark, why := range map[string]mapping.Unplaced{"?": mapping.Untold, "!": mapping.Astray, "%": mapping.Absent, "^": mapping.Unlisted} {
+						if name, marked := strings.CutSuffix(port, mark); marked {
+							port, told.unplaced[name] = name, why
+						}
 					}
 					if counts {
 						moved++
@@ -3695,6 +3742,12 @@ func TestStackPortsHold(t *testing.T) {
 					held = append(held, counts || waits || f.HearsOnly)
 					if strings.HasPrefix(port, "Vlan") {
 						f.Type = "virtual"
+					}
+					if parent, _, sub := strings.Cut(port, "."); sub {
+						f.Type, f.Parent = "virtual", parent
+					}
+					if parent, _, lane := strings.Cut(port, ":"); lane {
+						f.Parent = parent
 					}
 					rec.Interfaces = append(rec.Interfaces, f)
 					if hears {
@@ -3717,10 +3770,10 @@ func TestStackPortsHold(t *testing.T) {
 func TestADeviceThatNeverListsAChassisIsNotKept(t *testing.T) {
 	var s stackPorts
 	for _, ports := range [][]string{{"1/1"}, {"1/1", "2/1"}} {
-		rec, view := neighbors.Record{Names: []string{"sw"}}, stackView{unplaced: map[string]bool{}, unlisted: map[string]bool{}}
+		rec, view := neighbors.Record{Names: []string{"sw"}}, stackView{unplaced: map[string]mapping.Unplaced{}}
 		for _, port := range ports {
 			rec.Interfaces = append(rec.Interfaces, neighbors.Interface{Device: "sw", Name: port, Type: "1000base-t"})
-			view.unplaced[port], view.unlisted[port] = true, true
+			view.unplaced[port] = mapping.Unlisted
 		}
 		assert.Zero(t, s.hold("sw", view, &rec))
 		for _, f := range rec.Interfaces {
@@ -3728,6 +3781,22 @@ func TestADeviceThatNeverListsAChassisIsNotKept(t *testing.T) {
 		}
 	}
 	assert.Empty(t, s.stacks)
+}
+
+// Interfaces that name each other as their parent lead to no port.
+func TestParentsThatNameEachOtherAreClimbedOnce(t *testing.T) {
+	rec := neighbors.Record{
+		Names: []string{"st"},
+		Interfaces: []neighbors.Interface{
+			{Device: "st", Name: "a", Type: "virtual", Parent: "b"},
+			{Device: "st", Name: "b", Type: "virtual", Parent: "a"},
+			{Device: "st", Name: "1/1", Type: "1000base-t"},
+		},
+		Neighbors: []neighbors.Neighbor{{LocalPort: "a"}},
+	}
+	var s stackPorts
+	assert.Zero(t, s.hold("sw", stackView{chassis: map[int]string{0: "1"}}, &rec))
+	assert.False(t, rec.Interfaces[2].HearsOnly)
 }
 
 // The crawls of a policy end at the same time as each other.
