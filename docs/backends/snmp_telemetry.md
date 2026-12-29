@@ -140,6 +140,7 @@ Every poll also writes `snmp.target_up` for its target, under the policy's scope
 | Series | Type | Attributes | Value |
 |:-------|:-----|:-----------|:------|
 | `snmp.target_up` | gauge | `device_ip`, `device_port`, `netbox_id` and `snmp_context` when the target has them, the policy's `attributes` for the target, and `reason` when the value is 0 | 1 when the target's last poll collected from it, 0 when it failed |
+| `snmp.target_last_success_timestamp_seconds` | gauge | The same, without `reason` | When the target's last poll that collected from it ended, as a Unix time in seconds. A poll that fails writes it again as it was. |
 
 `reason` is one of four values, never the error's text, which is in the policy's `last_error`:
 
@@ -153,7 +154,8 @@ Every poll also writes `snmp.target_up` for its target, under the policy's scope
 - It carries no profile tag: those are read from the device, and a device that does not answer gives none.
 - `reason` makes a target's 0 and its 1 two series downstream. A query over a range a little wider than one `metrics_interval`, such as `last_over_time(snmp_target_up[90s])` at `metrics_interval: 60`, limits how long an old outcome stays visible, but it reads each series separately: both outcomes can still appear for a short time after a change, so it does not select only the target's latest poll.
 - A policy over a prefix has one series at 0 for every address with no device behind it.
-- A profile symbol that would export as `snmp.target_up` is skipped with a warning, and a policy with no `metrics_interval`, which only receives traps, has none.
+- `snmp.target_last_success_timestamp_seconds` says since when a target has been failing: every poll writes it beside `snmp.target_up`, and `time() - snmp_target_last_success_timestamp_seconds` is how long ago the target last collected. A target that has not collected since its policy started has none, and a policy that is edited or applied again starts without it.
+- A profile symbol that would export as `snmp.target_up` or `snmp.target_last_success_timestamp_seconds` is skipped with a warning, and a policy with no `metrics_interval`, which only receives traps, has neither.
 
 More is under [Whether a target answers](../../orb-telemetry/snmp-telemetry/README.md#whether-a-target-answers) in the backend README.
 
