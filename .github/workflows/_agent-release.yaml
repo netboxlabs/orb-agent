@@ -2,8 +2,9 @@ name: Agent release
 
 # Reusable orb-agent release: computes the agent's own next vX.Y.Z, builds the
 # multi-arch from-source image stamped with the backend versions passed in by the
-# orchestrator (no ls-remote here — versions are explicit inputs), pushes
-# :latest + :X.Y.Z, and publishes the tag + GitHub release.
+# orchestrator (no ls-remote here — versions are explicit inputs) and with the
+# pktvisor and opentelemetry-infinity images pinned below, pushes :latest +
+# :X.Y.Z, and publishes the tag + GitHub release.
 on:
   workflow_call:
     inputs:
@@ -43,6 +44,13 @@ permissions:
 
 env:
   SEMANTIC_RELEASE_PACKAGE: ${{ github.repository }}
+  # The images a release bundles, by version and digest. Renovate opens a PR when
+  # either image gets a new version or a rebuild. Develop images bundle the
+  # Dockerfile's develop tags instead.
+  # renovate: datasource=docker depName=netboxlabs/pktvisor
+  PKTVISOR_TAG: 5.0.0-alpine@sha256:bb00244d9e22ca1251c4d9dc00743807d5de91b93b7a7e00f6bac7bb98c48fce
+  # renovate: datasource=docker depName=netboxlabs/opentelemetry-infinity
+  OTEL_TAG: v0.167.0@sha256:7ca858c8b4f0ad8a2886d3d9cd35d00df9aa2780fdf806a41249b41f09dbb460
 
 jobs:
   get-next-version:
@@ -86,54 +94,19 @@ jobs:
     if: needs.get-next-version.outputs.new-release-published == 'true'
     steps:
       - run: echo "The new release version is ${{ needs.get-next-version.outputs.new-release-version }} commit ${{ needs.get-next-version.outputs.short-sha }}"
-
-  resolve-otel:
-    name: Resolve opentelemetry-infinity latest
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    needs: get-next-version
-    if: needs.get-next-version.outputs.new-release-published == 'true'
-    steps:
-      # Resolved once, so both platform builds and a re-run of a failed one
-      # embed the same otlpinf even if infinity releases meanwhile.
-      - name: Resolve the latest tag to a digest
-        id: digest
-        run: |
-          digest=$(docker buildx imagetools inspect docker.io/netboxlabs/opentelemetry-infinity:latest --format '{{.Manifest.Digest}}')
-          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::could not resolve netboxlabs/opentelemetry-infinity:latest to a digest, got '$digest'"
-            exit 1
-          fi
-          echo "opentelemetry-infinity:latest is $digest"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-    outputs:
-      digest: ${{ steps.digest.outputs.digest }}
-
-  resolve-pktvisor:
-    name: Resolve pktvisor latest-alpine
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    needs: get-next-version
-    if: needs.get-next-version.outputs.new-release-published == 'true'
-    steps:
-      # A release ships the latest pktvisor release, not the Dockerfile's default
-      # develop-alpine. Resolved once, like otlpinf above.
-      - name: Resolve the latest-alpine tag to a digest
-        id: digest
-        run: |
-          digest=$(docker buildx imagetools inspect docker.io/netboxlabs/pktvisor:latest-alpine --format '{{.Manifest.Digest}}')
-          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::could not resolve netboxlabs/pktvisor:latest-alpine to a digest, got '$digest'"
-            exit 1
-          fi
-          echo "pktvisor:latest-alpine is $digest"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-    outputs:
-      digest: ${{ steps.digest.outputs.digest }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A rebuild moves a tag before its Renovate PR merges. The release still
+      # ships the pinned digest, so a moved tag only warns.
+      - name: Check the bundled images
+        uses: ./.github/actions/bundled-images
+        with:
+          moved: warning
 
   build:
     name: Build (${{ matrix.platform }})
-    needs: [get-next-version, resolve-otel, resolve-pktvisor]
+    needs: get-next-version
     runs-on: ${{ matrix.runner }}
     if: needs.get-next-version.outputs.new-release-published == 'true'
     permissions:
@@ -183,8 +156,8 @@ jobs:
             GO_VERSION=${{ env.GO_VERSION }}
             BUILD_COMMIT=${{ env.BUILD_COMMIT }}
             BUILD_TRACK=release
-            OTEL_TAG=latest@${{ needs.resolve-otel.outputs.digest }}
-            PKTVISOR_TAG=latest-alpine@${{ needs.resolve-pktvisor.outputs.digest }}
+            OTEL_TAG=${{ env.OTEL_TAG }}
+            PKTVISOR_TAG=${{ env.PKTVISOR_TAG }}
             NETWORK_DISCOVERY_VERSION=${{ inputs.network-version }}
             SNMP_DISCOVERY_VERSION=${{ inputs.snmp-version }}
             GNMI_DISCOVERY_VERSION=${{ inputs.gnmi-version }}
@@ -242,7 +215,7 @@ jobs:
 
   semantic-release:
     name: Semantic release
-    needs: merge
+    needs: [get-next-version, merge]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -261,3 +234,28 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SLACK_WEBHOOK: ${{ secrets.SLACK_OBSERVABILITY_RELEASE_WEBHOOK }}
         run: npx semantic-release --debug
+      # The notes come from the commits, and no commit names the images the
+      # release bundles. Skipped when a re-run finds them already listed.
+      - name: Name the bundled images in the release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.get-next-version.outputs.new-release-version }}
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/notes.md"
+          if ! gh release view "$TAG" --json body --jq .body > "$notes"; then
+            echo "::error::could not read the $TAG release; if semantic-release published none, the Release step's log says why"
+            exit 1
+          fi
+          if grep -qx '### Bundled images' "$notes"; then
+            echo "$TAG already lists its bundled images"
+            exit 0
+          fi
+          row() { printf '| `%s` | `%s` | `%s` |\n' "$1" "${2%@*}" "${2#*@}"; }
+          {
+            printf '\n### Bundled images\n\n| Image | Version | Digest |\n| --- | --- | --- |\n'
+            row netboxlabs/pktvisor "$PKTVISOR_TAG"
+            row netboxlabs/opentelemetry-infinity "$OTEL_TAG"
+          } >> "$notes"
+          gh release edit "$TAG" --notes-file "$notes"
