@@ -424,7 +424,8 @@ func TestQueryTargetNeighborTruncationIsNotRead(t *testing.T) {
 // SNMP error ended it, or the process that serves it left the agent. When one has
 // no row, one that has some is read again ahead of the others and after them: it
 // tells that the MIB is there. The last row comes with them when one table at
-// least is sure to have it: each has rows, and no error ended one.
+// least is sure to have it: each has rows, no error ended one, and one ended at
+// no repeated row.
 func TestPortTablesInDoubt(t *testing.T) {
 	const (
 		ifDescr, ifType, ifSpeed        = ".1.3.6.1.2.1.2.2.1.2", ".1.3.6.1.2.1.2.2.1.3", ".1.3.6.1.2.1.2.2.1.5"
@@ -466,12 +467,15 @@ func TestPortTablesInDoubt(t *testing.T) {
 		return prefixes
 	}
 	type doubt struct {
-		oids   mapping.ObjectIDValueMap
-		inPart []string // the tables an SNMP error ended
-		want   []string
-		last   string // comes with the tables of want but the alias map
-		err    string
+		oids     mapping.ObjectIDValueMap
+		inPart   []string // the tables an SNMP error ended
+		repeated []string // the tables that ended at a row given before
+		want     []string
+		last     string // comes with the tables of want but the alias map
+		err      string
 	}
+	later := device(one) // ifDescr has an interface the other columns lack
+	later[ifDescr+".11"] = mapping.Value{Value: "x"}
 	cases := map[string]doubt{
 		"every row":                   {oids: device(one)},
 		"every row of a stack":        {oids: device(stack), want: []string{entAlias}},
@@ -496,7 +500,18 @@ func TestPortTablesInDoubt(t *testing.T) {
 		"one column without its last row, one without any":               {oids: without(device(one), ifName+".10", ifDescr+"."), want: []string{ifType, ifDescr, ifName, ifType}},
 		"two columns without their last row, one of them after an error": {oids: without(device(one), ifName+".10", ifMAC+".10"), inPart: []string{ifMAC}, want: []string{ifMAC, ifName}},
 		"two columns that end early, each at its own row":                {oids: without(device(one), ifName+".10", ifMAC+".9", ifMAC+".10"), want: []string{ifMAC, ifName}, last: "10"},
-		"a stack with one column cut":                                    {oids: without(device(stack), entName+".1000"), want: []string{entName, entAlias}, last: "1000"},
+
+		// A row given before ends a column too. The others tell whether it has all.
+		"every column repeats a row":                  {oids: without(device(one), rows(entities, ".1000")...), repeated: entities, want: entities},
+		"all but one column repeat a row":             {oids: without(device(one), rows(entities[1:], ".1000")...), repeated: entities[1:], want: entities[1:], last: "1000"},
+		"one column repeats a row before its last":    {oids: without(device(one), ifName+".10"), repeated: []string{ifName}, want: []string{ifName}, last: "10"},
+		"one column repeats its last row":             {oids: device(one), repeated: []string{ifName}},
+		"the bridge ports repeat a row":               {oids: device(one), repeated: []string{bridgePort}, want: []string{bridgePort}},
+		"a later row in a column that repeats one":    {oids: maps.Clone(later), repeated: []string{ifDescr}, want: []string{ifType, ifMAC, ifName}, last: "11"},
+		"a later row in a column ended by an error":   {oids: maps.Clone(later), inPart: []string{ifDescr}, want: []string{ifType, ifMAC, ifName}},
+		"a later row in a column that ended as usual": {oids: maps.Clone(later), want: []string{ifType, ifMAC, ifName}, last: "11"},
+
+		"a stack with one column cut": {oids: without(device(stack), entName+".1000"), want: []string{entName, entAlias}, last: "1000"},
 	}
 	for _, table := range []string{ifSpeed, ifAlias, entDescr, sysContact, ".1.3.6.1.2.1.17.7.1.4.5.1.1"} {
 		cases["a table no port needs: "+table] = doubt{oids: without(device(one), table), inPart: []string{table}}
@@ -530,7 +545,7 @@ func TestPortTablesInDoubt(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			got, err := tablesInDoubt(tc.oids, tc.inPart)
+			got, err := tablesInDoubt(tc.oids, tc.inPart, tc.repeated)
 			if tc.err != "" {
 				require.EqualError(t, err, tc.err)
 				return
@@ -612,6 +627,11 @@ func TestQueryTargetReadsPortTablesInDoubtAgain(t *testing.T) {
 	answer := func(rows map[string]snmp.PDU) func(context.Context, string, int) (map[string]snmp.PDU, error) {
 		return (&rowWalker{rows: rows}).Walk
 	}
+	repeat := func(rows map[string]snmp.PDU) func(context.Context, string, int) (map[string]snmp.PDU, error) {
+		return (&scriptedWalker{rowWalker: rowWalker{rows: rows}, script: map[string]walkScript{ifName: {err: snmp.ErrWalkRepeated}}}).Walk
+	}
+	odd := rows()
+	odd[ifName+".3"] = snmp.PDU{Type: gosnmp.Null}
 	fail := func(err error) func(context.Context, string, int) (map[string]snmp.PDU, error) {
 		return func(context.Context, string, int) (map[string]snmp.PDU, error) { return nil, err }
 	}
@@ -624,7 +644,10 @@ func TestQueryTargetReadsPortTablesInDoubtAgain(t *testing.T) {
 		{name: "every row", second: answer(ifNames("Ethernet1", "Ethernet2", "Ethernet3"))},
 		{name: "every row, but for an interface gone since", second: answer(ifNames("Ethernet1", "", "Ethernet3"))},
 		{name: "a row of a later interface, the last one gone since", second: answer(later)},
+		{name: "the same rows, and one of them again", second: repeat(rows())},
+		{name: "the same rows, and a value of no SNMP type", second: answer(odd)},
 		{name: "a row less", second: answer(ifNames("Ethernet1")), wantError: "a second read of " + ifName + " gave other rows"},
+		{name: "a row less, and one again", second: repeat(ifNames("Ethernet1")), wantError: "a second read of " + ifName + " gave other rows"},
 		{name: "no rows", second: answer(nil), wantError: "a second read of " + ifName + " gave other rows"},
 		{name: "another name", second: answer(ifNames("Eth1", "Ethernet2")), wantError: "a second read of " + ifName + " gave other rows"},
 		{name: "every row, and another name", second: answer(ifNames("Eth1", "Ethernet2", "Ethernet3")), wantError: "a second read of " + ifName + " gave other rows"},
@@ -2775,11 +2798,21 @@ func TestAStackReadInPartMovesNoCable(t *testing.T) {
 	delete(cut, oidEntPhysical+"5.1000")
 	gone := maps.Clone(stack)
 	maps.DeleteFunc(gone, func(oid string, _ snmp.PDU) bool { return strings.HasPrefix(oid, oidEntPhysical) })
+	firstMember := maps.Clone(stack)
+	maps.DeleteFunc(firstMember, func(oid string, _ snmp.PDU) bool {
+		return strings.HasPrefix(oid, oidEntPhysical) && strings.HasSuffix(oid, ".1000")
+	})
 
 	const restarted = "the process that serves it restarted"
 	for name, inPart := range map[string]func() snmp.Walker{
 		"an SNMP error": func() snmp.Walker {
 			return &scriptedWalker{rowWalker: rowWalker{rows: cut}, script: map[string]walkScript{oidEntPhysical + "5": {err: snmp.ErrWalkErrored}}}
+		},
+		"a row it gave before": func() snmp.Walker {
+			return &secondReadWalker{
+				scriptedWalker: scriptedWalker{rowWalker: rowWalker{rows: firstMember}, script: map[string]walkScript{strings.TrimSuffix(oidEntPhysical, "."): {err: snmp.ErrWalkRepeated}}},
+				second:         (&rowWalker{rows: stack}).Walk,
+			}
 		},
 		"the process that serves it ended": func() snmp.Walker {
 			return &secondReadWalker{scriptedWalker: scriptedWalker{rowWalker: rowWalker{rows: cut}}, second: (&rowWalker{rows: gone}).Walk}
@@ -2828,6 +2861,40 @@ func TestAStackReadInPartMovesNoCable(t *testing.T) {
 				assert.Equal(t, round.want, got)
 			}
 			assert.Len(t, recordsWithMessage(t, lab.logs, neighborReadFailed), failed)
+		})
+	}
+}
+
+// Some agents end a table by giving a row of it again, every time. The rows
+// before it are all the device gives, so its cables are sent.
+func TestAnAgentThatRepeatsRowsKeepsItsCables(t *testing.T) {
+	stack := withChassis(lldpAgent("stack", chassisA,
+		lldpPort{ifIndex: 1, name: "Gi1/0/1", mac: "00:00:5e:00:53:11"},
+		lldpPort{ifIndex: 2, name: "Gi2/0/1", mac: "00:00:5e:00:53:12", hears: []lldpHeard{heard("sw-b", chassisB, "Ethernet1")}}),
+		"1", "1000")
+	const ifTable, ifXTable, entity = ".1.3.6.1.2.1.2", ".1.3.6.1.2.1.31", ".1.3.6.1.2.1.47"
+	for name, tables := range map[string][]string{
+		"of ifTable":    {ifTable},
+		"of ifXTable":   {ifXTable},
+		"of ENTITY-MIB": {entity},
+		"of all three":  {ifTable, ifXTable, entity},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{
+				hostB: swB(lldpPort{ifIndex: 1, name: "Ethernet1", mac: "00:00:5e:00:53:21"}),
+			})
+			script := map[string]walkScript{}
+			for _, table := range tables {
+				script[table] = walkScript{err: snmp.ErrWalkRepeated}
+			}
+			lab.agents.set(hostA, &scriptedWalker{rowWalker: rowWalker{rows: stack}, script: script})
+			lab.read(0)
+			lab.read(1)
+			lab.pause()
+			cables := cablesIn(lab.client.recorded()...)
+			require.Len(t, cables, 1)
+			assert.Equal(t, [2]string{"stack-2/Gi2/0/1", "sw-b/Ethernet1"}, endNames(t, cables[0]))
+			assert.Empty(t, recordsWithMessage(t, lab.logs, neighborReadFailed))
 		})
 	}
 }

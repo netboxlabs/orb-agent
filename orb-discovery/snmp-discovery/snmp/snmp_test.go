@@ -931,6 +931,53 @@ func TestHostWalkCompleteRefusesShortTables(t *testing.T) {
 	})
 }
 
+// WalkAgain gives the rows Walk gave when a table ends as it did then: at a row
+// the agent repeats, at the row cap, or with a value that has no SNMP type. An
+// SNMP error or no answer fails it, since rows can be missing.
+func TestHostWalkAgainKeepsWhatWalkKeeps(t *testing.T) {
+	const table = "1.3.6.1.2.1.31.1.1.1.1"
+	timeout := errors.New("request timeout (after 0 retries)")
+	rows := map[string]snmp.PDU{
+		table + ".1": {Value: "Ethernet1", Type: gosnmp.OctetString, IdentifierSize: 1},
+		table + ".2": {Type: gosnmp.Null, IdentifierSize: 1},
+	}
+	for _, tt := range []struct {
+		ended    error
+		inPart   []string
+		repeated []string
+		wantErr  bool
+	}{
+		{ended: nil},
+		{ended: snmp.ErrWalkRepeated, repeated: []string{table}},
+		{ended: snmp.ErrWalkTruncated},
+		{ended: snmp.ErrWalkErrored, inPart: []string{table}, wantErr: true},
+		{ended: timeout, wantErr: true},
+	} {
+		t.Run(fmt.Sprint(tt.ended), func(t *testing.T) {
+			walker := &MockSNMP{}
+			walker.On("Connect").Return(nil)
+			walker.On("Close").Return(nil)
+			walker.On("Walk", table, 1).Return(rows, tt.ended)
+			host := snmp.NewHost("192.0.2.1", 161, 1, time.Second, nil, slog.New(slog.DiscardHandler), func(_ string, _ uint16, _ int, _ time.Duration, _ *config.Authentication, _ *slog.Logger) (snmp.Walker, error) {
+				return walker, nil
+			})
+			walked, err := host.Walk(t.Context(), map[string]int{table: 1})
+			assert.Equal(t, tt.inPart, host.InPart())
+			assert.Equal(t, tt.repeated, host.Repeated())
+			again, againErr := host.WalkAgain(t.Context(), table, 1)
+			if tt.wantErr {
+				require.ErrorIs(t, againErr, tt.ended)
+				assert.Nil(t, again)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, againErr)
+			assert.Len(t, again, 1)
+			assert.Equal(t, walked, again)
+		})
+	}
+}
+
 // Walk reads the tables it is told to read first ahead of the others, and each
 // of its tables once. One it was not given to walk is not read.
 func TestHostWalkReadsTheseTablesFirst(t *testing.T) {

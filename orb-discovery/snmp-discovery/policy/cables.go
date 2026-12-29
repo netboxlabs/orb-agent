@@ -87,27 +87,29 @@ type tableInDoubt struct {
 }
 
 // tablesInDoubt gives the tables of portTables that may miss rows the device
-// has. An SNMP error ends a table; inPart are those it ended. The exit of the
-// process that serves a MIB ends one too, and no request sees that. Either way
-// the last rows are missing, so a table is in doubt when it lacks the last row
-// of its group, as an error-ended table alone in its group always does. In a
-// stack, or what a second read may show to be one, the map from entities to
-// interfaces always is: no other table has its rows. Of a group without a row the
-// first table is, since the MIB may be back.
+// has. An SNMP error ends a table, as inPart, and so does a row the agent gives
+// again, as repeated. The exit of the process that serves a MIB ends one too, and
+// no request sees that. Either way the last rows are missing, so a table is in
+// doubt when it lacks the last row of its group, and each is when none of them
+// ended as it should. In a stack, or what a second read may show to be one, the
+// map from entities to interfaces always is: no other table has its rows. Of a
+// group without a row the first table is, since the MIB may be back.
 //
 // Some tables never have a row, and a MIB that is gone has none. So one that has
 // some comes ahead of those and after them: read again, it tells that the MIB is
 // there. The error is set when a group has none after an SNMP error.
-func tablesInDoubt(oids mapping.ObjectIDValueMap, inPart []string) ([]tableInDoubt, error) {
+func tablesInDoubt(oids mapping.ObjectIDValueMap, inPart, repeated []string) ([]tableInDoubt, error) {
 	var doubt []tableInDoubt
 	for _, g := range portTables {
 		rows := map[string]map[string]string{}
 		var errored, last string
+		ended := false // one of its tables has rows and ended as it should
 		for _, table := range g.tables {
 			rows[table] = rowsOf(oids, table)
 			if slices.Contains(inPart, table) {
 				errored = table
-				continue
+			} else if len(rows[table]) > 0 && !slices.Contains(repeated, table) {
+				ended = true
 			}
 			for index := range rows[table] {
 				if neighbors.CompareIndex(index, last) > 0 {
@@ -126,11 +128,11 @@ func tablesInDoubt(oids mapping.ObjectIDValueMap, inPart []string) ([]tableInDou
 
 		again := slices.DeleteFunc(slices.Clone(g.tables), func(table string) bool {
 			_, reached := rows[table][last]
-			return reached
+			return ended && reached
 		})
 		// A MIB that leaves the agent and comes back cuts one table. So with rows in
 		// each, and none ended by an error, one at least is whole and tells the last.
-		if errored != "" || slices.ContainsFunc(g.tables, func(table string) bool { return len(rows[table]) == 0 }) {
+		if !ended || errored != "" || slices.ContainsFunc(g.tables, func(table string) bool { return len(rows[table]) == 0 }) {
 			last = ""
 		}
 		if g.inStack != "" && (chassisIn(rows[oidEntPhysicalClass]) > 1 || last != "" && slices.Contains(again, oidEntPhysicalClass)) {
@@ -198,12 +200,12 @@ func chassisIn(classes map[string]string) int {
 // again, each with the index size sizes gives it, and adds to oids the rows the
 // crawl missed. err is set only when the policy stopped.
 func (r *Runner) portsReadWhole(ctx context.Context, log *slog.Logger, host *snmp.Host, sizes map[string]int, oids mapping.ObjectIDValueMap) (whole bool, err error) {
-	doubt, failed := tablesInDoubt(oids, host.InPart())
+	doubt, failed := tablesInDoubt(oids, host.InPart(), host.Repeated())
 	if failed == nil && len(doubt) > 0 {
 		res, err := r.walkAside(ctx, log, func(ctx context.Context) (mapping.ObjectIDValueMap, error) {
 			again := mapping.ObjectIDValueMap{}
 			for _, table := range doubt {
-				rows, err := host.WalkComplete(ctx, map[string]int{table.oid: sizes[table.oid]})
+				rows, err := host.WalkAgain(ctx, table.oid, sizes[table.oid])
 				if err != nil {
 					return nil, fmt.Errorf("a second read of %s: %w", table.oid, err)
 				}

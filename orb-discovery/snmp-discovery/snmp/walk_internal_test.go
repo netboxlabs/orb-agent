@@ -406,8 +406,19 @@ func TestWalkKeepsATableAnsweredWithAnErrorStatus(t *testing.T) {
 			}
 			assert.Equal(t, warnings, strings.Count(logs.String(), "level=WARN msg=\"table walk ended at an SNMP error; keeping what was collected\""))
 			agent.mu.Lock()
-			defer agent.mu.Unlock()
-			assert.Equal(t, tt.requests, agent.requests)
+			requests := agent.requests
+			agent.mu.Unlock()
+			assert.Equal(t, tt.requests, requests)
+
+			// WalkAgain asks for every row by itself, and fails when it cannot.
+			again, err := host.WalkAgain(t.Context(), table, 1)
+			if tt.inPart != nil {
+				require.ErrorIs(t, err, ErrWalkErrored)
+				assert.Nil(t, again)
+				return
+			}
+			require.NoError(t, err)
+			assert.ElementsMatch(t, rows[:3], slices.Collect(maps.Keys(again)))
 		})
 	}
 }
