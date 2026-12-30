@@ -2286,6 +2286,21 @@ func TestHostListedTwiceGetsOneCable(t *testing.T) {
 	assert.InDelta(t, 0, lines[0]["one_end"], 0)
 }
 
+// A name with a dot is not only a sub-interface's: some devices name their
+// ports "1.1" or "port1.0.7", and a cable ends there as on any other port.
+func TestPortsWithADotInTheirNamesGetTheirCable(t *testing.T) {
+	a := swA(lldpPort{ifIndex: 1, name: "1.1", mac: macA1, hears: []lldpHeard{heard("sw-b", chassisB, "port1.0.7")}})
+	b := swB(lldpPort{ifIndex: 7, name: "port1.0.7", mac: macB7, hears: []lldpHeard{heard("sw-a", chassisA, "1.1")}})
+	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: a, hostB: b})
+
+	lab.readAlone(0)
+	lab.readAlone(1)
+	cables := cablesIn(lab.client.recorded()...)
+	require.Len(t, cables, 1)
+	ends := endNames(t, cables[0])
+	assert.ElementsMatch(t, []string{"sw-a/1.1", "sw-b/port1.0.7"}, ends[:])
+}
+
 // A device name is unique only per site and tenant, and NetBox holds tenants
 // of one name in different groups, and an ungrouped one beside them. Two
 // devices of one name and site under two such tenants are two devices: sw-a's

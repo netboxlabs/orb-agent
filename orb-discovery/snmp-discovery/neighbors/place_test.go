@@ -513,8 +513,8 @@ func TestPlaceLocalPortsByAWholeNameBeforeAShortOne(t *testing.T) {
 	}
 }
 
-// Some devices give their ports names with a dot, which read as those of
-// sub-interfaces. No cable can end there, but none may end on another port instead.
+// An interface named "1.1" is virtual when an interface "1" is on the device too. No
+// cable can end there, but none may end on another port instead.
 func TestPlaceLocalPortsWithADotInTheirNames(t *testing.T) {
 	names := []string{"mgmt1", "mgmt2", "mgmt3", "1.1", "1.2", "1.3"}
 	mac := func(ifIndex int) string { return fmt.Sprintf("00005e0053%02x", ifIndex) }
