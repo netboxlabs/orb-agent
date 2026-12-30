@@ -601,8 +601,11 @@ type Config struct {
 	// Each prefix ends with a literal "." so a parent OID does not
 	// accidentally match a sibling sharing a numeric prefix.
 	postPassPrefixes []string
-	postPassMappers  []postPassMapper
-	options          config.Options
+	// columnEntity maps the OID of each mapped value or column to the entity
+	// of its table; see rowIndex.
+	columnEntity    map[string]string
+	postPassMappers []postPassMapper
+	options         config.Options
 }
 
 // NewConfig creates a new Config
@@ -651,6 +654,7 @@ func NewConfig(mappings []config.MappingEntry, logger *slog.Logger, manufacturer
 
 	mapping := make(map[string]*Entry)
 	indexedEntries := make(map[string]*Entry)
+	columnEntity := make(map[string]string)
 	var postPassPrefixes []string
 	var annotationPrefixes []string
 	for _, m := range mappings {
@@ -676,6 +680,7 @@ func NewConfig(mappings []config.MappingEntry, logger *slog.Logger, manufacturer
 		// that disjointness.
 		for i := range Entry.MappingEntries {
 			child := &Entry.MappingEntries[i]
+			columnEntity[child.OID] = Entry.Entity
 			if child.IndexKind == indexKindIPv6AddrPrefix {
 				indexedEntries[child.OID] = child
 				annotationPrefixes = append(annotationPrefixes, child.OID+".")
@@ -701,6 +706,7 @@ func NewConfig(mappings []config.MappingEntry, logger *slog.Logger, manufacturer
 		indexedEntries:     indexedEntries,
 		annotationPrefixes: annotationPrefixes,
 		postPassPrefixes:   postPassPrefixes,
+		columnEntity:       columnEntity,
 		postPassMappers:    postPassMappers,
 		options:            options,
 	}, nil
@@ -1588,12 +1594,11 @@ func (m *ObjectIDMapper) filterExcludedEntities(entities map[diode.Entity]bool) 
 // DefaultInterfaceName with no device and no type. Emitting that placeholder
 // makes Diode auto-vivify a dcim.interface which NetBox rejects (device
 // required, type blank), failing the whole bulk-plan. Leaving the address
-// unassigned produces the same outcome as the ipAddressIfIndex=0 handling in
-// the assignedObject mapper, though the semantics differ: ifIndex=0 is the
-// device affirmatively declaring no binding, so unassigned there is faithful,
-// whereas here a real binding exists that we could not resolve, so unassigned
-// is the least-wrong representation. It is safe for primary-IP selection, which
-// already requires a verified interface via pickPrimaryIPHit.
+// unassigned produces the same outcome as the handling of ifIndex 0 in the
+// assignedObject mapper, though the semantics differ: there 0 is taken for no
+// interface, whereas here a real binding exists that we could not resolve, so
+// unassigned is the least-wrong representation. It is safe for primary-IP
+// selection, which already requires a verified interface via pickPrimaryIPHit.
 //
 // The assignment is the only pointer AttachVrfs can key on (it maps interface
 // pointer -> ifIndex), so the placeholder's ifIndex is recorded before clearing
@@ -1761,6 +1766,7 @@ func (m *ObjectIDMapper) groupByObjectIDIndex(objectIDs ObjectIDValueMap) map[Ob
 			continue
 		}
 
+		objectIDValue.Index = m.mappingConfig.rowIndex(objectIDValue)
 		if objectIDIndexMap[objectIDValue.Index] == nil {
 			objectIDIndexMap[objectIDValue.Index] = NewObjectIDIndexDetails(objectIDValue.Parent)
 		}
@@ -1791,6 +1797,25 @@ func (m *Config) isPostPassOIDPrefix(objectID string) bool {
 		}
 	}
 	return false
+}
+
+// rowIndex returns the index of the row that a value belongs to. That is
+// v.Index, except for two kinds of value that end in 0. The device's own, such
+// as sysName.0, are a row of their own, since some devices also have an
+// interface 0. And some devices add a 0 to an interface's index, so that
+// ifDescr.1.0 is interface 1's.
+func (m *Config) rowIndex(v *ObjectIDValue) ObjectIDIndex {
+	if v.Index != "0" {
+		return v.Index
+	}
+	const device, iface = string(DeviceEntityType), string(InterfaceEntityType)
+	if m.columnEntity[v.OID] == device || m.columnEntity[v.Parent] == device {
+		return CurrentDeviceIndex
+	}
+	if i := strings.LastIndexByte(v.Parent, '.'); i > 0 && m.columnEntity[v.Parent[:i]] == iface {
+		return ObjectIDIndex(v.Parent[i+1:])
+	}
+	return v.Index
 }
 
 // newObjectIDValueForEntry parses an OID and its value into an ObjectIDValue.
