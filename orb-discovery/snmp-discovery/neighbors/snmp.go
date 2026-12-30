@@ -277,7 +277,7 @@ func parseInterface(d *SNMPData, oid, val string) {
 		{oidIfName, func(i int) { w := d.Interfaces[i]; w.Name = trimText(val); d.Interfaces[i] = w }},
 		{oidIfPhysAddr, func(i int) { w := d.Interfaces[i]; w.MAC = physAddr(val); d.Interfaces[i] = w }},
 		{oidBasePortIdx, func(i int) {
-			if n, ok := atoiStrict(val); ok {
+			if n, ok := atoiStrict(val); ok && n > 0 { // some agents give every port 0, which is no ifIndex
 				d.BasePorts[i] = n
 			}
 		}},

@@ -136,6 +136,8 @@ func TestParseSNMPInterfaces(t *testing.T) {
 		ifDescrOID + "15":  "x",
 		ifDescrOID + "abc": "bad",
 		basePortOI + "3":   "12",
+		basePortOI + "4":   "0", // no interface has it
+		basePortOI + "5":   "1",
 	}
 	d := ParseSNMP(maps.All(in))
 	assert.Equal(t, WalkedInterface{"GigabitEthernet1/0/12", "Gi1/0/12", "00005e00530c"}, d.Interfaces[12])
@@ -143,7 +145,7 @@ func TestParseSNMPInterfaces(t *testing.T) {
 		assert.Equal(t, "", d.Interfaces[i].MAC, i)
 	}
 	assert.Len(t, d.Interfaces, 4)
-	assert.Equal(t, map[int]int{3: 12}, d.BasePorts)
+	assert.Equal(t, map[int]int{3: 12, 5: 1}, d.BasePorts)
 }
 
 func TestParseSNMPTrimMatchesMapper(t *testing.T) {
