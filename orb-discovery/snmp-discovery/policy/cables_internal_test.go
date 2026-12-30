@@ -3949,6 +3949,28 @@ func TestAPortNumberIsNotPlacedByTablesReadInPart(t *testing.T) {
 	noLLDP(numbered, "12")
 	numbered[bridgePort+"1"] = snmp.PDU{Type: gosnmp.Integer, Value: 1}
 	numbered[bridgePort+"2"] = snmp.PDU{Type: gosnmp.Integer, Value: 12}
+	// Bridge port 1 is Ethernet11. That a number is an ifIndex shows on port 2,
+	// and that it is a bridge port as well only by the row of port 2.
+	tells := swA(lldpPort{ifIndex: 1, name: "Ethernet1", mac: mac, portID: alias, hears: hears}, lldpPort{ifIndex: 2, name: "Ethernet2", mac: "00:00:5e:00:53:12"},
+		lldpPort{ifIndex: 11, name: "Ethernet11", mac: "00:00:5e:00:53:1b"})
+	noLLDP(tells, "11")
+	tells[bridgePort+"1"] = snmp.PDU{Type: gosnmp.Integer, Value: 11}
+	tells[bridgePort+"2"] = snmp.PDU{Type: gosnmp.Integer, Value: 2}
+	// The numbers in the port IDs are those of Ethernet1 to 3, and of the bridge
+	// ports Port1 to 3 too.
+	local := func(n int) lldpID {
+		return lldpID{subtype: neighbors.PortSubtypeLocal, value: fmt.Sprintf("port-%d", n)}
+	}
+	var ports []lldpPort
+	for n := 1; n <= 3; n++ {
+		ports = append(ports, lldpPort{ifIndex: n, name: fmt.Sprintf("Ethernet%d", n), portID: local(n)}, lldpPort{ifIndex: 10 + n, name: fmt.Sprintf("Port%d", n)})
+	}
+	ports[4].hears = hears
+	byID := swA(ports...)
+	for n := 1; n <= 3; n++ {
+		noLLDP(byID, strconv.Itoa(10+n))
+		byID[bridgePort+strconv.Itoa(n)] = snmp.PDU{Type: gosnmp.Integer, Value: 10 + n}
+	}
 
 	for name, tc := range map[string]struct {
 		rows  map[string]snmp.PDU
@@ -3958,6 +3980,8 @@ func TestAPortNumberIsNotPlacedByTablesReadInPart(t *testing.T) {
 	}{
 		"a MAC two interfaces share": {shared, ifMAC, "2", macID},
 		"a bridge port":              {numbered, bridgePort, "2", alias},
+		"the bridge port that tells": {tells, bridgePort, "2", alias},
+		"a bridge port of numbers":   {byID, bridgePort, "3", local(3)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cut, gone := maps.Clone(tc.rows), maps.Clone(tc.rows)

@@ -1099,11 +1099,28 @@ func TestNeedsBasePorts(t *testing.T) {
 	macID := ID{Subtype: PortSubtypeMAC, Value: "\x00\x00\x5e\x00\x53\x11"}
 	alias := ID{Subtype: PortSubtypeInterfaceAlias, Value: "uplink"}
 	name := func(name string) ID { return ID{Subtype: PortSubtypeInterfaceName, Value: name} }
+	// Ports whose IDs name no interface, each with the number of the one it is.
+	numbered := func(d *SNMPData) {
+		d.LocPorts = map[int]ID{1: {Subtype: PortSubtypeLocal, Value: "port-1"}, 2: {Subtype: PortSubtypeLocal, Value: "port-2"}, 3: {Subtype: PortSubtypeLocal, Value: "port-3"}}
+	}
+	// Two ports with their ifIndexes as LLDP port numbers, higher than there are ports.
+	high := func(d *SNMPData) {
+		d.Interfaces[14] = named("Ethernet14")
+		d.LocPorts = map[int]ID{1: alias, 13: alias, 14: alias}
+		d.Rem[0].PortNum = 13
+	}
+	// Ports whose IDs are their ifIndexes, and no table.
+	byID := func(d *SNMPData) {
+		d.Interfaces = map[int]WalkedInterface{1001: named("1/1"), 1002: named("1/2"), 1003: named("1/3")}
+		d.LocPorts = map[int]ID{1: {Subtype: PortSubtypeLocal, Value: "1001"}, 2: {Subtype: PortSubtypeLocal, Value: "1002"}, 3: {Subtype: PortSubtypeLocal, Value: "1003"}}
+		d.BasePorts = nil
+	}
 	for state, tc := range map[string]struct {
 		change func(d *SNMPData)
 		want   bool
 	}{
 		"the table has no row for the port":             {func(*SNMPData) {}, true},
+		"it has one, and none for another port":         {func(d *SNMPData) { d.BasePorts = map[int]int{2: 2, 3: 13} }, true},
 		"the device has no table":                       {func(d *SNMPData) { d.BasePorts = nil }, true},
 		"the port gives no ID":                          {func(d *SNMPData) { delete(d.LocPorts, 3) }, true},
 		"the other ports' ID is the MAC of two ports":   {func(d *SNMPData) { d.LocPorts[1], d.LocPorts[2] = macID, macID }, true},
@@ -1113,6 +1130,70 @@ func TestNeedsBasePorts(t *testing.T) {
 		"the neighbor is on no port number":             {func(d *SNMPData) { d.Rem[0].HasPortNum = false }, false},
 		"no port's ID finds an interface":               {func(d *SNMPData) { d.LocPorts[1], d.LocPorts[2] = alias, alias }, false},
 		"the number of another port is not its ifIndex": {func(d *SNMPData) { d.LocPorts[2] = name("Ethernet13") }, false},
+
+		"the numbers in the IDs, and no row for the port": {numbered, true},
+		"the numbers in the IDs, and no table":            {func(d *SNMPData) { numbered(d); d.BasePorts = nil }, true},
+		"the numbers in the IDs, and a row for each port": {func(d *SNMPData) { numbered(d); d.BasePorts[3] = 13 }, false},
+		"numbers the table alone can lead from, and no row for another port": {func(d *SNMPData) {
+			numbered(d)
+			d.Interfaces = map[int]WalkedInterface{11: named("Ethernet1"), 12: named("Ethernet2"), 13: named("Ethernet3")}
+			d.BasePorts = map[int]int{2: 12, 3: 13}
+		}, false},
+		"the numbers in the IDs, and VLAN interfaces with the same": {func(d *SNMPData) {
+			numbered(d)
+			d.Interfaces[101], d.Interfaces[102], d.Interfaces[103] = named("Vlan1"), named("Vlan2"), named("Vlan3")
+		}, true},
+		"numbers no count of the ports reaches, and no row for the port": {high, true},
+		"the same, and VLAN interfaces enough for a count": {func(d *SNMPData) {
+			high(d)
+			for i := range 20 {
+				d.Interfaces[1001+i] = named(fmt.Sprintf("Vlan%d", 1+i))
+			}
+		}, true},
+		"the same, and a row for each port": {func(d *SNMPData) {
+			high(d)
+			d.BasePorts[13], d.BasePorts[14] = 13, 14
+		}, false},
+		"the same with IDs that hold other numbers, and rows for two": {func(d *SNMPData) {
+			high(d)
+			d.LocPorts = map[int]ID{1: {Subtype: PortSubtypeLocal, Value: "port-7"}, 13: {Subtype: PortSubtypeLocal, Value: "port-8"}, 14: {Subtype: PortSubtypeLocal, Value: "port-9"}}
+			d.BasePorts = map[int]int{1: 1, 14: 14}
+		}, true},
+		"the same with IDs that hold other numbers, and a row for one": {func(d *SNMPData) {
+			high(d)
+			d.LocPorts = map[int]ID{1: {Subtype: PortSubtypeLocal, Value: "port-7"}, 13: {Subtype: PortSubtypeLocal, Value: "port-8"}, 14: {Subtype: PortSubtypeLocal, Value: "port-9"}}
+			d.BasePorts = map[int]int{14: 14}
+		}, false},
+		"LLDP's ports are those of the table": {func(d *SNMPData) {
+			d.LocPorts = map[int]ID{1: alias, 2: alias, 3: alias}
+			d.BasePorts[3] = 13
+			delete(d.Interfaces, 3)
+		}, false},
+		"the same but for one numbered apart that is no interface": {func(d *SNMPData) {
+			d.LocPorts = map[int]ID{1: alias, 2: alias, 3: alias, 4000: alias}
+			d.BasePorts[3] = 13
+		}, true},
+		"such a port, and no table": {func(d *SNMPData) {
+			d.LocPorts = map[int]ID{1: alias, 2: alias, 3: alias, 4000: alias}
+			d.BasePorts = nil
+		}, false},
+		"LLDP's ports are those of the table but for one, and it lists another": {func(d *SNMPData) {
+			d.LocPorts = map[int]ID{1: alias, 2: alias, 3: alias}
+			d.BasePorts[13] = 13
+		}, true},
+		"IDs that are ifIndexes, and no row for the port": {byID, true},
+		"IDs that are ifIndexes, and a row for each port": {func(d *SNMPData) {
+			byID(d)
+			d.BasePorts = map[int]int{1: 1001, 2: 1002, 3: 1003}
+		}, false},
+		"one number no count of the ports reaches": {func(d *SNMPData) {
+			high(d)
+			d.LocPorts = map[int]ID{1: alias, 2: alias, 13: alias}
+		}, false},
+		"numbers of no interface": {func(d *SNMPData) {
+			numbered(d)
+			d.LocPorts[2] = ID{Subtype: PortSubtypeLocal, Value: "port-7"}
+		}, false},
 	} {
 		t.Run(state, func(t *testing.T) {
 			d := SNMPData{

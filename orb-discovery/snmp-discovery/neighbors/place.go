@@ -41,27 +41,33 @@ func PlaceLocalPorts(d SNMPData, mapped []LocalInterface, numberIsIfIndex bool) 
 	return dropShared(placed)
 }
 
-// NeedsBasePorts reports whether PlaceLocalPorts may take the number of a port
-// that hears a neighbor for an ifIndex only because the bridge port table gives
-// no row for it. A read that lost rows of that table then has the neighbor on
-// another interface.
+// NeedsBasePorts reports whether a row the bridge port table has lost could put a
+// port that hears a neighbor on another interface. It could when that port goes by
+// step 3: the row says where its number leads, or that the numbers do not hold what
+// the device seems to show (see valueRule). A row of a port LLDP does not list is left
+// out of this, though without it the table can seem to list the same ports as LLDP.
 func NeedsBasePorts(d SNMPData) bool {
 	numbers := portNumbers(d)
 	_, tied, byValue := placeByID(d, numbers, nil)
-	if len(byValue) == len(numbers) {
-		return false // no port ID to prove a number by
+	// Where the table has rows, a port can stand apart for want of its own.
+	apart := len(d.BasePorts) > 0 && len(withoutApart(d, nil)) < len(d.LocPorts)
+	if len(byValue) == len(numbers) && !apart && numbering(d, nil) == nil {
+		return false // nothing to prove a number by, even if every interface is a port
 	}
 	for n, ifIndex := range tied {
 		if n != ifIndex {
-			return false
+			return false // the table alone places a number then, by a row it has
 		}
 	}
-	noRow := map[int]bool{}
+	byNumber, lost := map[int]bool{}, false
 	for _, n := range byValue {
-		_, inTable := d.BasePorts[n]
-		noRow[n] = !inTable
+		byNumber[n] = true
 	}
-	return slices.ContainsFunc(d.Rem, func(r RemRow) bool { return r.HasPortNum && noRow[r.PortNum] })
+	for n := range numbers {
+		_, inTable := d.BasePorts[n]
+		lost = lost || !inTable
+	}
+	return lost && slices.ContainsFunc(d.Rem, func(r RemRow) bool { return r.HasPortNum && byNumber[r.PortNum] })
 }
 
 // portNumbers gives the LLDP port numbers of the device's own ports and of its
@@ -400,7 +406,8 @@ func withoutApart(d SNMPData, mapped map[int]LocalInterface) map[int]ID {
 // tableLists says what the bridge port table has rows for: two or more of LLDP's ports;
 // then the same ports, no other of the walk that can carry a cable, so that both are likely
 // to share their numbers, as LLDP-MIB asks of a bridge; and a LAG, which many devices list
-// in place of its members.
+// in place of its members. Without types (see NeedsBasePorts) a row of a port LLDP does
+// not list can be a LAG's.
 func tableLists(d SNMPData, mapped map[int]LocalInterface) (two, same, lag bool) {
 	rows, others := 0, false
 	for n, ifIndex := range d.BasePorts {
@@ -409,8 +416,8 @@ func tableLists(d SNMPData, mapped map[int]LocalInterface) (two, same, lag bool)
 			continue
 		}
 		_, walked := d.Interfaces[ifIndex]
-		others = others || walked && CanCable(mapped[ifIndex].Type)
-		lag = lag || mapped[ifIndex].Type == "lag"
+		others = others || mapped != nil && walked && CanCable(mapped[ifIndex].Type)
+		lag = lag || mapped == nil || mapped[ifIndex].Type == "lag"
 	}
 	return rows > 1, rows > 1 && !others, lag
 }

@@ -958,11 +958,16 @@ that gives no LLDP row at all is read as one without LLDP.
 LLDP can number ports by bridge port, and only `dot1dBasePortIfIndex` tells which
 interface that is. Few devices need it, since LLDP gives an ID for each port too,
 and most name an interface or give its MAC. When the ID of a port that hears a
-neighbor does not, and the numbers of the ports whose ID does are those
-interfaces' indexes, so is this port's, unless the table has it on another one.
-So when the table has no row for that number it is read again after the
-neighbors, and the device is sent without cables on that run when the rows are
-others.
+neighbor does not, its number can place it, if the device's ports show how to read
+one (see [supported platforms](./supported_platforms.md#cables)). A row that table
+lost could then put the neighbor on another interface. So when it has no row for one
+of the LLDP ports, and a port that hears a neighbor goes by its number, it is read
+again after the neighbors, and the device is sent without cables on that run when the
+rows are others. When the table never has that row, for instance because the port is a
+member of a LAG or a management port, the device gets this one more short session on
+every run. The table is not read again where a lost row could only leave the neighbor
+without a cable. Nor is it when it has a row for each LLDP port: a table that lost only
+rows of other ports can then be taken for one that lists just the LLDP ports.
 
 A stack cannot be told from a single device when its ENTITY-MIB is away both times
 the agent reads what tells its members, as it is when it is gone from before the walk
