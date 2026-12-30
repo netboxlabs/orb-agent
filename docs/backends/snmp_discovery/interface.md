@@ -330,9 +330,9 @@ If a parent interface is not found (e.g., parent administratively down, filtered
 
 This graceful handling ensures discovery continues successfully even when parent interfaces are missing.
 
-> **A parent that leaves the walk.** Discovery sees only the current walk, not what NetBox stores. If an earlier poll linked an interface such as `LAN1.84` to its parent and a later walk no longer reports that parent (removed, or renamed), the interface is sent with the type the tiers below Tier 0 give and no parent. Diode never clears a field the payload omits, so NetBox keeps the stored parent and refuses the interface, and with it what refers to it, such as its IP addresses. The rest of the device is still updated. Clear the interface's parent in NetBox, or delete the stale interface, to resolve it.
+> **A parent that leaves the walk.** Discovery sees only the current walk, not what NetBox stores. If an earlier poll linked an interface such as `LAN1.84` to its parent and a later walk no longer reports that parent (removed, or renamed), the interface is sent with the type the tiers below Tier 0 give and no parent. Diode never clears a field the payload omits, so NetBox keeps the stored parent and refuses the interface, and with it what refers to it, such as its IP addresses. If the agent polls the device at one of those addresses, NetBox refuses changes to the device itself too, such as a new platform. Everything else is still updated. Clear the interface's parent in NetBox, or delete the stale interface, to resolve it.
 
-> **A LAG that has a cable in NetBox.** NetBox refuses the type `lag` for an interface with a cable. Earlier releases sent some aggregates, such as `bond0`, as ordinary ports. If you connected a cable to one, delete that cable, or keep the port type with a pattern in [`interface_patterns`](#user-defined-interface-patterns). Until then NetBox refuses the aggregate, and with it its member ports and IP addresses. The rest of the device is still updated.
+> **A LAG that has a cable in NetBox.** NetBox refuses the type `lag` for an interface with a cable. Earlier releases sent some aggregates, such as `bond0`, as ordinary ports. If you connected a cable to one, delete that cable, or keep the port type with a pattern in [`interface_patterns`](#user-defined-interface-patterns). Until then NetBox refuses the aggregate, and with it its member ports, subinterfaces and IP addresses. If the agent polls the device at one of those addresses, NetBox refuses changes to the device itself too, such as a new platform. Everything else is still updated.
 
 ## User-Defined Interface Patterns
 
@@ -462,7 +462,7 @@ The built-in patterns type an interface that no user pattern matches and that th
 | Cumulus `swp` | `1000base-t` | none |
 | Linux `eth`, `ens`, `enp` | `1000base-t` | none |
 | A whole name of `Port-channel`, `PortChannel`, `LAG`, `LAGG`, `Trk`, `Bond`, `Eth-Trunk`, `AggregatePort`, `Link Aggregate` or `Link-Aggregation`, in any letter case, and a number, with or without a space or hyphen between them: `port-channel 1`, `bond0`, `lag-12`, `lag 1/1` | `lag` | none |
-| A whole name of `Po`, `po`, `ch`, `sa`, `Ag`, `BUNDLE-`, Juniper `ae` or IOS-XR `Bundle-Ether` and a number: `Po1`, `ae1`, `BUNDLE-1` | `lag` | none |
+| A whole name of `Po`, `po`, `ch`, `sa`, `Ag`, `BUNDLE-`, Juniper `ae` or IOS-XR `Bundle-Ether` and a number: `Po1`, `ae1`, `BUNDLE-1`; or Cumulus Linux `peerlink` | `lag` | none |
 | `Loopback`, `lo`, `lo0` | `virtual` | none |
 | `Vlan`; Juniper `vlan.N`, `irb` | `virtual` | none |
 | `Tunnel` | `virtual` | none |

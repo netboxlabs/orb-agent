@@ -451,6 +451,7 @@ func TestLagName(t *testing.T) {
 		tc("Ag1", "53", mbps(20000), "lag"),
 		tc("AggregatePort 1", "53", nil, "lag"),
 		{"Bundle Ifc #1", "BUNDLE-1", "53", nil, "lag"},
+		tc("peerlink", "6", mbps(400000), "lag"),
 
 		// The name is in ifName only.
 		{"Firewall 'Port-channel1' interface", "Port-channel1", "53", mbps(1000), "lag"},
