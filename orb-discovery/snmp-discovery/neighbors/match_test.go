@@ -35,12 +35,15 @@ var (
 	lookupNames = []string{
 		"Ethernet1", "ethernet1", " Ethernet1 ", "Eth1", "Et1", "E1", "Ethernet2", "Ethernet1.100",
 		"GigabitEthernet1/0/1", "Gi1/0/1", "gi1/0/1", "1/1/49", "1/1/49:1", "1/1/49:2", "mgmt", "MGMT", "mg",
-		"Port-channel1", "Po1", "vlan1", "Vlan1", "\tvlan1", "", " ", "Éth1", "ÉTH1",
+		"Port-channel1", "Po1", "vlan1", "Vlan1", "\tvlan1", "", " ", "Éth1", "ÉTH1", "bridge1", "bridge1/Ethernet1",
 	}
 	lookupMACs = []string{"", "00005e005301", "00005e005302", zeroMACText}
 	lookupIDs  = []string{
 		"Ethernet1", "eth1", "Gi1/0/1", "1/1/49", "00:00:5e:00:53:01", "00005e005302", "\x00\x00\x5e\x00\x53\x01",
 		"\x00\x00\x5e\x00\x53\x02", zeroMACText, "\x00\x00\x00\x00\x00\x00", "", "uplink",
+		"bridge1/Ethernet1", "Bridge1/eth1", "Po1/1/1/49", "bridge1/Po1/Ethernet1", "bridge1/Po1/bridge1/Ethernet1", "Ethernet1/Po1", "bridge1/",
+		"Ethernet1.100", "bridge1/Ethernet1.100", "bridge1/Po1/Eth1.200", "Po1/1/1/49:1", "bridge1/Po1.100",
+		"Ethernet1.100/Ethernet2", "bridge1/Ethernet1.100/Ethernet2",
 	}
 )
 
@@ -58,7 +61,7 @@ func lookupRecord(rng *rand.Rand) *Record {
 	for i := range 1 + rng.IntN(8) {
 		f := Interface{
 			Device: oneOf(rng, "dev-a", "dev-b"), Name: oneOf(rng, lookupNames...),
-			Type: oneOf(rng, "1000base-t", "1000base-t", "virtual", "lag"), MAC: oneOf(rng, lookupMACs...), Payload: i,
+			Type: oneOf(rng, "1000base-t", "1000base-t", "virtual", "lag", "bridge"), MAC: oneOf(rng, lookupMACs...), Payload: i,
 		}
 		for range rng.IntN(3) {
 			f.AltNames = append(f.AltNames, oneOf(rng, lookupNames...))
@@ -106,7 +109,7 @@ func scanToPort(rec *Record, i int) hit {
 	return hit{idx: parents[0], viaParent: true}
 }
 
-func scanNameGroup(rec *Record, text string, ports bool) []int {
+func scanNameGroup(rec *Record, text string, ports bool, on map[string]bool) []int {
 	tests := [...]func(Interface) bool{
 		func(f Interface) bool { return equalFoldASCII(strings.TrimSpace(f.Name), text) },
 		func(f Interface) bool {
@@ -119,33 +122,67 @@ func scanNameGroup(rec *Record, text string, ports bool) []int {
 		},
 	}
 	for _, test := range tests {
-		if found := scanWhere(rec, func(f Interface) bool { return CanCable(f.Type) == ports && test(f) }); len(found) > 0 {
+		if found := scanWhere(rec, func(f Interface) bool {
+			return CanCable(f.Type) == ports && (on == nil || on[f.Device]) && test(f)
+		}); len(found) > 0 {
 			return found
 		}
 	}
 	return nil
 }
 
-func scanNameLookup(rec *Record, text string) ([]int, bool) {
-	groups := func(text string) []int {
-		for _, ports := range [...]bool{true, false} {
-			if found := scanNameGroup(rec, text, ports); len(found) > 0 {
-				return found
-			}
+func scanNameGroups(rec *Record, text string, on map[string]bool) []int {
+	for _, ports := range [...]bool{true, false} {
+		if found := scanNameGroup(rec, text, ports, on); len(found) > 0 {
+			return found
 		}
-		return nil
 	}
+	return nil
+}
+
+func scanNameLookup(rec *Record, text string, on map[string]bool) ([]int, bool) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil, false
 	}
-	if found := groups(text); len(found) > 0 {
+	if found := scanNameGroups(rec, text, on); len(found) > 0 {
 		return found, false
 	}
 	if parent := dotParent(text); parent != "" && !isLane(text, parent) {
-		return groups(strings.TrimSpace(parent)), true
+		return scanNameGroups(rec, strings.TrimSpace(parent), on), true
 	}
 	return nil, false
+}
+
+// scanPathLookup reads the whole text as a name, then what follows its first
+// name, then what follows two: the first that names an interface or, when none
+// does, the last whose parent does.
+func scanPathLookup(rec *Record, text string) (found []int, viaParent bool) {
+	for names := range 3 {
+		parts := strings.SplitN(text, "/", names+1)
+		if len(parts) <= names {
+			break
+		}
+		var on map[string]bool
+		if names > 0 {
+			on = map[string]bool{"dev-a": true, "dev-b": true}
+		}
+		for _, name := range parts[:names] {
+			for device := range on {
+				on[device] = on[device] && len(scanWhere(rec, func(f Interface) bool {
+					return f.Device == device && (f.Type == "bridge" || f.Type == "lag") && equalFoldASCII(strings.TrimSpace(f.Name), strings.TrimSpace(name))
+				})) > 0
+			}
+		}
+		at, up := scanNameLookup(rec, parts[names], on)
+		if len(at) > 0 && !up {
+			return at, false
+		}
+		if len(at) > 0 {
+			found, viaParent = at, true
+		}
+	}
+	return found, viaParent
 }
 
 func scanPortLookup(rec *Record, pid ID) ([]int, hit) {
@@ -161,7 +198,10 @@ func scanPortLookup(rec *Record, pid ID) ([]int, hit) {
 	}
 	switch pid.Subtype {
 	case 0, PortSubtypeInterfaceName, PortSubtypeLocal:
-		found, viaParent := scanNameLookup(rec, pid.Value)
+		found, viaParent := scanPathLookup(rec, pid.Value)
+		if viaParent {
+			found = slices.DeleteFunc(found, func(i int) bool { return !CanCable(rec.Interfaces[i].Type) })
+		}
 		return found, hit{viaParent: viaParent}
 	}
 	return nil, hit{}
@@ -177,14 +217,14 @@ func indexes(found []int) []int {
 }
 
 func TestInterfaceLookupsFindWhatAScanWould(t *testing.T) {
-	var named, viaParent, ownID, byMAC, ambiguous, payloads int
+	var named, viaParent, ownID, byMAC, byPath, byPathParent, pastParent, ambiguous, payloads int
 	for seed := range uint64(4000) {
 		rng := rand.New(rand.NewPCG(seed, 11))
 		rec := lookupRecord(rng)
 		m := newMatcher(NewStore(dotParent, Options{}))
 		for _, text := range lookupNames {
 			found, via := m.nameLookup(rec, text)
-			want, wantVia := scanNameLookup(rec, text)
+			want, wantVia := scanNameLookup(rec, text, nil)
 			require.Equal(t, indexes(want), indexes(found), "seed %d, name %q", seed, text)
 			require.Equal(t, wantVia, via, "seed %d, name %q", seed, text)
 			named += len(found)
@@ -193,7 +233,7 @@ func TestInterfaceLookupsFindWhatAScanWould(t *testing.T) {
 			}
 			if text = strings.TrimSpace(text); text != "" {
 				for _, ports := range []bool{true, false} {
-					require.Equal(t, indexes(scanNameGroup(rec, text, ports)), indexes(m.nameGroup(rec, text, ports, nil)),
+					require.Equal(t, indexes(scanNameGroup(rec, text, ports, nil)), indexes(m.nameGroup(rec, text, ports, nil)),
 						"seed %d, name %q, ports %v", seed, text, ports)
 				}
 			}
@@ -209,6 +249,16 @@ func TestInterfaceLookupsFindWhatAScanWould(t *testing.T) {
 			}
 			if len(found) > 0 && how.byMAC {
 				byMAC++
+			}
+			if whole, via := m.nameLookup(rec, pid.Value); !how.ownID && !how.byMAC && len(found) > 0 {
+				switch {
+				case len(whole) == 0 && !how.viaParent:
+					byPath++
+				case len(whole) == 0:
+					byPathParent++
+				case via && !how.viaParent:
+					pastParent++
+				}
 			}
 			if len(found) > 1 {
 				ambiguous++
@@ -240,8 +290,67 @@ func TestInterfaceLookupsFindWhatAScanWould(t *testing.T) {
 	assert.Positive(t, viaParent)
 	assert.Positive(t, ownID)
 	assert.Positive(t, byMAC)
+	assert.Positive(t, byPath)
+	assert.Positive(t, byPathParent)
+	assert.Positive(t, pastParent)
 	assert.Positive(t, ambiguous)
 	assert.Positive(t, payloads)
+}
+
+// The names of a bridge and a bond before a port's change nothing about the ports
+// that a name holds a link back from.
+func TestAPathHoldsBackWhatItsNameWould(t *testing.T) {
+	router := func(device string, ports ...string) (out []Interface) {
+		out = []Interface{{Device: device, Name: "bridge1", Type: "bridge"}, {Device: device, Name: "bridge1.10", Type: "bridge"}, {Device: device, Name: "bond1", Type: "lag"}}
+		for _, name := range ports {
+			f := Interface{Device: device, Name: name, Type: "1000base-t"}
+			if strings.Contains(name, ".") {
+				f.Type = "virtual"
+			}
+			out = append(out, f)
+		}
+		return out
+	}
+	held := 0
+	for _, rec := range []*Record{
+		{Interfaces: router("dev-a", "ether1", "ether2")},
+		{Interfaces: router("dev-a", "ether1", "ether2", "ether2.100")},
+		{Interfaces: slices.Concat(router("dev-a", "ether2.100"), router("dev-b", "ether1", "ether2"))},
+	} {
+		m := newMatcher(NewStore(dotParent, Options{}))
+		for _, name := range []string{"ether2", "ether2.100", "ether2.100.7", "ether3", "ether3.100", "bond1", "bond1.100", "bridge1", ""} {
+			want := m.holdPorts(rec, ID{Subtype: PortSubtypeInterfaceName, Value: name})
+			held += len(want)
+			for _, path := range []string{"bridge1/", "bridge1.10/", "bond1/", "bridge1/bond1/", "bridge1.10/bond1/"} {
+				got := m.holdPorts(rec, ID{Subtype: PortSubtypeInterfaceName, Value: path + name})
+				assert.Equal(t, indexes(want), indexes(got), "%q before %q, %d interfaces", path, name, len(rec.Interfaces))
+			}
+		}
+	}
+	assert.Equal(t, 7, held)
+
+	// The bridge has no part in a port of another device.
+	rec := &Record{Interfaces: slices.Concat(router("dev-a"), []Interface{{Device: "dev-b", Name: "ether2", Type: "1000base-t"}})}
+	m := newMatcher(NewStore(dotParent, Options{}))
+	assert.Empty(t, m.holdPorts(rec, ID{Subtype: PortSubtypeInterfaceName, Value: "bridge1/ether2.100.7"}))
+
+	// A name with a slash, read as a path too, keeps the port that all of it names.
+	rec = &Record{Interfaces: []Interface{{Device: "dev-a", Name: "1", Type: "lag"}, {Device: "dev-a", Name: "1/2", Type: "1000base-t"}}}
+	m = newMatcher(NewStore(dotParent, Options{}))
+	for _, name := range []string{"1/2", "1/2.100", "1/2.100.7"} {
+		assert.Equal(t, []int{1}, m.holdPorts(rec, ID{Subtype: PortSubtypeInterfaceName, Value: name}), "%q", name)
+	}
+
+	// The way up from a unit two devices have leads to the port of one, though the
+	// other alone has the unit between.
+	rec = &Record{Interfaces: []Interface{
+		{Device: "dev-a", Name: "ether2.100.7", Type: "virtual"},
+		{Device: "dev-a", Name: "ether2.100", Type: "virtual"},
+		{Device: "dev-b", Name: "ether2.100.7", Type: "virtual"},
+		{Device: "dev-b", Name: "ether2", Type: "1000base-t"},
+	}}
+	m = newMatcher(NewStore(dotParent, Options{}))
+	assert.Equal(t, []int{3}, m.holdPorts(rec, ID{Subtype: PortSubtypeInterfaceName, Value: "ether2.100.7"}))
 }
 
 // hearerStore is a store of a few records whose chassis IDs, names, interface

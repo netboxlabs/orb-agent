@@ -1287,15 +1287,21 @@ func (m *matcher) byName(rec *Record, text string) hit {
 // of the name, unless the name is a lane of that parent. viaParent says the
 // parent's name found them.
 func (m *matcher) nameLookup(rec *Record, text string) (found []int, viaParent bool) {
+	return m.nameLookupOn(rec, text, nil)
+}
+
+// nameLookupOn is nameLookup among the interfaces of the devices in on, or of
+// every device when on is nil.
+func (m *matcher) nameLookupOn(rec *Record, text string, on map[string]bool) (found []int, viaParent bool) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil, false
 	}
-	if found := m.nameGroups(rec, text); len(found) > 0 {
+	if found := m.nameGroups(rec, text, on); len(found) > 0 {
 		return found, false
 	}
 	if parent := m.s.parentName(text); parent != "" && !isLane(text, parent) {
-		return m.nameGroups(rec, strings.TrimSpace(parent)), true
+		return m.nameGroups(rec, strings.TrimSpace(parent), on), true
 	}
 	return nil, false
 }
@@ -1309,14 +1315,9 @@ func isLane(name, parent string) bool {
 }
 
 // nameGroups is steps 1 and 2 of the name procedure: the first group of
-// interfaces a text names, among the ports or else among the others.
-func (m *matcher) nameGroups(rec *Record, text string) []int {
-	return m.nameGroupsOn(rec, text, nil)
-}
-
-// nameGroupsOn is nameGroups among the interfaces of the devices in on, or of
-// every device when on is nil.
-func (m *matcher) nameGroupsOn(rec *Record, text string, on map[string]bool) []int {
+// interfaces a text names, among the ports or else among the others, of the
+// devices in on, or of every device when on is nil.
+func (m *matcher) nameGroups(rec *Record, text string, on map[string]bool) []int {
 	for _, ports := range [...]bool{true, false} {
 		if found := m.nameGroup(rec, text, ports, on); len(found) > 0 {
 			return found
@@ -1382,7 +1383,12 @@ func (m *matcher) portLookup(rec *Record, pid ID) (found []int, how hit) {
 	}
 	switch pid.Subtype {
 	case 0, PortSubtypeInterfaceName, PortSubtypeLocal:
-		found, viaParent := m.nameLookup(rec, pid.Value)
+		viaParent := false
+		for name, on := range m.pathEnds(rec, pid.Value) {
+			if at, up := m.nameLookupOn(rec, name, on); len(at) > 0 {
+				found, viaParent = at, up
+			}
+		}
 		if viaParent {
 			// A name the far device did not send finds the port its parent
 			// name names, not a unit of it: the far side follows one parent.
@@ -1391,6 +1397,47 @@ func (m *matcher) portLookup(rec *Record, pid ID) (found []int, how hit) {
 		return found, hit{viaParent: viaParent}
 	}
 	return nil, hit{}
+}
+
+// pathEnds gives the names a port ID can end at, each with the devices to find
+// it on, nil for every device: all of it, and what follows each name before the
+// port's in a path of names. RouterOS can give a port of a bridge or a bond with
+// their names before its own, as in "bridge1/bond1/ether2". Each name before the
+// port's must be a bridge's or a LAG's of the same device, so a name that has
+// slashes itself, such as "1/1/2", is no path. Nor is one that an interface has.
+// A later name counts before an earlier one: "bridge1.10/ether2" names ether2,
+// not a unit of bridge1.
+func (m *matcher) pathEnds(rec *Record, text string) iter.Seq2[string, map[string]bool] {
+	return func(yield func(string, map[string]bool) bool) {
+		var on map[string]bool // the devices that have the names so far
+		for range 2 {          // a bridge's, and a bond's in it
+			if !yield(text, on) {
+				return
+			}
+			name, rest, isPath := strings.Cut(text, "/")
+			if !isPath {
+				return
+			}
+			name = strings.TrimSpace(name)
+			above := m.interfaces(rec, []ifLookup{{kind: ifNameKey, text: nameKey(name)}}, func(f Interface) bool {
+				return (f.Type == "bridge" || f.Type == "lag") && (on == nil || on[f.Device]) && equalFoldASCII(strings.TrimSpace(f.Name), name)
+			})
+			if len(above) == 0 || len(m.nameGroups(rec, strings.TrimSpace(text), on)) > 0 {
+				return
+			}
+			text, on = rest, devicesAt(rec, above)
+		}
+		yield(text, on)
+	}
+}
+
+// devicesAt gives the devices of interfaces of a record.
+func devicesAt(rec *Record, at []int) map[string]bool {
+	devices := map[string]bool{}
+	for _, i := range at {
+		devices[rec.Interfaces[i].Device] = true
+	}
+	return devices
 }
 
 // farDevice returns the records of the device a neighbor leads to, and
@@ -1821,7 +1868,13 @@ func (m *matcher) holdPorts(rec *Record, pid ID) []int {
 	if !how.ownID && !how.byMAC {
 		switch pid.Subtype {
 		case 0, PortSubtypeInterfaceName, PortSubtypeLocal:
-			return m.holdUp(rec, pid.Value)
+			var ports []int
+			for name, on := range m.pathEnds(rec, pid.Value) {
+				if held := m.holdUp(rec, name, on); len(held) > 0 {
+					ports = held
+				}
+			}
+			return ports
 		}
 	}
 	return m.leadUp(rec, found)
@@ -1834,24 +1887,22 @@ func (m *matcher) holdPorts(rec *Record, pid ID) []int {
 // or splits at a port: a parent it did not send, a MAC of its own that its
 // parent does not give, or a parent name the far device lists both as a port
 // and as a unit of another port. A way that splits between units of two ports,
-// which only a hand-built parent gives, ends the climb. Once a name finds
-// interfaces, the climb keeps to their devices: in a stack's read, a unit one
-// member sent is on no port of another.
-func (m *matcher) holdUp(rec *Record, text string) []int {
-	var on map[string]bool
+// which only a hand-built parent gives, ends the climb. The interfaces are of
+// the devices in on, or of any when on is nil. Once a name finds some, the climb
+// keeps to their devices: in a stack's read, a unit one member sent is on no port
+// of another.
+func (m *matcher) holdUp(rec *Record, text string, on map[string]bool) []int {
+	kept := false
 	for text = strings.TrimSpace(text); text != ""; {
-		if found := m.nameGroupsOn(rec, text, on); len(found) > 0 {
+		if found := m.nameGroups(rec, text, on); len(found) > 0 {
 			if ports := m.leadUp(rec, found); len(ports) > 0 {
 				return ports
 			}
 			if m.unitWalk(rec).splitsApart(found) {
 				return nil
 			}
-			if on == nil {
-				on = map[string]bool{}
-				for _, i := range found {
-					on[rec.Interfaces[i].Device] = true
-				}
+			if !kept {
+				on, kept = devicesAt(rec, found), true
 			}
 		}
 		parent := m.s.parentName(text)
