@@ -84,14 +84,14 @@ func lagMembershipRows(oids ObjectIDValueMap) [][2]int {
 }
 
 // cannotCarryLag reports whether an interface of this type is left without a
-// LAG parent. NetBox's Interface.clean() raises "Virtual interfaces
-// cannot have a parent LAG interface." for a virtual interface, and a rejected
-// interface fails the whole target's ingestion, not just its own relationship.
-// lag and bridge interfaces are left out too, though NetBox accepts them,
-// because neither is a LAG member in practice. Placement is decided on the
-// device's ifType (see lagMemberTarget); this is the separate question of
-// whether the interface the walk actually emitted can carry the reference at
-// all, and it is asked of every member however it was resolved.
+// LAG parent. NetBox's Interface.clean() raises "Virtual interfaces cannot
+// have a parent LAG interface." for a virtual interface, and refuses the whole
+// interface, not just its LAG. lag and bridge interfaces are left out too,
+// though NetBox accepts them, because neither is a LAG member in practice.
+// Placement is decided on the device's ifType (see lagMemberTarget); this is
+// the separate question of whether the interface the walk actually emitted can
+// carry the reference at all, and it is asked of every member however it was
+// resolved.
 func cannotCarryLag(t *string) bool {
 	if t == nil {
 		return false
@@ -152,13 +152,13 @@ func lagMemberTarget(
 // interface -> ifIndex map, which covers every interface the mapper built,
 // including ones excluded from top-level emission.
 //
-// Nothing is created: an aggregator that is not in the walk, or that the
-// mapper did not type as lag, leaves its members untouched with a warning,
-// as does a member that cannot be normalised to an eligible interface (see
-// lagMemberTarget). Several logical units of one physical port attached to
-// the same aggregate collapse to one reference; a physical port whose units
-// name two different aggregates is contradictory and is left without a lag
-// rather than picking one.
+// Nothing is created: an aggregator that is not in the walk, that is
+// excluded, or that the mapper did not type as lag, leaves its members
+// untouched with a warning, as does a member that cannot be normalised to an
+// eligible interface (see lagMemberTarget). Several logical units of one
+// physical port attached to the same aggregate collapse to one reference; a
+// physical port whose units name two different aggregates is contradictory
+// and is left without a lag rather than picking one.
 //
 // Must run after TranslateAsStack so Device pointers on both member and
 // aggregate already name the owning stack member; the lag reference is
@@ -167,6 +167,7 @@ func lagMemberTarget(
 func AttachLagMembership(
 	oids ObjectIDValueMap,
 	ifIndexByIface map[*diode.Interface]int,
+	excluded func(name string) bool,
 	logger *slog.Logger,
 ) int {
 	rows := lagMembershipRows(oids)
@@ -199,6 +200,11 @@ func AttachLagMembership(
 		if !ok {
 			logger.Warn("lag: aggregate interface not in the interface walk; skipping member",
 				"member", strDeref(member.Name), "aggregate_ifindex", aggIdx)
+			continue
+		}
+		if excluded(strDeref(agg.Name)) {
+			logger.Warn("lag: aggregate interface is excluded; skipping member",
+				"member", strDeref(member.Name), "aggregate", strDeref(agg.Name))
 			continue
 		}
 		if agg.Type == nil || *agg.Type != netboxLagType {

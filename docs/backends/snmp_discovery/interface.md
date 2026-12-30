@@ -21,18 +21,30 @@ Interface types are determined using the following priority order (first match w
 ### 0. Subinterface Detection (Highest Priority - Structural)
 - Subinterfaces are identified by name patterns containing `.` or `:` separators
 - A dot-separated name is assigned type `virtual` whatever its `ifType`, since
-  some SNMP agents report a unit with the `ifType` of the port it runs on.
-- ifName is the device's own name for the interface, while ifDescr is free
-  text that can carry a dot from a firmware version or a description. So a
-  dot in a name taken from ifDescr is set aside when ifName disputes it:
-  ifName is present, is not the `unknown` placeholder, does not look
-  descriptive (see below), and has no dot, while `ifType` is Ethernet or has
-  an entry in the [ifType mapping](#snmp-iftype-mappings). The interface
-  keeps its name and goes on to the tiers below; an Ethernet `ifType` with no
-  usable speed ends at the built-in patterns or the default type. A dot in
-  ifName itself, including a name taken from ifName, is never set aside.
-- Such an interface is typed `virtual` after all when the interface its name
-  points to as its parent is on the device, excluded or not.
+  some SNMP agents report a unit with the `ifType` of the port it runs on
+- A port can have a dot in its name too. The dot is then set aside: the
+  interface keeps its name and goes on to the tiers below. What decides is
+  the interface's own name: its ifName, or its ifDescr when ifName is
+  missing, is the `unknown` placeholder or looks descriptive (see below)
+  - **The own name is a port's**, such as `1.1`, `port1.0.1` or
+    `2.5GigabitEthernet 1/1`: the `ifType` is Ethernet or `ieee8023adLag`,
+    and the part before the last dot is not a name interfaces are known to
+    have. Those are the names a [built-in pattern](#built-in-patterns) matches
+    (`GigabitEthernet0/0`, `ae1`) and lower-case names as on Linux (`wl0`,
+    `br-lan`), unless a part of them starts with a digit, as in `port1.0`.
+    With the `ifType` `other` (1), only a number with dots is a port's, with
+    or without a capital letter before it: `1.16.4`, `F3/1.1/1`
+  - **The own name has no dot**, so the dot is only in ifDescr, which is free
+    text that can carry a firmware version or a description: the `ifType` is
+    Ethernet or has an entry in the [ifType mapping](#snmp-iftype-mappings),
+    or a built-in pattern knows the own name as a port's or a LAG's (`eth1/4`,
+    `po1`). With the `ifType` `other` (1) it is enough that no built-in pattern
+    knows it as a virtual interface's (`Vlan20`). An IP (`ipForward`, 142) or
+    MPLS (`mpls`, 166) interface can have the name of the port it runs on, and
+    stays `virtual`
+- An interface is typed `virtual` after all when the interface that its name,
+  sent or own, points to as its parent is on the device, excluded or not:
+  `LAN1.84` is a subinterface when the device has a `LAN1`
 - A colon-separated name is assigned type `virtual` only when `ifType` is
   missing or logical; channelized lanes and similar ports keep their `ifType`
   (see [Interface type of colon-named ports](./supported_platforms.md#interface--vlan-associations))
@@ -55,21 +67,30 @@ Interface types are determined using the following priority order (first match w
 - A user pattern that does not match changes nothing: the interface is typed
   exactly as it would be with no user patterns
 
-### 2. Speed, LAG Names and SNMP ifType
+### 2. LAG Names, Speed and SNMP ifType
+- An interface under a built-in [LAG name](#built-in-patterns)
+  (`Port-channel1`, `po1`, `bond0`, `Trk1`) is typed `lag` when its `ifType`
+  is Ethernet, `propVirtual` (53) or one with no
+  [mapping](#snmp-iftype-mappings): some platforms report an aggregate as one
+  of these instead of `ieee8023adLag`. It must be the interface's own name
+  (see [above](#0-subinterface-detection-highest-priority---structural)), since
+  the ifDescr of a member port may say which LAG it is in. The ifDescr counts
+  only when the own name is a number without a dot and the `ifType` is not
+  Ethernet, as for a `Link Aggregate 1` with ifName `3/1`. An IP or MPLS
+  interface is never a LAG
 - An interface with an Ethernet `ifType` and a usable speed (above 10 Mbps) is
   typed from the [speed table](#speed-based-detection). When its name states a
   rate, the speed is first raised to that rate, so a `GigabitEthernet` port
   linked at 100 Mbps is still `1000base-t`; see
   [The speed a name states](#the-speed-a-name-states)
-- An interface reported as `propVirtual` (`ifType` 53) under a built-in LAG
-  name (`Port-channel1`, `Po1`, `ae0`, `Bundle-Ether1`) is typed `lag`
 - Otherwise the `ifType` is mapped as in [SNMP ifType Mappings](#snmp-iftype-mappings)
 
 ### 3. Built-In Patterns
 - An interface the tiers above leave untyped, such as an Ethernet port with no
   usable speed or an `ifType` with no mapping, is matched against the
   [built-in patterns](#built-in-patterns)
-- The most specific (longest) built-in match is used
+- The most specific (longest) built-in match is used. When that is a LAG name,
+  the interface stays untyped: LAG names count only in tier 2
 
 ### 4. Default Fallback (Lowest Priority)
 - If nothing else matches, uses `defaults.interface.if_type`
@@ -231,7 +252,7 @@ Subinterfaces are identified by the presence of dot (`.`) or colon (`:`) separat
 - `eth0.50` → parent: `eth0`, subinterface: `.50`
 - `ge-0/0/0:0` → parent: `ge-0/0/0`, subinterface: `:0`
 
-The separator must appear between non-empty parent and child parts. Interface names ending with separators (e.g., `eth0.`) or starting with separators (e.g., `.100`) are not considered subinterfaces.
+The separator must appear between non-empty parent and child parts. Interface names ending with separators (e.g., `eth0.`) or starting with separators (e.g., `.100`) are not considered subinterfaces. Neither are ports with a dot in their names, such as `1.1`; see [how the two are told apart](#0-subinterface-detection-highest-priority---structural).
 
 ### Supported Vendor Formats
 
@@ -272,12 +293,12 @@ Subinterface resolution uses a two-phase approach to handle SNMP discovery order
 
 **Phase 1: Mapping (During SNMP Walk)**
 - All interfaces are discovered and mapped
-- Subinterfaces are assigned type `virtual` by Tier 0, except a dotted name taken from ifDescr that ifName disputes, which the tiers below type
+- Subinterfaces are assigned type `virtual` by Tier 0; an interface whose dot Tier 0 sets aside is typed by the tiers below
 - Parent relationships are NOT resolved yet (parent names may not exist in registry)
 
 **Phase 2: Post-Processing (After All Interfaces Discovered)**
 - `ResolveSubinterfaceParents()` is called after mapping completes
-- A disputed dotted name whose parent is on the device, excluded or not, is typed `virtual` first, before any parent is assigned
+- An interface whose dot was set aside is typed `virtual` first if its parent is on the device, excluded or not, before any parent is assigned
 - Parent interface names are extracted from subinterface names
 - Parent interfaces are looked up by name in the entity registry
 - If parent is found, a reference is stored in the subinterface entity
@@ -301,15 +322,17 @@ This reference can be used by downstream systems to understand interface hierarc
 ### Orphan Handling
 
 If a parent interface is not found (e.g., parent administratively down, filtered, or not discoverable via SNMP):
-- The subinterface keeps the type Phase 1 gave it: `virtual`, or for a disputed dotted name the type the tiers below Tier 0 give
-- A parent removed by `interface_exclude_patterns` is still on the device: a disputed dotted name pointing to it is typed `virtual`, without a parent reference
+- The interface keeps the type Phase 1 gave it: `virtual`, or the type the tiers below Tier 0 give when its dot was set aside
+- A parent removed by `interface_exclude_patterns` is still on the device: an interface whose name points to it is typed `virtual`, without a parent reference
 - No parent reference is set (`Parent` field is `nil`)
 - No errors are raised
 - The subinterface is still included in discovery results
 
 This graceful handling ensures discovery continues successfully even when parent interfaces are missing.
 
-> **A parent that leaves the walk.** Discovery sees only the current walk, not what NetBox stores. If an earlier poll linked a disputed dotted name to its parent and a later walk no longer reports that parent (removed, or renamed), the interface is sent with the type the tiers below Tier 0 give and no parent. Diode never clears a field the payload omits, so NetBox keeps the stored parent and refuses the new type, which fails that target's ingestion. Clear the interface's parent in NetBox, or delete the stale interface, to resolve it.
+> **A parent that leaves the walk.** Discovery sees only the current walk, not what NetBox stores. If an earlier poll linked an interface such as `LAN1.84` to its parent and a later walk no longer reports that parent (removed, or renamed), the interface is sent with the type the tiers below Tier 0 give and no parent. Diode never clears a field the payload omits, so NetBox keeps the stored parent and refuses the interface, and with it what refers to it, such as its IP addresses. The rest of the device is still updated. Clear the interface's parent in NetBox, or delete the stale interface, to resolve it.
+
+> **A LAG that has a cable in NetBox.** NetBox refuses the type `lag` for an interface with a cable. Earlier releases sent some aggregates, such as `bond0`, as ordinary ports. If you connected a cable to one, delete that cable, or keep the port type with a pattern in [`interface_patterns`](#user-defined-interface-patterns). Until then NetBox refuses the aggregate, and with it its member ports and IP addresses. The rest of the device is still updated.
 
 ## User-Defined Interface Patterns
 
@@ -404,19 +427,19 @@ Standard IANA interface types from SNMP `ifType` (`.1.3.6.1.2.1.2.2.1.3`) are au
 
 | SNMP ifType | Value | NetBox Type | Description |
 |-------------|-------|-------------|-------------|
-| Ethernet: `ethernetCsmacd`, `iso88023Csmacd`, `starLan`, `ethernet3Mbit`, `ieee80212`, `fastEther`, `fastEtherFX`, `gigabitEthernet`, `aviciOpticalEther` | 6, 7, 11, 26, 55, 62, 69, 117, 233 | by speed | See [Speed-Based Detection](#speed-based-detection) |
+| Ethernet: `ethernetCsmacd`, `iso88023Csmacd`, `starLan`, `ethernet3Mbit`, `ieee80212`, `fastEther`, `fastEtherFX`, `gigabitEthernet`, `aviciOpticalEther` | 6, 7, 11, 26, 55, 62, 69, 117, 233 | by speed, or `lag` under a LAG name | See [Speed-Based Detection](#speed-based-detection) |
 | `ieee8023adLag` | 161 | `lag` | Link Aggregation |
 | `l2vlan` | 135 | `virtual` | VLAN Interface |
 | `l3ipvlan` | 136 | `virtual` | IP VLAN Interface |
 | `tunnel` | 131 | `virtual` | Tunnel Interface |
 | `softwareLoopback` | 24 | `virtual` | Loopback Interface |
-| `propVirtual` | 53 | `virtual`, or `lag` under a LAG name | Proprietary Virtual. Some platforms report a Port-channel this way; a built-in LAG name (`Port-channel`, `port-channel`, `Po`, `ae`, `Bundle-Ether`) makes it `lag` |
+| `propVirtual` | 53 | `virtual`, or `lag` under a LAG name | Proprietary Virtual. Some platforms report a Port-channel this way; a built-in [LAG name](#built-in-patterns) makes it `lag` |
 
 **Note:** An `ifType` with no mapping, such as `other` (1) or a vendor-specific value, goes on to the built-in patterns, then the default type. Speed is read only for Ethernet `ifType`s.
 
 ## Built-In Patterns
 
-The built-in patterns type an interface that no user pattern matches and that the speed and the `ifType` leave untyped, such as a port that is down and reports no speed. A pattern that states a rate also sets the [minimum rate](#the-speed-a-name-states) of a port with a usable speed. The Cisco-style names that state a rate must be followed by a digit, optionally after one space (`Gi1/0/1`, `GigabitEthernet 0/9`), so words that only start with the same letters, like `Team_1G`, are not read as ports. The other names, Juniper's included, need a digit right after them (`Port-channel1`, not `Port-channel 1`; `xe-0/0/1`), except `lo`, `irb` and `vlan.N`.
+The built-in patterns type an interface that no user pattern matches and that the speed and the `ifType` leave untyped, such as a port that is down and reports no speed. The LAG names are read before the speed; see [LAG names](#2-lag-names-speed-and-snmp-iftype). A pattern that states a rate also sets the [minimum rate](#the-speed-a-name-states) of a port with a usable speed. The Cisco-style names that state a rate must be followed by a digit, optionally after one space (`Gi1/0/1`, `GigabitEthernet 0/9`), so words that only start with the same letters, like `Team_1G`, are not read as ports. The other names, Juniper's included, need a digit right after them (`xe-0/0/1`), except `lo`, `irb`, `vlan.N` and the LAG names that allow a space or a hyphen.
 
 | Names | Type | Rate the name states |
 |-------|------|----------------------|
@@ -439,13 +462,15 @@ The built-in patterns type an interface that no user pattern matches and that th
 | Cumulus `swp` | `1000base-t` | none |
 | Linux `eth`, `ens`, `enp` | `1000base-t` | none |
 | `Port-channel`, `port-channel`, `Po`; Juniper `ae`; IOS-XR `Bundle-Ether` | `lag` | none |
+| A whole name of `Port-channel`, `PortChannel`, `LAG`, `LAGG`, `Trk`, `Bond`, `Eth-Trunk`, `AggregatePort`, `Link Aggregate` or `Link-Aggregation`, in any letter case, and a number, with or without a space or hyphen between them: `port-channel 1`, `bond0`, `lag-12`, `lag 1/1` | `lag` | none |
+| A whole name of `po`, `ch`, `sa`, `Ag` or `BUNDLE-` and a number: `po1`, `BUNDLE-1` | `lag` | none |
 | `Loopback`, `lo`, `lo0` | `virtual` | none |
 | `Vlan`; Juniper `vlan.N`, `irb` | `virtual` | none |
 | `Tunnel` | `virtual` | none |
 
 ## Speed-Based Detection
 
-An interface with an Ethernet `ifType` (see [SNMP ifType Mappings](#snmp-iftype-mappings)) is typed by its speed, from `ifHighSpeed` (`.1.3.6.1.2.1.31.1.1.1.15`) or `ifSpeed` (`.1.3.6.1.2.1.2.2.1.5`), unless a user pattern matches it:
+An interface with an Ethernet `ifType` (see [SNMP ifType Mappings](#snmp-iftype-mappings)) is typed by its speed, from `ifHighSpeed` (`.1.3.6.1.2.1.31.1.1.1.15`) or `ifSpeed` (`.1.3.6.1.2.1.2.2.1.5`), unless a user pattern matches it or its own name is a [LAG's](#2-lag-names-speed-and-snmp-iftype):
 
 | Speed (Mbps) | Interface Type |
 |--------------|----------------|
@@ -547,6 +572,7 @@ defaults:
 |----------------|-------------|--------------|------------|--------|
 | `GigabitEthernet0/0.100` | 6 | 1000 | `virtual` | Tier 0: subinterface |
 | `ge-0/0/0:0` | 53 | - | `virtual` | Tier 0: colon child with a logical `ifType` |
+| `port1.0.1` | 6 | 1000 | `1000base-t` | Tier 2: speed; the dot belongs to the port's name |
 | `Te1/1/1` | 6 | 1000 | `10gbase-x-sfpp` | Tier 1: user pattern |
 | `TenGigabitEthernet1/0/1` | 6 | 10000 | `10gbase-t` | Tier 2: speed |
 | `TenGigabitEthernet1/0/2` | 6 | 1000 | `10gbase-t` | Tier 2: speed, raised to the 10 Gbps the name states |
@@ -555,6 +581,7 @@ defaults:
 | `eth0` | 6 | 100 | `100base-tx` | Tier 2: speed; the name states no rate |
 | `Port-channel1` | 161 | - | `lag` | Tier 2: SNMP ifType |
 | `Port-channel2` | 53 | - | `lag` | Tier 2: LAG name on `propVirtual` |
+| `bond0` | 6 | 2000 | `lag` | Tier 2: LAG name on an Ethernet `ifType` |
 | `TenGigabitEthernet1/0/3` | 6 | 0 | `10gbase-x-sfpp` | Tier 3: built-in pattern (no usable speed) |
 | `CustomInt0` | 999 | 25000 | `other` | Tier 4: default (speed is read only for Ethernet `ifType`s) |
 
@@ -572,13 +599,12 @@ defaults:
 ### Automatic Results
 
 **Standard SNMP ifTypes (Most Common):**
-- Any Ethernet interface (`ifType=6` and the other Ethernet types) → by its speed, at least at the rate its name states, unless a 40G to 400G name runs at a [breakout lane](#breakout-lanes)'s speed
+- An interface under a built-in LAG name, such as `Port-channel1` or `bond0`, with an Ethernet `ifType`, `ifType=53` (propVirtual) or one with no mapping → `lag`
+- Any other Ethernet interface (`ifType=6` and the other Ethernet types) → by its speed, at least at the rate its name states, unless a 40G to 400G name runs at a [breakout lane](#breakout-lanes)'s speed
 - Any interface with `ifType=161` (ieee8023adLag) → `lag`
-- An interface with `ifType=53` (propVirtual) under a built-in LAG name, such as `Port-channel1` → `lag`
 - Any interface with `ifType=24` (softwareLoopback) → `virtual`
 - Any interface with `ifType=135` (l2vlan) → `virtual`
 
 **Vendor-Specific via Built-in Patterns** (when the port reports no usable speed):
 - Cisco `GigabitEthernet0/0` → `1000base-t`
 - Juniper `ge-0/0/0` → `1000base-t`
-- Cisco `Port-channel1` → `lag`, when neither its speed nor its `ifType` types it

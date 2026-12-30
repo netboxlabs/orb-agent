@@ -242,7 +242,9 @@ func TestBuiltinMinRate_TableMatchesPatterns(t *testing.T) {
 	statesNoRate := map[string]bool{
 		`^et-\d+/\d+/\d+`: true, `^ethernet-\d+/\d+`: true,
 		`^(Port-channel|port-channel|Po)\d+`: true, `^ae\d+`: true, `^Bundle-Ether\d+`: true,
-		`^Loopback\d+`: true, `^lo\d*$`: true, `^Vlan\d+`: true, `^vlan\.\d+`: true, `^irb$`: true,
+		`^(?i:port-?channel|lagg?|trk|bond|eth-trunk|aggregateport|link[ -]aggregat(e|ion))[ -]?\d+(/\d+)?$`: true,
+		`^(po|ch|sa|Ag|BUNDLE-)\d+$`: true,
+		`^Loopback\d+`:               true, `^lo\d*$`: true, `^Vlan\d+`: true, `^vlan\.\d+`: true, `^irb$`: true,
 		`^Tunnel\d+`: true, `^(Management|mgmt)\d+`: true, `^(fxp|em)\d+`: true, `^swp\d+`: true,
 		`^(eth|ens|enp)\d+`: true,
 	}

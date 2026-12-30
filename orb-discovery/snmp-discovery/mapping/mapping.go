@@ -72,10 +72,13 @@ type EntityRegistry struct {
 	namedVlanInterfaces   map[*diode.Interface]struct{}
 	unnamedVlanInterfaces int
 
-	// disputedUnits holds the interfaces whose dot-separated name ifName
-	// disputed, so the name did not type them virtual; see
-	// dottedNameDisputed.
+	// disputedUnits holds the interfaces with a dot-separated name that were
+	// typed as something else than a unit; see settleDisputedUnits.
 	disputedUnits map[*diode.Interface]struct{}
+
+	// deviceNames holds the names the device gives each interface, of which
+	// one is sent.
+	deviceNames map[*diode.Interface]deviceNames
 
 	// namedByIfName holds the ifIndexes of interfaces named by ifName
 	// because their name repeats on the target; see nameRepeatedInterfaces.
@@ -122,8 +125,16 @@ func (r *EntityRegistry) MarkInterfaceVerified(iface *diode.Interface) {
 	r.verifiedInterfaces[iface] = struct{}{}
 }
 
-// markDisputedUnit records an interface whose dot-separated name ifName
-// disputed.
+// recordDeviceNames records the names the device gives iface.
+func (r *EntityRegistry) recordDeviceNames(iface *diode.Interface, names deviceNames) {
+	if r.deviceNames == nil {
+		r.deviceNames = make(map[*diode.Interface]deviceNames)
+	}
+	r.deviceNames[iface] = names
+}
+
+// markDisputedUnit records an interface with a dot-separated name that was
+// typed as something else than a unit.
 func (r *EntityRegistry) markDisputedUnit(iface *diode.Interface) {
 	if r.disputedUnits == nil {
 		r.disputedUnits = make(map[*diode.Interface]struct{})
@@ -242,6 +253,41 @@ func (r *EntityRegistry) interfaceNamed(interfaceName string) *diode.Interface {
 	return nil
 }
 
+// settleDisputedUnits types a disputed interface virtual after all when the
+// interface its name points to is on the device, excluded or not: that keeps
+// a parent an earlier discovery stored valid in NetBox. Either may be sent
+// under its other name, so the parent is also looked for by the unit's own
+// name: among the ifNames, or without a usable one among the ifDescrs.
+func (r *EntityRegistry) settleDisputedUnits() {
+	if len(r.disputedUnits) == 0 {
+		return
+	}
+	sent, ifDescrs, ifNames := map[string]struct{}{}, map[string]struct{}{}, map[string]struct{}{}
+	for _, entity := range r.entities[InterfaceEntityType] {
+		iface, ok := entity.(*diode.Interface)
+		if !ok {
+			continue
+		}
+		sent[strDeref(iface.Name)] = struct{}{}
+		ifDescrs[r.deviceNames[iface].ifDescr] = struct{}{}
+		ifNames[r.deviceNames[iface].ifName] = struct{}{}
+	}
+	parentIn := func(names map[string]struct{}, unit string) bool {
+		parent := dottedParent(unit)
+		_, onDevice := names[parent]
+		return parent != "" && onDevice
+	}
+	for iface := range r.disputedUnits {
+		own, others := r.deviceNames[iface].ifName, ifNames
+		if !usableIfName(own) {
+			own, others = r.deviceNames[iface].ifDescr, ifDescrs
+		}
+		if parentIn(sent, strDeref(iface.Name)) || parentIn(others, own) {
+			iface.Type = StringPtr("virtual")
+		}
+	}
+}
+
 // ResolveSubinterfaceParents resolves parent interface relationships for all subinterfaces
 // This must be called after all interfaces have been discovered and mapped
 func (r *EntityRegistry) ResolveSubinterfaceParents() {
@@ -253,16 +299,9 @@ func (r *EntityRegistry) ResolveSubinterfaceParents() {
 	resolvedCount := 0
 	notFoundCount := 0
 
-	// A unit name ifName disputed still names a unit when the
-	// interface it points to is on the device, excluded or not: typing it
-	// virtual again keeps a parent an earlier discovery stored valid in
-	// NetBox. Settled before any parent is assigned, since a parent
-	// reference copies the parent's type.
-	for iface := range r.disputedUnits {
-		if iface.Name != nil && r.interfaceNamed(ExtractParentInterfaceName(*iface.Name)) != nil {
-			iface.Type = StringPtr("virtual")
-		}
-	}
+	// Settled before any parent is assigned, since a parent reference copies
+	// the parent's type.
+	r.settleDisputedUnits()
 
 	// Iterate through all interfaces to find subinterfaces
 	for _, entity := range r.entities[InterfaceEntityType] {
@@ -279,11 +318,11 @@ func (r *EntityRegistry) ResolveSubinterfaceParents() {
 
 		// NetBox accepts a parent only on a virtual interface: Interface
 		// .clean() refuses one on anything else ("Only virtual interfaces
-		// may be assigned to a parent interface"), and a refused interface
-		// fails the whole target's ingestion. A name-shaped child the
-		// device typed as a port — a channelized lane, an ONU port — is
-		// therefore left without the reference rather than carrying one
-		// that cannot be stored.
+		// may be assigned to a parent interface"), not just the parent but
+		// the whole interface. A name-shaped child the device typed as a
+		// port — a channelized lane, an ONU port — is therefore left
+		// without the reference rather than carrying one that cannot be
+		// stored.
 		if iface.Type == nil || *iface.Type != "virtual" {
 			r.logger.Debug("interface is not virtual; not assigning a parent",
 				"interface", *iface.Name, "type", strDeref(iface.Type))
@@ -490,6 +529,12 @@ func (m *ObjectIDMapper) InterfacesByIfIndex() map[*diode.Interface]int {
 		out[iface] = ifIndex
 	}
 	return out
+}
+
+// IsInterfaceExcluded reports whether interface_exclude_patterns keeps the
+// interface with this name from being sent.
+func (m *ObjectIDMapper) IsInterfaceExcluded(name string) bool {
+	return m.registry.IsInterfaceExcluded(name)
 }
 
 // hostResolver is the minimal DNS lookup surface used by ObjectIDMapper.

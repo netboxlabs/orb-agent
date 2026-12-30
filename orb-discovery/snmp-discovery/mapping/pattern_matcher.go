@@ -71,6 +71,16 @@ func (pm *PatternMatcher) matchBuiltin(name string, userPatternCount int) (patte
 	return compiled.Type, builtinMinRateMbps[compiled.Pattern.String()]
 }
 
+// isLag reports whether a built-in pattern knows name as a LAG's. That of a
+// unit on a LAG, such as "ae1.10", is not.
+func (pm *PatternMatcher) isLag(name string, userPatternCount int) bool {
+	if pm == nil || dottedParent(name) != "" {
+		return false
+	}
+	best, ok := pm.bestBuiltin(name, userPatternCount)
+	return ok && best.Type == netboxLagType
+}
+
 // findBestMatch finds the most specific (longest) match in a pattern list
 func (pm *PatternMatcher) findBestMatch(interfaceName string, patterns []CompiledPattern) string {
 	bestMatchLength := 0

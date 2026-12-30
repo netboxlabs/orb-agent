@@ -1133,6 +1133,9 @@ func (m *InterfaceMapper) Map(values map[ObjectIDIndex]*ObjectIDValue, mappingEn
 		}
 	}
 
+	names := deviceNames{ifDescr: ifDescrRaw, ifName: ifNameRaw}
+	entityRegistry.recordDeviceNames(interfaceEntity, names)
+
 	// Resolve interface type after all fields are collected
 	// This ensures name and speed are available for pattern matching
 	if snmpIfType != "" {
@@ -1148,7 +1151,7 @@ func (m *InterfaceMapper) Map(values map[ObjectIDIndex]*ObjectIDValue, mappingEn
 
 		interfaceType, byRate := resolveInterfaceType(
 			interfaceName,
-			ifNameRaw,
+			names,
 			snmpIfType,
 			interfaceEntity.Speed,
 			defaultType,
@@ -1159,7 +1162,9 @@ func (m *InterfaceMapper) Map(values map[ObjectIDIndex]*ObjectIDValue, mappingEn
 		if byRate {
 			entityRegistry.recordRateType(interfaceEntity, interfaceType)
 		}
-		if dottedNameDisputed(interfaceName, ifNameRaw, snmpIfType) {
+		// With a dot in either name it can still be a unit, which its parent
+		// on the device shows once all interfaces are mapped.
+		if interfaceType != "virtual" && (dottedParent(interfaceName) != "" || dottedParent(names.own()) != "") {
 			entityRegistry.markDisputedUnit(interfaceEntity)
 		}
 	}
