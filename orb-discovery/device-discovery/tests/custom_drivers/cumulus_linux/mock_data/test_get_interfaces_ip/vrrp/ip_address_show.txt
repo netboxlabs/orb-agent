@@ -1,0 +1,24 @@
+1: bridge: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc noqueue state UP group default qlen 1000
+    link/ether 00:00:5e:00:53:01 brd ff:ff:ff:ff:ff:ff
+2: vlan10@bridge: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc noqueue state UP group default qlen 1000
+    link/ether 00:00:5e:00:53:01 brd ff:ff:ff:ff:ff:ff
+    inet 198.51.100.2/24 scope global vlan10
+       valid_lft forever preferred_lft forever
+    inet6 2001:db8:10::2/64 scope global
+       valid_lft forever preferred_lft forever
+3: vrrp4-2-44@vlan10: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 9216 qdisc noqueue state DOWN group default qlen 1000 protodown on
+    link/ether 00:00:5e:00:01:2c brd ff:ff:ff:ff:ff:ff
+    inet 198.51.100.1/24 metric 1024 scope global vrrp4-2-44
+       valid_lft forever preferred_lft forever
+4: vrrp6-2-44@vlan10: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 9216 qdisc noqueue state DOWN group default qlen 1000 protodown on
+    link/ether 00:00:5e:00:02:2c brd ff:ff:ff:ff:ff:ff
+    inet6 2001:db8:10::1/64 metric 1024 scope global
+       valid_lft forever preferred_lft forever
+5: vlan20@bridge: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc noqueue state UP group default qlen 1000
+    link/ether 00:00:5e:00:01:14 brd ff:ff:ff:ff:ff:ff
+    inet 203.0.113.1/26 scope global vlan20
+       valid_lft forever preferred_lft forever
+6: vrrp-lab@vlan20: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc noqueue state UP group default qlen 1000
+    link/ether 00:00:5e:00:53:02 brd ff:ff:ff:ff:ff:ff
+    inet 203.0.113.129/26 scope global vrrp-lab
+       valid_lft forever preferred_lft forever

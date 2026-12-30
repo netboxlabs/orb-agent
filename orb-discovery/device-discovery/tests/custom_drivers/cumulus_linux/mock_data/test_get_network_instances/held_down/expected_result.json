@@ -12,7 +12,7 @@
   "red": {
     "interfaces": {
       "interface": {
-        "swp1": {},
+        "vlan10": {},
         "vrrp4-3-1": {},
         "vrrp6-3-1": {}
       }

@@ -224,9 +224,32 @@ def _strip_link_decoration(name: str) -> str:
 _PROTODOWN_RE = re.compile(r"^(\d+: .*?|\s+link/.*?)\s+protodown on\b.*$", re.MULTILINE)
 
 
+# ifupdown2 gives the addresses of VRRP and VRR a metric, and can give an address
+# a peer. ntc-templates rejects the whole ``ip address show`` output over either:
+#     inet 192.0.2.1/24 metric 1024 scope global vlan10-v0
+#     inet 192.0.2.1 peer 192.0.2.2/32 scope global swp1
+_ADDRESS_EXTRAS_RE = re.compile(r"^(\s+inet6? \S+?)(?: peer \S+?)?(/\d+)(?: metric \d+)?", re.MULTILINE)
+
+
 def _parse_ip_output(command: str, output: str) -> list[dict]:
-    """Parse the output of ``ip link show`` or ``ip address show``, interfaces held down included."""
-    return parse_output(platform="linux", command=command, data=_PROTODOWN_RE.sub(r"\1", output))
+    """Parse the output of ``ip link show`` or ``ip address show``, less the words ntc-templates does not know."""
+    output = _ADDRESS_EXTRAS_RE.sub(r"\1\2", _PROTODOWN_RE.sub(r"\1", output))
+    return parse_output(platform="linux", command=command, data=output)
+
+
+# VRRP and VRR give a gateway address to several routers at once. ifupdown2 puts it on
+# an interface of its own: vrrp4-<ifindex>-<group> or vrrp6-<ifindex>-<group> for VRRP,
+# <interface>-v<number> for VRR, counted from 0, as in bridge-10-v0@bridge.10.
+_VRRP_NAME_RE = re.compile(r"vrrp[46]-\d+-\d+")
+
+
+def _has_shared_addresses(interface: str, names: set[str]) -> bool:
+    """Tell whether an interface, given as ``ip`` prints it, is one of VRRP or VRR. ``names`` are all of the device's."""
+    name, _, parent = interface.partition("@")
+    vrr = parent.replace(".", "-") + "-v"
+    # Without a bridge-v0, bridge-v10@bridge is an interface for VLAN 10.
+    is_vrr = vrr + "0" in names and name.startswith(vrr) and name[len(vrr):].isdigit()
+    return is_vrr or bool(_VRRP_NAME_RE.fullmatch(name))
 
 
 class CumulusDriver(_napalm_base.NetworkDriver):
@@ -394,7 +417,12 @@ class CumulusDriver(_napalm_base.NetworkDriver):
         return interfaces
 
     def get_interfaces_ip(self) -> dict:
-        """Return IPv4/IPv6 addresses per interface, parsed from `ip address show` via ntc-templates."""
+        """
+        Return IPv4/IPv6 addresses per interface, minus those VRRP or VRR shares between routers.
+
+        Diode keeps an address once per VRF, so each of these routers would take a
+        shared one from the others, or from the FHRP group an operator put it on.
+        """
         addr_out = self.device.send_command("ip address show")
         try:
             parsed = _parse_ip_output("ip address show", addr_out)
@@ -402,6 +430,7 @@ class CumulusDriver(_napalm_base.NetworkDriver):
             logger.debug("Failed to parse 'ip address show'", exc_info=True)
             return {}
 
+        names = {_strip_link_decoration(row["interface"]) for row in parsed}
         interfaces_ip: dict = {}
         for row in parsed:
             intf = row.get("interface", "").strip()
@@ -411,6 +440,12 @@ class CumulusDriver(_napalm_base.NetworkDriver):
             # parent suffix ``@<parent>`` — strip so the IP key matches
             # the canonical name emitted by get_interfaces().
             intf = _strip_link_decoration(intf)
+
+            if _has_shared_addresses(row["interface"], names):
+                shared = row["ip_addresses"] + row["ipv6_addresses"]
+                if shared:
+                    logger.info("%s: not emitting %s, shared between routers by VRRP or VRR", intf, ", ".join(shared))
+                continue
 
             self._merge_ip_family(
                 interfaces_ip, intf, "ipv4",
