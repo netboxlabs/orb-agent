@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -118,6 +119,84 @@ func TestTally_ExportsThroughObservableCounters(t *testing.T) {
 	assert.Equal(t, int64(1), got["|snmp.traps_datagrams"])
 	for key := range got {
 		assert.NotContains(t, key, "|policy=", "the policy is the scope's, not the datapoint's: %s", key)
+	}
+}
+
+// A policy's dropped series is written under its own scope for every reason
+// a datagram from its devices can be dropped for, from 0, so a policy that
+// dropped none has the series and the first drop shows as an increase. Each
+// policy's count is its own, a datagram no policy names is none of theirs,
+// and a policy withdrawn and activated again goes on from its total.
+func TestTally_WritesEachPolicysDropsUnderItsScopeFromZero(t *testing.T) {
+	reader := withProvider(t)
+	ta := NewTally(testLogger)
+	ta.Register()
+	t.Cleanup(ta.Close)
+	ta.Activate("core")
+	ta.Activate("edge")
+
+	got := exportedCounters(t, reader)
+	for _, policy := range []string{"core", "edge"} {
+		for _, r := range policyDropReasons {
+			n, written := got[policy+"|snmp.traps_dropped|reason="+string(r)]
+			assert.True(t, written, "%s: %s is written before any drop", policy, r)
+			assert.Equal(t, int64(0), n, "%s: %s", policy, r)
+		}
+		_, written := got[policy+"|snmp.traps_dropped|reason="+string(DropUnknownSource)]
+		assert.False(t, written, "%s: a source no policy names is no policy's drop", policy)
+	}
+
+	ta.Account(func(a *Account) {
+		a.Datagram()
+		a.Dropped(DropMalformed)
+		a.DroppedFor(DropMalformed, "core", "edge")
+	})
+	ta.Account(func(a *Account) {
+		a.Datagram()
+		a.Dropped(DropSeriesLimit)
+		a.DroppedFor(DropSeriesLimit, "core")
+	})
+	ta.Account(func(a *Account) { a.Datagram(); a.Dropped(DropUnknownSource) })
+	got = exportedCounters(t, reader)
+	assert.Equal(t, int64(1), got["core|snmp.traps_dropped|reason=malformed"])
+	assert.Equal(t, int64(1), got["edge|snmp.traps_dropped|reason=malformed"], "a datagram two policies name counts for each")
+	assert.Equal(t, int64(1), got["core|snmp.traps_dropped|reason=series_limit"])
+	assert.Equal(t, int64(0), got["edge|snmp.traps_dropped|reason=series_limit"])
+	assert.Equal(t, int64(1), got["|snmp.traps_dropped|reason=malformed"], "and once for the process, as one datagram")
+
+	ta.Withdraw("core")
+	got = exportedCounters(t, reader)
+	_, written := got["core|snmp.traps_dropped|reason=malformed"]
+	assert.False(t, written, "a withdrawn policy's scope exports nothing")
+	ta.Activate("core")
+	ta.Account(func(a *Account) { a.DroppedFor(DropMalformed, "core") })
+	assert.Equal(t, int64(2), exportedCounters(t, reader)["core|snmp.traps_dropped|reason=malformed"], "a returning policy goes on from its total")
+}
+
+// A datagram from a source no policy names can be counted under no policy's
+// scope, so it is counted for the agent: in the process's scope, which names
+// no policy, under the name the agent's own series have, from 0. A drop of a
+// policy's device is not among them.
+func TestTally_CountsADatagramNoPolicyNamesForTheAgent(t *testing.T) {
+	reader := withProvider(t)
+	ta := NewTally(testLogger)
+	ta.Register()
+	t.Cleanup(ta.Close)
+	const series = "|orb_agent_snmp_traps_dropped_total|reason=unknown_source"
+
+	got := exportedCounters(t, reader)
+	n, written := got[series]
+	assert.True(t, written, "written before any such datagram")
+	assert.Equal(t, int64(0), n)
+
+	ta.Account(func(a *Account) { a.Datagram(); a.Dropped(DropUnknownSource) })
+	ta.Account(func(a *Account) { a.Datagram(); a.Dropped(DropMalformed); a.DroppedFor(DropMalformed, "core") })
+	got = exportedCounters(t, reader)
+	assert.Equal(t, int64(1), got[series])
+	for key := range got {
+		if strings.Contains(key, "orb_agent_") {
+			assert.Equal(t, series, key, "the agent's series has the one reason")
+		}
 	}
 }
 

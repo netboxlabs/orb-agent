@@ -1352,11 +1352,12 @@ func unusableSymbolReason(sym *profiles.Symbol) string {
 		return fmt.Sprintf("declares a poll_time_sec of %d seconds, past the bound of %d",
 			sym.PollTimeSec, config.MaxDurationSeconds)
 	}
-	if name := sym.MetricName(); name == targetUpName || name == targetLastSuccessName {
-		// The collector registers those gauges itself, on every policy's
+	switch name := sym.MetricName(); name {
+	case targetUpName, targetLastSuccessName, metrics.ExportsFailedName, metrics.TrapsDroppedName:
+		// The backend registers those instruments itself, on every policy's
 		// scope. A profile's would be a second instrument of the name beside
 		// it, with the device's values in the series that says whether the
-		// device answers, or since when.
+		// device answers, or since when, or what the backend lost.
 		return "would export as " + name + ", which the collector writes itself"
 	}
 	return ""

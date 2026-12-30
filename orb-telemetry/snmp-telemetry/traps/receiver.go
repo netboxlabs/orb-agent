@@ -330,7 +330,7 @@ func (r *Receiver) loop() {
 		}
 
 		if n > maxDatagram {
-			r.drop(DropOversized, src, "")
+			r.drop(DropOversized, src, "", policies...)
 			continue
 		}
 
@@ -345,13 +345,13 @@ func (r *Receiver) loop() {
 		r.params.SetTrapSecurityParametersTable(table)
 		pkt, err := r.parse(buf[:n])
 		if err != nil {
-			r.drop(parseDropReason(err), src, parseErrorCategory(err))
+			r.drop(parseDropReason(err), src, parseErrorCategory(err), policies...)
 			continue
 		}
 
 		tr, reason := Decode(pkt)
 		if reason != "" {
-			r.drop(reason, src, "")
+			r.drop(reason, src, "", policies...)
 			continue
 		}
 		// Decode has established that a v3 trap carries USM parameters and a
@@ -364,7 +364,7 @@ func (r *Receiver) loop() {
 		if tr.Version == V3 {
 			sp := pkt.SecurityParameters.(*gosnmp.UsmSecurityParameters)
 			if !r.clocks.check(clockKey(src, sp, pkt.MsgFlags), sp.AuthoritativeEngineBoots, sp.AuthoritativeEngineTime) {
-				r.drop(DropV3NotInTimeWindow, src, "")
+				r.drop(DropV3NotInTimeWindow, src, "", policies...)
 				continue
 			}
 		}
@@ -416,7 +416,11 @@ func (r *Receiver) loop() {
 			}
 			r.tally.Account(func(a *Account) {
 				a.Datagram()
-				var counts []func(deviceIP string) bool
+				type count struct {
+					policy string
+					add    func(deviceIP string) bool
+				}
+				var counts []count
 				deviceIP, claimed = r.reg.VisitClaimsPreferring(agent, src, holding, func(policy string, names map[string]string) {
 					if first {
 						first = false
@@ -428,12 +432,17 @@ func (r *Receiver) loop() {
 						names = r.names
 					}
 					name := NameFor(names, tr.OID)
-					counts = append(counts, func(ip string) bool { return a.Received(ip, policy, name, tr.Version) })
+					counts = append(counts, count{policy, func(ip string) bool { return a.Received(ip, policy, name, tr.Version) }})
 				})
-				for _, count := range counts {
-					if count(deviceIP.String()) {
+				for _, c := range counts {
+					if c.add(deviceIP.String()) {
 						counted++
+						continue
 					}
+					// The policy's own count of what the series limit
+					// refused it, whether or not another policy counted
+					// the trap.
+					a.DroppedFor(DropSeriesLimit, c.policy)
 				}
 				switch {
 				case claimed == 0:
@@ -589,9 +598,13 @@ func parseDropReason(err error) DropReason {
 }
 
 // drop records a datagram and its drop reason together, so the datagram
-// counter never runs ahead of the outcomes.
-func (r *Receiver) drop(reason DropReason, src netip.Addr, detail string) {
-	if !r.intake(func() { r.tally.Account(func(a *Account) { a.Datagram(); a.Dropped(reason) }) }) {
+// counter never runs ahead of the outcomes. policies are the policies that
+// name the datagram's source, each of which counts the drop as its own; a
+// datagram from a source no policy names has none.
+func (r *Receiver) drop(reason DropReason, src netip.Addr, detail string, policies ...string) {
+	if !r.intake(func() {
+		r.tally.Account(func(a *Account) { a.Datagram(); a.Dropped(reason); a.DroppedFor(reason, policies...) })
+	}) {
 		return
 	}
 	r.logDrop(reason, src, detail)

@@ -154,6 +154,11 @@ func (c *MetricsCollector) noteTargetUp(ctx context.Context, key deviceKey, targ
 // give its callback back with theirs. The callback observes the points the
 // policy's polls left since the last collection, each once, and each
 // target's last success beside its point, on a gauge of its own.
+//
+// The policy's count of failed exports (metrics.ExportsFailedName) is
+// registered with them, so it starts with the policy's first poll. It is a
+// counter, observed at every collection, from 0: a policy none of whose
+// exports failed has the series all the same, and an increase shows as one.
 func (c *MetricsCollector) ensureTargetUp(policyName string) {
 	c.gaugeMu.Lock()
 	defer c.gaugeMu.Unlock()
@@ -207,4 +212,20 @@ func (c *MetricsCollector) ensureTargetUp(policyName string) {
 	}
 	c.instruments[key] = g
 	c.registrations[policyName] = append(c.registrations[policyName], reg)
+
+	failed, err := m.Int64ObservableCounter(metrics.ExportsFailedName,
+		metric.WithDescription("Exports carrying the policy's values that failed after the OTLP exporter's retries, so the polls they carried were lost"))
+	if err != nil {
+		c.logger.Error("Failed to create observable counter", "name", metrics.ExportsFailedName, "policy", policyName, "error", err)
+		return
+	}
+	failedReg, err := m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		o.ObserveInt64(failed, metrics.ExportsFailed(policyName))
+		return nil
+	}, failed)
+	if err != nil {
+		c.logger.Error("Failed to register observable counter callback", "name", metrics.ExportsFailedName, "policy", policyName, "error", err)
+		return
+	}
+	c.registrations[policyName] = append(c.registrations[policyName], failedReg)
 }

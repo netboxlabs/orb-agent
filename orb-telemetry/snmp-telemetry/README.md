@@ -38,14 +38,18 @@ values, rather than the previous ones again; it exports its target's
 `snmp.target_up`, which says the poll failed (see
 [Whether a target answers](#whether-a-target-answers)). A check that finds no
 policy's values to
-send, only the process's own counters (trap datagrams and drops, UTF-8
-repairs, failed exports), sends an export at most once a minute; the counters
+send, only the backend's own counters (trap datagrams and drops, UTF-8
+repairs, and each policy's `snmp.exports_failed` and `snmp.traps_dropped`),
+sends an export at most once a minute; the counters
 are cumulative, so the next export carries their totals, and the export made
 at shutdown is sent whatever it carries, so they leave with their final
 totals. Trap counts are not polled and keep being exported at every check
 while a policy holds them. A poll whose export still fails after the OTLP
 exporter's own retries is not sent again by a later one; `snmp.exports_failed`
-counts such exports, and leaves with the next export that gets through. When
+counts such exports for each policy whose values they carried, under that
+policy's scope, and leaves with the next export that gets through. A policy
+has the series from its first poll, at 0 while none of its exports failed,
+so the first failure shows as an increase. When
 the agent's OTLP bridge has no room for an export, it asks the exporter to
 send it again after 5 seconds, which the exporter does once within its 10
 second export timeout.
@@ -277,7 +281,9 @@ the target last collected.
 - A policy with no `metrics_interval` only receives traps: it polls nothing
   and has no `snmp.target_up`.
 - The names are the backend's own. A profile symbol that would export as
-  `snmp.target_up` or `snmp.target_last_success_timestamp_seconds` is
+  `snmp.target_up` or `snmp.target_last_success_timestamp_seconds`, or as
+  one of the counters the backend writes about a policy,
+  `snmp.exports_failed` and `snmp.traps_dropped`, is
   skipped, with the warning the backend logs for a symbol
   it cannot collect, and a policy attribute named `reason` is refused; see
   [Attributes](#attributes).
@@ -369,6 +375,22 @@ A trap is counted, not stored. Three metrics describe what arrived:
   clocks are learned per sending address, credential and engine, in memory,
   and relearned after a restart, so a device can only ever poison the clock
   its own credential is judged by.
+  The counter is written in three places:
+  - Under each policy's scope, for the datagrams from the policy's own
+    devices: every reason but `unknown_source`, each written from 0 as soon
+    as the policy receives traps, so the first drop shows as an increase. A
+    datagram from a device two policies name counts once for each, and
+    `series_limit` counts for each policy that had no room for the trap,
+    whether or not another policy counted it.
+  - Once for the process, in the scope that names no policy, with every
+    reason: one drop per datagram, which is what adds up with
+    `snmp.traps_datagrams` below.
+  - As `orb_agent_snmp_traps_dropped_total{reason="unknown_source"}`, also
+    from 0, for a datagram from a source no policy names. No policy's scope
+    can carry it, so the agent sends it as one of its own series, beside
+    `orb_agent_up`: its OTLP bridge moves a series with the `orb_agent_`
+    prefix, from a backend's scope that names no policy, under the agent's
+    own resource (`service.name` `orb-agent`).
 - `snmp.traps_datagrams` counts every datagram read from any socket. Every
   datagram read ends as one drop or as one trap, and it is counted together
   with that outcome, so `traps_datagrams` equals `traps_dropped` plus the

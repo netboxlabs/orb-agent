@@ -305,6 +305,7 @@ func TestReceiver_MalformedFromARegisteredSourceIsCounted(t *testing.T) {
 	h.send(t, []byte{0x30, 0x01, 0xff})
 	waitFor(t, 1, func() int64 { return h.tally.droppedCount(DropMalformed) })
 	assert.Equal(t, int64(0), h.tally.droppedCount(DropUnknownSource))
+	assert.Equal(t, int64(1), h.tally.policyDroppedCount("core", DropMalformed), "and under the policy that names the device")
 }
 
 func TestReceiver_OversizedDatagramIsDropped(t *testing.T) {
@@ -312,6 +313,32 @@ func TestReceiver_OversizedDatagramIsDropped(t *testing.T) {
 	h.registerSender(t, "core")
 	h.send(t, make([]byte, maxDatagram+1))
 	waitFor(t, 1, func() int64 { return h.tally.droppedCount(DropOversized) })
+	assert.Equal(t, int64(1), h.tally.policyDroppedCount("core", DropOversized))
+}
+
+// A dropped datagram from a device two policies name is one datagram, and
+// one drop, for the process, and each policy's own drop. One from a source
+// no policy names is no policy's.
+func TestReceiver_ADropCountsForEachPolicyThatNamesItsSource(t *testing.T) {
+	h := newHarness(t)
+	src := h.registerSender(t, "core")
+	h.reg.Register("edge", []Device{{Policy: "edge", Addr: src}}, nil)
+	h.reg.Register("elsewhere", []Device{{Policy: "elsewhere", Addr: netip.MustParseAddr("10.9.9.9")}}, nil)
+
+	h.send(t, []byte{0x30, 0x01, 0xff})
+	waitFor(t, 1, func() int64 { return h.tally.droppedCount(DropMalformed) })
+	assert.Equal(t, int64(1), h.tally.droppedCount(DropMalformed), "one datagram, one drop")
+	assert.Equal(t, int64(1), h.tally.policyDroppedCount("core", DropMalformed))
+	assert.Equal(t, int64(1), h.tally.policyDroppedCount("edge", DropMalformed))
+	assert.Equal(t, int64(0), h.tally.policyDroppedCount("elsewhere", DropMalformed), "a policy that does not name the device")
+
+	h.reg.Withdraw("core")
+	h.reg.Withdraw("edge")
+	h.send(t, []byte{0x30, 0x01, 0xff})
+	waitFor(t, 1, func() int64 { return h.tally.droppedCount(DropUnknownSource) })
+	for _, policy := range []string{"core", "edge", "elsewhere"} {
+		assert.Equal(t, int64(0), h.tally.policyDroppedCount(policy, DropUnknownSource), "%s: a source no policy names is no policy's drop", policy)
+	}
 }
 
 func TestReceiver_StopIsPromptAndIdempotent(t *testing.T) {
@@ -622,6 +649,11 @@ func TestReceiver_RecordsSeriesLimitOncePerUncountedDatagram(t *testing.T) {
 	h.send(t, v2cTrap("public"))
 	waitFor(t, 2, func() int64 { return h.tally.receivedCount(OtherName, "room", OtherName, V2c) })
 	assert.Equal(t, int64(0), h.tally.droppedCount(DropSeriesLimit), "a datagram one policy counted is not a drop")
+	// Each policy the limit refused counts it as its own, whether or not
+	// another policy counted the trap.
+	assert.Equal(t, [3]int64{0, 1, 1}, [3]int64{
+		h.tally.policyDroppedCount("room", DropSeriesLimit), h.tally.policyDroppedCount("full", DropSeriesLimit), h.tally.policyDroppedCount("fuller", DropSeriesLimit),
+	})
 
 	// Take room's claim off the sender, keeping its series live so nothing
 	// dormant can be evicted to make room for the others.
@@ -629,6 +661,9 @@ func TestReceiver_RecordsSeriesLimitOncePerUncountedDatagram(t *testing.T) {
 	h.send(t, v2cTrap("public"))
 	waitFor(t, 1, func() int64 { return h.tally.droppedCount(DropSeriesLimit) })
 	assert.Equal(t, int64(1), h.tally.droppedCount(DropSeriesLimit), "one drop for the datagram, not one per policy")
+	assert.Equal(t, [3]int64{0, 2, 2}, [3]int64{
+		h.tally.policyDroppedCount("room", DropSeriesLimit), h.tally.policyDroppedCount("full", DropSeriesLimit), h.tally.policyDroppedCount("fuller", DropSeriesLimit),
+	})
 	assert.Equal(t, int64(2), h.tally.datagramCount())
 }
 
