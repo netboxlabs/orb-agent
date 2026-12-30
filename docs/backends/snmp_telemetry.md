@@ -134,7 +134,7 @@ Every series of a policy is exported under an instrumentation scope carrying `or
 - `orb_agent_snmp_traps_dropped_total{reason="unknown_source"}` counts the datagrams from a source no policy names. No policy can carry them, so the agent sends the series as one of its own, under its own resource.
 - `snmp.traps_datagrams` counts every datagram read from any trap socket.
 
-One more counter is about the exports themselves: `snmp.exports_failed` counts, under each policy's scope, the exports carrying the policy's values that failed after the OTLP exporter's retries. A policy has it from its first poll, at 0 while none failed.
+One more counter is about the exports themselves: `snmp.exports_failed` counts, under each policy's scope, the exports carrying the policy's values that failed after the OTLP exporter's retries. A policy has it from the moment it starts, at 0 while none failed, whether it polls or only receives traps.
 
 The `trap_name` set and the drop reasons are listed under [Receiving traps](../../orb-telemetry/snmp-telemetry/README.md#receiving-traps).
 

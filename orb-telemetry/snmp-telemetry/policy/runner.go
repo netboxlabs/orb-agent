@@ -75,6 +75,10 @@ func firstPollOffset(i, n int, interval time.Duration) time.Duration {
 type Collector interface {
 	CollectTarget(ctx context.Context, target config.Target, auth *config.Authentication, policyName string, dial collector.DialOptions) error
 	ForgetPolicy(policyName string)
+	// RegisterPolicy registers what the collector writes about a policy
+	// whether or not it polls: its count of failed exports. ForgetPolicy
+	// takes it back.
+	RegisterPolicy(policyName string)
 	// TrapNames is the trap definitions of the profile set the collector
 	// polls with, which the runner registers with its trap claims.
 	TrapNames() map[string]string
@@ -557,6 +561,11 @@ func (r *Runner) buildCombinedError() error {
 // error leaves the runner for the caller to Stop.
 func (r *Runner) Start() error {
 	r.logger.Info("Starting policy runner", "policy", config.SanitizeLogValue(r.name), "polls", r.scheduler != nil)
+	// Before the scheduler is looked at: a trap-only policy has none, and
+	// its failed exports are counted all the same.
+	if r.metricsCollector != nil {
+		r.metricsCollector.RegisterPolicy(r.name)
+	}
 	if r.scheduler == nil {
 		return nil
 	}
@@ -595,10 +604,9 @@ func (r *Runner) Start() error {
 // happened, so it cannot have its own lease erased by the outgoing
 // runner's.
 //
-// A trap-only runner has no scheduler, so the shutdown is skipped. It has no
-// collector state either, and ForgetPolicy still runs against it: dropping
-// nothing is cheaper than a second flag saying whether there is anything to
-// drop.
+// A trap-only runner has no scheduler, so the shutdown is skipped. Its only
+// collector state is the count of failed exports Start registered, which
+// ForgetPolicy takes back as it does a polling policy's.
 func (r *Runner) Stop() error {
 	r.cancel()
 	var err error

@@ -48,8 +48,10 @@ while a policy holds them. A poll whose export still fails after the OTLP
 exporter's own retries is not sent again by a later one; `snmp.exports_failed`
 counts such exports for each policy whose values they carried, under that
 policy's scope, and leaves with the next export that gets through. A policy
-has the series from its first poll, at 0 while none of its exports failed,
-so the first failure shows as an increase. When
+has the series from the moment it starts, at 0 while none of its exports
+failed, so the first failure shows as an increase. That holds for a policy
+that only receives traps too: it is never polled, and the exports that carry
+its trap counts can fail all the same. When
 the agent's OTLP bridge has no room for an export, it asks the exporter to
 send it again after 5 seconds, which the exporter does once within its 10
 second export timeout.

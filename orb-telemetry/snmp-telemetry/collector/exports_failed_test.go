@@ -96,6 +96,66 @@ func TestExportsFailed_ARegistrationThatFailedIsTriedAgainAtTheNextPoll(t *testi
 	assert.Empty(t, exportedAll(t, reader))
 }
 
+// A policy that only receives traps is never polled, so its count of failed
+// exports is registered as the policy starts: it is written from then on, at
+// 0 while none of its exports failed, with no poll and no target_up. It is
+// registered once, however often the policy is registered and whether or not
+// it polls later, and stops with the policy. A collector that is closed
+// registers nothing.
+func TestRegisterPolicy_WritesTheCountOfFailedExportsForAPolicyThatNeverPolls(t *testing.T) {
+	reader := withManualReader(t)
+	c := newCollector(nil, onceProfile())
+	zero := []exportedPoint{{value: 0, attrs: map[string]string{}}}
+
+	c.RegisterPolicy("traps")
+	for collection := range 3 {
+		got := exportedAll(t, reader)
+		assert.Equal(t, zero, got[metrics.ExportsFailedName]["traps"], "collection %d", collection+1)
+		assert.Empty(t, got[upSeries], "nothing was polled")
+	}
+
+	c.RegisterPolicy("traps")
+	assert.Len(t, c.registrations["traps"], 1, "registered again, it adds no second callback")
+	pollValue(t, c, "traps", upTarget(), 5)
+	pollValue(t, c, "polled", upTarget(), 5)
+	assert.Len(t, c.registrations["traps"], len(c.registrations["polled"]),
+		"a poll adds what it adds for a policy that was never registered, and no second callback for the count")
+	got := exportedAll(t, reader)
+	assert.Equal(t, zero, got[metrics.ExportsFailedName]["traps"])
+	assert.Len(t, got[upSeries]["traps"], 1)
+
+	c.RegisterPolicy("other")
+	c.ForgetPolicy("traps")
+	c.ForgetPolicy("polled")
+	got = exportedAll(t, reader)
+	assert.Empty(t, got[metrics.ExportsFailedName]["traps"], "a policy that stopped exports nothing")
+	assert.Equal(t, zero, got[metrics.ExportsFailedName]["other"], "the other goes on")
+
+	c.Close()
+	c.RegisterPolicy("late")
+	assert.Empty(t, exportedAll(t, reader), "a closed collector registers nothing")
+}
+
+// A count that could not be registered as the policy started is registered
+// by the policy's first poll.
+func TestRegisterPolicy_ARegistrationThatFailedIsTriedAgainByThePolicysPoll(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	refusals := 1
+	metrics.SetMeterProviderForTest(refusingProvider{MeterProvider: provider, refusals: &refusals})
+	t.Cleanup(func() {
+		metrics.ResetMeter()
+		_ = provider.Shutdown(context.Background())
+	})
+	c := newCollector(nil, onceProfile())
+
+	c.RegisterPolicy("p")
+	assert.Empty(t, exportedAll(t, reader), "the counter could not be registered")
+
+	pollValue(t, c, "p", upTarget(), 5)
+	assert.Equal(t, []exportedPoint{{value: 0, attrs: map[string]string{}}}, exportedAll(t, reader)[metrics.ExportsFailedName]["p"])
+}
+
 // No profile symbol exports under the names of the counters the backend
 // writes about a policy, as none does under target_up's.
 func TestExportsFailed_NoProfileSymbolExportsUnderTheBackendsCounters(t *testing.T) {
