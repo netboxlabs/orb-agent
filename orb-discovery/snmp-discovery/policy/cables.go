@@ -34,6 +34,7 @@ const (
 	cablesNotAcceptedMsg  = "cables not accepted"
 	cableStepFailedMsg    = "cable step failed; the device was sent without cables"
 	portsMovedMsg         = "stack ports may be on another member's device; no cable is sent on them"
+	readsDoNotPauseMsg    = "the policy's reads do not pause; no cable is sent until they do"
 
 	oidSysName          = ".1.3.6.1.2.1.1.5.0"
 	oidIfDescr          = ".1.3.6.1.2.1.2.2.1.2"
@@ -361,6 +362,7 @@ type neighborRead struct {
 	stack           mapping.StackPlaces
 	namedOtherwise  map[int]bool             // by ifIndex (see mapping.NamedOtherwise)
 	notEthernet     map[int]bool             // by ifIndex (see mapping.ObjectIDMapper.NotEthernet)
+	untyped         map[int]bool             // by ifIndex (see mapping.ObjectIDMapper.Untyped)
 	ifIndexByIface  map[*diode.Interface]int // interfaces as mapped
 	ifIndexByIP     map[*diode.IPAddress]int // the interface each address entity is assigned to
 }
@@ -425,7 +427,7 @@ func (r *Runner) walkNeighbors(ctx context.Context, log *slog.Logger, host *snmp
 // readNeighbors builds what the cable step needs from the device's walk and,
 // when walked, its LLDP tables. A panic here is a device without cables, not
 // a failed crawl.
-func (r *Runner) readNeighbors(log *slog.Logger, oids, lldp mapping.ObjectIDValueMap, walked bool, vendor string, entities []diode.Entity, ifIndexByIface map[*diode.Interface]int, notEthernet map[int]bool) (read *neighborRead) {
+func (r *Runner) readNeighbors(log *slog.Logger, oids, lldp mapping.ObjectIDValueMap, walked bool, vendor string, entities []diode.Entity, ifIndexByIface map[*diode.Interface]int, notEthernet, untyped map[int]bool) (read *neighborRead) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			p := &panicError{value: recovered, stack: debug.Stack()}
@@ -466,6 +468,7 @@ func (r *Runner) readNeighbors(log *slog.Logger, oids, lldp mapping.ObjectIDValu
 		stack:           mapping.StackPlacesFrom(entities, oids, ifIndexByIface),
 		namedOtherwise:  mapping.NamedOtherwise(oids, r.config.Options.InterfaceNameSourceMode()),
 		notEthernet:     notEthernet,
+		untyped:         untyped,
 		ifIndexByIface:  ifIndexByIface,
 		ifIndexByIP:     ifIndexByIP,
 	}
@@ -545,8 +548,9 @@ func (r *neighborRead) cableType(ifIndex int, iface *diode.Interface) string {
 }
 
 // buildNeighborRecord turns the entities of one read and what the crawl
-// collected into a record. ok is false when no interface of the read can be referenced.
-func buildNeighborRecord(entities []diode.Entity, read *neighborRead) (rec neighbors.Record, ok bool) {
+// collected into a record. untyped holds the places in it of the interfaces that gave
+// no ifType. ok is false when no interface of the read can be referenced.
+func buildNeighborRecord(entities []diode.Entity, read *neighborRead) (rec neighbors.Record, untyped []int, ok bool) {
 	sent := sentInterfaces(entities, read)
 	ifIndexes := slices.Sorted(maps.Keys(sent))
 
@@ -581,6 +585,9 @@ func buildNeighborRecord(entities []diode.Entity, read *neighborRead) (rec neigh
 			continue
 		}
 		f.HearsOnly = f.HearsOnly || read.namedOtherwise[ifIndex]
+		if read.untyped[ifIndex] {
+			untyped = append(untyped, len(rec.Interfaces))
+		}
 		if n, isPlaced := portOn[ifIndex]; isPlaced {
 			if id, has := read.data.LocPorts[n]; has {
 				f.PortID = &id
@@ -590,7 +597,7 @@ func buildNeighborRecord(entities []diode.Entity, read *neighborRead) (rec neigh
 		rec.Interfaces = append(rec.Interfaces, f)
 	}
 	if len(rec.Interfaces) == 0 {
-		return neighbors.Record{}, false
+		return neighbors.Record{}, nil, false
 	}
 
 	if !unnamed {
@@ -598,7 +605,7 @@ func buildNeighborRecord(entities []diode.Entity, read *neighborRead) (rec neigh
 	}
 	rec.LLDPRead = read.lldpRead
 	if !read.lldpRead {
-		return rec, true
+		return rec, untyped, true
 	}
 	rec.ChassisID = copyID(read.data.LocChassis)
 	for _, row := range read.data.Rem {
@@ -615,7 +622,7 @@ func buildNeighborRecord(entities []diode.Entity, read *neighborRead) (rec neigh
 		}
 		rec.Unplaced = append(rec.Unplaced, n)
 	}
-	return rec, true
+	return rec, untyped, true
 }
 
 // recordInterface describes a sent interface to the store, typ being its type to the
@@ -680,6 +687,10 @@ func copyID(id *neighbors.ID) *neighbors.ID {
 // and sent. A scan's crawls start within a second of the scan's end.
 var cablePause = 5 * time.Second
 
+// readsWithoutPause is how often a target is read without a pause before a warning
+// says so. Two are one run over the next, which a slow device can cause now and then.
+const readsWithoutPause = 3
+
 // cableRound holds a policy's reads between two pauses. Matching a read only
 // once every read under way with it is stored keeps the order in which reads
 // finish from deciding a cable.
@@ -687,6 +698,8 @@ type cableRound struct {
 	mu       sync.Mutex
 	underWay int                    // scans and crawls running
 	pending  map[string]pendingRead // reads stored since the last pause, by store key
+	since    time.Time              // when the first of them was stored
+	reads    int                    // the most often one target was read since then
 	timer    *time.Timer            // the pause's end, while the reads pause
 	pause    uint64                 // the pause the timer ends
 	stopped  bool
@@ -697,6 +710,26 @@ type cableRound struct {
 type pendingRead struct {
 	log   *slog.Logger
 	runID string
+	reads int // of its target since the last pause, with this one
+}
+
+// add adds a stored read to those whose cables wait for the pause. When its target is
+// the first one read that often since the last pause, it returns how often that is and
+// how long the first of those reads has waited, and otherwise 0: a run of the policy
+// then gives one warning, not one per device.
+func (c *cableRound) add(key string, read pendingRead) (reads int, waiting time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pending == nil {
+		c.pending, c.since, c.reads = map[string]pendingRead{}, time.Now(), 0
+	}
+	read.reads = c.pending[key].reads + 1
+	c.pending[key] = read
+	if read.reads <= c.reads {
+		return 0, 0
+	}
+	c.reads = read.reads
+	return c.reads, time.Since(c.since)
 }
 
 // readStarted counts a scan or crawl under way, which holds the cables back.
@@ -804,21 +837,21 @@ func (r *Runner) storeNeighbors(log *slog.Logger, key, runID string, entities []
 		}
 	}()
 
-	rec, ok := buildNeighborRecord(entities, read)
+	rec, untyped, ok := buildNeighborRecord(entities, read)
 	if !ok {
 		return false
 	}
 	if moved := r.stackPorts.hold(key, stackViewOf(read.stack), &rec); moved > 0 {
 		log.Warn(portsMovedMsg, "ports", moved)
 	}
-	r.neighborStore.Hold(key, rec)
-	c := &r.cables
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.pending == nil {
-		c.pending = map[string]pendingRead{}
+	// Only now: a stack has to remember which member these are on too.
+	for _, i := range untyped {
+		rec.Interfaces[i].HearsOnly = true
 	}
-	c.pending[key] = pendingRead{log: log, runID: runID}
+	r.neighborStore.Hold(key, rec)
+	if reads, waiting := r.cables.add(key, pendingRead{log: log, runID: runID}); reads >= readsWithoutPause {
+		r.logger.Warn(readsDoNotPauseMsg, "reads", reads, "waiting", waiting.Round(time.Second).String())
+	}
 	return true
 }
 

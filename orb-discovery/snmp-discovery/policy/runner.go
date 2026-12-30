@@ -1323,7 +1323,7 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 
 	var read *neighborRead
 	if cables {
-		read = r.readNeighbors(log, oids, lldp, lldpWalked, vendor, entities, ifIndexByIface, mapper.NotEthernet())
+		read = r.readNeighbors(log, oids, lldp, lldpWalked, vendor, entities, ifIndexByIface, mapper.NotEthernet(), mapper.Untyped())
 	}
 
 	// Capture the per-target cycle-closer primary IP hits and return them

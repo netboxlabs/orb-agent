@@ -88,9 +88,9 @@ type EntityRegistry struct {
 	// type; see resolveInterfaceType.
 	rateTypes map[*diode.Interface]string
 
-	// notEthernet holds the ifIndexes of the interfaces that nothing shows to
-	// be Ethernet ports; see ObjectIDMapper.NotEthernet.
-	notEthernet map[ObjectIDIndex]struct{}
+	// notEthernet and untyped are what ObjectIDMapper.NotEthernet and
+	// ObjectIDMapper.Untyped give.
+	notEthernet, untyped map[int]bool
 }
 
 // NewEntityRegistry creates a new EntityRegistry
@@ -154,13 +154,16 @@ func (r *EntityRegistry) recordRateType(iface *diode.Interface, typ string) {
 	r.rateTypes[iface] = typ
 }
 
-// markNotEthernet records the ifIndex of an interface that nothing shows to be
-// an Ethernet port.
-func (r *EntityRegistry) markNotEthernet(index ObjectIDIndex) {
-	if r.notEthernet == nil {
-		r.notEthernet = make(map[ObjectIDIndex]struct{})
+// markIfIndex adds the ifIndex of an interface to set.
+func markIfIndex(set *map[int]bool, index ObjectIDIndex) {
+	ifIndex, err := strconv.Atoi(string(index))
+	if err != nil {
+		return
 	}
-	r.notEthernet[index] = struct{}{}
+	if *set == nil {
+		*set = map[int]bool{}
+	}
+	(*set)[ifIndex] = true
 }
 
 // IsInterfaceVerified reports whether the given Interface was marked
@@ -522,15 +525,11 @@ func (m *ObjectIDMapper) RateTypes() map[*diode.Interface]string {
 // NotEthernet returns the ifIndexes of the interfaces, virtual ones aside, that are no
 // Ethernet ports by their ifType or by a pattern (see canBeEthernet). LLDP does not run
 // on them, though they can be sent with a type that ports have, such as "other".
-func (m *ObjectIDMapper) NotEthernet() map[int]bool {
-	out := make(map[int]bool, len(m.registry.notEthernet))
-	for index := range m.registry.notEthernet {
-		if ifIndex, err := strconv.Atoi(string(index)); err == nil {
-			out[ifIndex] = true
-		}
-	}
-	return out
-}
+func (m *ObjectIDMapper) NotEthernet() map[int]bool { return m.registry.notEthernet }
+
+// Untyped returns the ifIndexes of the interfaces that gave no ifType. They can be ports or
+// not: their type is the policy's default.
+func (m *ObjectIDMapper) Untyped() map[int]bool { return m.registry.untyped }
 
 // InterfacesByIfIndex returns a map keyed by *diode.Interface entity
 // pointer with the ifIndex the registry recorded for it. Used by

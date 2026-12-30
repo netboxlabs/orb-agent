@@ -10,14 +10,21 @@ import (
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/config"
 )
 
-// CableEnd is the reference to an interface that a cable carries: name, type,
-// plain attributes, primary MAC and a device stub. iface is an interface as
-// sent, on its own or nested in an address.
+// CableEnd is the reference to an interface that a cable carries: what Diode
+// finds the interface by, which is its device, name and primary MAC, and the
+// type NetBox needs to create it. It carries nothing else: the read it comes
+// from can be older than what NetBox has. iface is an interface as sent, on its
+// own or nested in an address.
 func CableEnd(iface *diode.Interface) *diode.Interface {
 	if iface == nil {
 		return nil
 	}
-	return newInterfaceStub(iface, newDeviceStub(iface.Device))
+	return &diode.Interface{
+		Device:            newDeviceStub(iface.Device),
+		Name:              iface.Name,
+		Type:              iface.Type,
+		PrimaryMacAddress: newMACMatchStub(iface.PrimaryMacAddress),
+	}
 }
 
 // DeviceKey tells two device references apart: equal keys mean the same

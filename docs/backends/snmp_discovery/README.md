@@ -644,7 +644,7 @@ Reading neighbors is one more SNMP session per device on each run, and a short o
 
 So set each device's LLDP agent, where it lets you choose, to give a MAC as its chassis ID and interface names as its port IDs. [Supported platforms](./supported_platforms.md#cables) has what some devices send and how to set lldpd. When a neighbor gets no cable, the log says why (see **The log line**), so a dry run shows which devices need a change. A link with LLDP off at one end is heard by neither, and the log says nothing of it.
 
-The cables go out when the policy's reads pause, with no scan or crawl of the policy under way and none started for five seconds. [The rules in full](#the-rules-in-full) are at the end of this section.
+The cables go out when the policy's reads pause, with no scan or crawl of the policy under way and none started for five seconds. So give `schedule` more time than a whole run takes: when the reads never pause, no cable is sent, and a warning says so. [The rules in full](#the-rules-in-full) are at the end of this section.
 
 **How far to trust it.** LLDP is not authenticated, and a cable is as good as what the devices report:
 
@@ -652,9 +652,9 @@ The cables go out when the policy's reads pause, with no scan or crawl of the po
 - What a device reports is as old as its last read, and the agent does not remove a cable it sent. So the rows of a far device whose ports changed since its last read (a line card moved, ports renumbered after a restart or relabeled, a port split into lanes or lanes joined back) can confirm a link on the port that read had for what the neighbor reports, and the cable is sent there, in either setting.
 - Some LLDP agents let an operator set the locally assigned ID to any text: a device whose locally assigned port IDs name other ports (labels that name the port at the far end, for example) can get wrong cables, in either setting.
 
-**What is sent.** The two interfaces, the policy's `defaults.tags` and nothing else, so a status, type or label someone set on the cable in NetBox is kept. The tags mark every cable discovery has seen, and they are also added to a cable someone had already documented between the same two ports: the next read adds the policy's tags to it and keeps its status, type, label and the rest. There is no tag for cables alone: the same tags go on the devices, interfaces, IP addresses, prefixes, VLANs and VRFs the policy sends. A target's `override_defaults` does not change a cable's tags, because a cable belongs to two targets.
+**What is sent.** The two interfaces, the policy's `defaults.tags` and nothing else, so a status, type or label someone set on the cable in NetBox is kept. An interface is given by its device, name, MAC and type alone, so a cable writes no description, speed, MTU or enabled state to it. The tags mark every cable discovery has seen, and they are also added to a cable someone had already documented between the same two ports: the next read adds the policy's tags to it and keeps its status, type, label and the rest. There is no tag for cables alone: the same tags go on the devices, interfaces, IP addresses, prefixes, VLANs and VRFs the policy sends. A target's `override_defaults` does not change a cable's tags, because a cable belongs to two targets.
 
-**What it keeps.** What each device heard is kept in memory, per policy. Editing the policy or restarting the agent empties it; each cable is then sent again at the first pause after a read that proves it, once the other device has been read. A policy stopped or edited before its reads pause sends none of their cables.
+**What it keeps.** What each device heard is kept in memory, per policy. Only a device's last read counts: when that one failed, the device is left out until it is read again. Editing the policy or restarting the agent empties it; each cable is then sent again at the first pause after a read that proves it, once the other device has been read. A policy stopped or edited before its reads pause sends none of their cables.
 
 **Ports of a stack.** Each port of a stack goes on the device of its member, which `entAliasMappingTable` or the port's name tells (see [Switch stacks / Virtual Chassis](#switch-stacks--virtual-chassis)). A port whose member nothing tells goes on the stack's own device, the one with the stack's name, which is that of its first member. A cable sent to a port on another member's device would stay there, so a port that may be on the wrong one gets no cable until a read settles it: while a member is out, while a new one joins, or when the device does not serve what tells the member of a port. [The rules in full](#the-rules-in-full) have each case.
 
@@ -702,6 +702,7 @@ At debug level the backend also logs one line per cable sent on one end's word (
 | `neighbor data could not be read; the device is sent without cables` | What was walked could not be turned into the device's neighbors and ports, or a table its ports are known by may miss rows: a second read of it failed or gave other rows, such as another device's, or an SNMP error status ended it and no table of its MIB gave a row (`error` names the table; see [Walking the device](#walking-the-device)). Or another device answered a part of the crawl: `sysName` was not the same at its end as at its start, or could not be read there (see **What it needs**). | No cable goes out with this read, and the device is left out of matching until its next read. |
 | `neighbor table over the row limit; the device is sent without cables` | The device has more than 10,000 LLDP neighbor rows. The neighbor walk reads each column of the LLDP remote table only up to one row past the limit, so `rows` is then one more than `limit`, and, when the table had more rows than that, the SNMP layer's `error walking object ID` line for that table comes just before; otherwise `rows` says how many. It is read as a device whose neighbors were not read. | As for a failed neighbor walk. |
 | `stack ports may be on another member's device; no cable is sent on them` | A member of a stack is out, or the read lacks what tells the member of a port (see **Ports of a stack**). `ports` says how many ports that concerns. | The stack's other ports get their cables. When it comes with every read of a stack that is complete, edit the policy or restart the agent. |
+| `the policy's reads do not pause; no cable is sent until they do` | In several runs the policy had no five seconds without a scan or crawl under way. `reads` is how often a device was read in that time, and `waiting` how long the first of those reads has waited. It comes once per run. | No cable of the policy goes out before the next pause, and then those of each device's last read. Give `schedule` more time than a whole run takes, its slowest device included, or split the targets over several policies, with both ends of a link in one. |
 | `cables not accepted` | The cable request failed, or Diode reported an error for it (`error`, and the number of cables in `cables`). The read's `cables` line has `sent=0`. | The cables are sent again at the pause after the device's next read. |
 | `cable step failed; the device was sent without cables` | The cable step itself failed. | As for neighbor data that could not be read. |
 
@@ -797,7 +798,7 @@ What an earlier read told is kept, so after a change that lasts, ports can stay 
 **The reasons.** Each `no_cable_<reason>` of the log line, in full:
 
 - `several_neighbors`: The port hears more than one neighbor, counting rows that name nothing (see **When a cable is sent**).
-- `local_port_not_sent`: The neighbor was heard on a port no cable goes to: one the device gives no name, which is sent as `unknown`, one that may be on the wrong device of its stack (see **Which ports of a stack wait**), or one that goes by another name on this run only (see [Walking the device](#walking-the-device)). What such a port hears still counts when other links are checked. Or the neighbor was heard on a port that leads to no interface that was sent and can carry a cable (only an Ethernet port can, see [Supported platforms](./supported_platforms.md#cables)), or to several sent under one name (or to a sub-interface of those, or through an interface listed more than once on the way to the port), or through copies of an interface that lead to different ports, since this read cannot tell which of them heard it; this read then sends no cable from that port. A row the read cannot place on a port of its own gets it too, for example when that port's own LLDP port ID is a MAC that more than one interface of the device holds, counting those that can carry a cable or are of no known type, whether the read sent them or not (an exclude pattern keeps a port out of what is sent, not out of the walk). The rows it heard on the port itself get this reason too when the link passed every other check, before every reason of this read's own rows: `device_not_proven`, `not_confirmed` for this read's own row, `device_ambiguous` and `port_ambiguous` when this read's rows lead elsewhere than the two reads' rows together, and the reasons for several rows on one port (see **When a cable is sent**).
+- `local_port_not_sent`: The neighbor was heard on a port no cable goes to: one the device gives no name, which is sent as `unknown`, one it gives no `ifType`, one that may be on the wrong device of its stack (see **Which ports of a stack wait**), or one that goes by another name on this run only (see [Walking the device](#walking-the-device)). For a device read under two entries, one read that says so is enough. What such a port hears still counts when other links are checked. Or the neighbor was heard on a port that leads to no interface that was sent and can carry a cable (only an Ethernet port can, see [Supported platforms](./supported_platforms.md#cables)), or to several sent under one name (or to a sub-interface of those, or through an interface listed more than once on the way to the port), or through copies of an interface that lead to different ports, since this read cannot tell which of them heard it; this read then sends no cable from that port. A row the read cannot place on a port of its own gets it too, for example when that port's own LLDP port ID is a MAC that more than one interface of the device holds, counting those that can carry a cable or are of no known type, whether the read sent them or not (an exclude pattern keeps a port out of what is sent, not out of the walk). The rows it heard on the port itself get this reason too when the link passed every other check, before every reason of this read's own rows: `device_not_proven`, `not_confirmed` for this read's own row, `device_ambiguous` and `port_ambiguous` when this read's rows lead elsewhere than the two reads' rows together, and the reasons for several rows on one port (see **When a cable is sent**).
 - `device_not_found`: No device of the policy answers to the neighbor.
 - `chassis_id_mismatch`: The neighbor's name matches only devices that reported a different chassis ID. A chassis ID that is the zero MAC counts as none (see **Trust**).
 - `device_ambiguous`: More than one device of the policy answers to the neighbor. For a device read under two entries, also given when this read's rows lead to another device than the two reads' rows together, as when the two reads give the neighbor's chassis ID in different forms (`local_port_not_sent` comes first when the read cannot tell which interface heard one of its rows on the port). A chassis ID can find reads of the far device that do not hold the same devices, such as two reads of a stack taken before and after a member left it. A link whose far port hears nothing gets it too, before `contradicted` and `not_confirmed`, when the chassis IDs of the rows on the port, in any read of this device, find reads that do not hold the same devices, or, when none of them finds a read, the system names of the rows do, whatever chassis ID those devices gave (see **When a cable is sent**). Reads that are of the same device count together: two reads that gave the same chassis ID, or chassis IDs that could be the same MAC (such as six bytes without a subtype, or MAC text under any subtype); a read that gave no chassis MAC and has an interface with the MAC the other's chassis ID could be (another entry or read of the device whose neighbor walk failed or missed the chassis subtype); or two reads that hold a device in common (a stack read before and after a member left), directly or through other reads. Ports that share a MAC do not make two reads of one device: the units of a firewall pair share theirs. Nor does the zero MAC, in any form: many devices give it.
@@ -921,23 +922,24 @@ With `discover_cables` on, the tables a port's name, type, MAC and stack member
 come from must be whole, or its cable could go to another port and stay there. A
 request answered with an SNMP error status is therefore sent again, up to
 `retries` times, and a table it still ends is logged as a warning. When the
-process that serves a MIB leaves the agent, its tables end early with no error at
-all. So a table of these is read again after the walk, in a session of its own,
-when it lacks the last row the others of its MIB have, or when an error or a row
-given before ended it and none of the others ended as it should. In a stack the
-table that maps its parts to its interfaces (`entAliasMappingTable`) always is.
-Of a MIB that gave these tables no rows only the first is, and none is when an
-error ended one of them. When the walk has rows of another table of that MIB,
-that one is read again before it and after it, to tell whether the process is
-there. Many devices have no ENTITY-MIB: they get one more short session on every
-run. The same rows twice are what the device has, so an agent that ends a table
-at a repeated row every time keeps its cables. A second read that gets to that
-last row gives the rows the walk missed, and the device is sent with them. So a
-device whose interfaces come and go all the time, as sessions do on an access
-router, keeps its cables too. This needs rows in each table of the MIB, no error
-that ended one, a table that did not end at a repeated row, no row that changed
-between the two reads, and the same `sysName` after both. In any other case the
-device is sent without cables on that run.
+process that serves a MIB leaves the agent, its tables end early with no error
+at all. So a table of these is read again after the walk, in a session of its
+own, when it lacks the last row the others of its MIB have, or when an error or
+a row given before ended it and none of the others ended as it should. In a
+stack the table that maps its parts to its interfaces (`entAliasMappingTable`)
+always is. Of a MIB that gave these tables no rows only the first is, and none
+is when an error ended one of them. When the walk has rows of another table of
+that MIB, that one is read again before it and after it, to tell whether the
+process is there. Many devices have no ENTITY-MIB: they get one more short
+session on every run. The same rows twice are what the device has, so an agent
+that ends a table at a repeated row every time keeps its cables, though not on a
+port that then lacks its `ifType` or the row its name comes from (see below). A
+second read that gets to that last row gives the rows the walk missed, and the
+device is sent with them. So a device whose interfaces come and go all the time,
+as sessions do on an access router, keeps its cables too. This needs rows in
+each table of the MIB, no error that ended one, a table that did not end at a
+repeated row, no row that changed between the two reads, and the same `sysName`
+after both. In any other case the device is sent without cables on that run.
 
 An interface that comes up or goes away during the walk can have a row in only one
 of `ifDescr` and `ifName`. When its name comes from the other one (see

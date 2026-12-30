@@ -1201,8 +1201,10 @@ func (m *InterfaceMapper) Map(values map[ObjectIDIndex]*ObjectIDValue, mappingEn
 			entityRegistry.markDisputedUnit(interfaceEntity)
 		}
 		if interfaceType != "virtual" && !m.canBeEthernet(interfaceName, snmpIfType) {
-			entityRegistry.markNotEthernet(getIndex(values))
+			markIfIndex(&entityRegistry.notEthernet, getIndex(values))
 		}
+	} else {
+		markIfIndex(&entityRegistry.untyped, getIndex(values))
 	}
 
 	// Apply defaults if available

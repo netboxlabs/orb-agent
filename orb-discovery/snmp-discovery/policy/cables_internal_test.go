@@ -1288,7 +1288,7 @@ func TestReadNeighborsPanicIsOneWarning(t *testing.T) {
 	logs := &lockedBuffer{}
 	r := &Runner{}
 	// An address entity the read cannot follow.
-	read := r.readNeighbors(jsonLogger(logs), nil, nil, false, "", []diode.Entity{(*diode.IPAddress)(nil)}, nil, nil)
+	read := r.readNeighbors(jsonLogger(logs), nil, nil, false, "", []diode.Entity{(*diode.IPAddress)(nil)}, nil, nil, nil)
 	assert.Nil(t, read)
 	records := recordsWithMessage(t, logs, neighborReadFailed)
 	require.Len(t, records, 1)
@@ -1308,7 +1308,7 @@ func TestReadNeighborsNeedsTheNeighborWalk(t *testing.T) {
 		oidLLDPRemote + "6.0.1.1": {Value: "5"},
 		oidLLDPRemote + "7.0.1.1": {Value: "Ethernet7"},
 	}
-	read := (&Runner{}).readNeighbors(slog.New(slog.DiscardHandler), oids, nil, false, "", nil, nil, nil)
+	read := (&Runner{}).readNeighbors(slog.New(slog.DiscardHandler), oids, nil, false, "", nil, nil, nil, nil)
 	require.NotNil(t, read)
 	assert.False(t, read.lldpRead)
 }
@@ -1333,7 +1333,7 @@ func readOfRows(logs *lockedBuffer, rows int) ([]diode.Entity, *neighborRead) {
 		lldp[oidLLDPRemote+"9.0.1."+strconv.Itoa(i+1)] = mapping.Value{Value: fmt.Sprintf("sw-%05d", i)}
 	}
 	entities := []diode.Entity{dev, eth1}
-	read := (&Runner{}).readNeighbors(jsonLogger(logs), oids, lldp, true, "", entities, map[*diode.Interface]int{eth1: 1}, nil)
+	read := (&Runner{}).readNeighbors(jsonLogger(logs), oids, lldp, true, "", entities, map[*diode.Interface]int{eth1: 1}, nil, nil)
 	return entities, read
 }
 
@@ -1344,7 +1344,7 @@ func TestNeighborTableOverTheLimitIsNotRead(t *testing.T) {
 	entities, read := readOfRows(logs, neighbors.MaxRemoteRows+1)
 	require.NotNil(t, read)
 
-	rec, ok := buildNeighborRecord(entities, read)
+	rec, _, ok := buildNeighborRecord(entities, read)
 	require.True(t, ok)
 	assert.False(t, rec.LLDPRead)
 	assert.Nil(t, rec.ChassisID)
@@ -1366,7 +1366,7 @@ func TestNeighborTableAtTheLimitIsRead(t *testing.T) {
 	entities, read := readOfRows(logs, neighbors.MaxRemoteRows)
 	require.NotNil(t, read)
 
-	rec, ok := buildNeighborRecord(entities, read)
+	rec, _, ok := buildNeighborRecord(entities, read)
 	require.True(t, ok)
 	assert.True(t, rec.LLDPRead)
 	assert.NotNil(t, rec.ChassisID)
@@ -1381,6 +1381,7 @@ const (
 	noCableLine     = "neighbor without a cable"
 	cablesRefused   = "cables not accepted"
 	cableStepFailed = "cable step failed; the device was sent without cables"
+	noPauseLine     = "the policy's reads do not pause; no cable is sent until they do"
 )
 
 const (
@@ -1709,11 +1710,32 @@ func TestCableEndsKeepTheirOwnSourceMatch(t *testing.T) {
 }
 
 // A cable carries its tags, its run and its ends: any other field would be
-// written over what an operator set.
+// written over what an operator set. An end carries what finds or creates the
+// interface: any other field would be written again, as old as its last read.
 func TestCableCarriesNoAttributes(t *testing.T) {
-	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
+	configured := func(rows map[string]snmp.PDU, ifIndex string) map[string]snmp.PDU {
+		rows[".1.3.6.1.2.1.2.2.1.4."+ifIndex] = snmp.PDU{Type: gosnmp.Integer, Value: 9000}
+		rows[".1.3.6.1.2.1.2.2.1.5."+ifIndex] = snmp.PDU{Type: gosnmp.Gauge32, Value: uint(1000000000)}
+		rows[".1.3.6.1.2.1.2.2.1.7."+ifIndex] = snmp.PDU{Type: gosnmp.Integer, Value: 1}
+		rows[".1.3.6.1.2.1.31.1.1.1.18."+ifIndex] = snmp.PDU{Type: gosnmp.OctetString, Value: "uplink"}
+		return rows
+	}
+	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: configured(swA(), "1"), hostB: configured(swB(), "7")})
 	lab.readAlone(0)
 	lab.readAlone(1)
+	sent := 0
+	for _, batch := range lab.client.recorded() {
+		for _, e := range batch {
+			if iface, ok := e.(*diode.Interface); ok {
+				assert.Equal(t, diode.String("uplink"), iface.Description)
+				assert.Equal(t, diode.Int64(9000), iface.Mtu)
+				assert.Equal(t, diode.Bool(true), iface.Enabled)
+				assert.NotNil(t, iface.Speed)
+				sent++
+			}
+		}
+	}
+	require.Equal(t, 2, sent, "the ports themselves are sent with their attributes")
 	cables := cablesIn(lab.client.recorded()...)
 	require.Len(t, cables, 1)
 
@@ -1724,7 +1746,7 @@ func TestCableCarriesNoAttributes(t *testing.T) {
 	assert.Nil(t, pc.Label)
 	assert.Nil(t, pc.Description)
 	for _, end := range []*diode.Interface{endOf(t, cables[0].ATerminations), endOf(t, cables[0].BTerminations)} {
-		assert.NotContains(t, end.Metadata, "run_id")
+		assert.Equal(t, &diode.Interface{Device: end.Device, Name: end.Name, Type: end.Type, PrimaryMacAddress: end.PrimaryMacAddress}, end)
 		assert.NotContains(t, end.Device.Metadata, "run_id")
 	}
 }
@@ -1981,6 +2003,19 @@ func TestAnInterfaceLLDPCannotRunOnTakesNoCable(t *testing.T) {
 	management := func() map[string]snmp.PDU {
 		return add(swB(lldpPort{ifIndex: 7, name: "EMP", mac: macB7, hears: []lldpHeard{toA}}), 7, 1, "EMP")
 	}
+	// What gives no ifType can be a port or not. No cable ends on it, but it counts as a port.
+	untyped := func(ifIndex int, rows map[string]snmp.PDU) map[string]snmp.PDU {
+		delete(rows, ifType+strconv.Itoa(ifIndex))
+		return rows
+	}
+	bridged := add(swB(lldpPort{ifIndex: 7, name: "eno1", mac: macB7, portID: byMAC(macB7), hears: []lldpHeard{toA}}), 8, 6, "br0")
+	bridged[".1.3.6.1.2.1.2.2.1.6.8"] = bridged[".1.3.6.1.2.1.2.2.1.6.7"]
+	described := add(swB(lldpPort{ifIndex: 5, name: "port5"}, lldpPort{ifIndex: 24, name: "port24"}), 5, 6, "port24")
+	alias := func(text string) lldpID { return lldpID{subtype: neighbors.PortSubtypeInterfaceAlias, value: text} }
+	numbered := swB(
+		lldpPort{ifIndex: 101, name: "Ethernet1", portID: alias("core"), hears: []lldpHeard{toA}},
+		lldpPort{ifIndex: 102, name: "Ethernet2", portID: alias("spare")},
+	)
 	for name, tc := range map[string]struct {
 		options, patterns string
 		rows              map[string]snmp.PDU
@@ -2015,6 +2050,24 @@ func TestAnInterfaceLLDPCannotRunOnTakesNoCable(t *testing.T) {
 		"the same, with a pattern for its name": {
 			patterns: "\n        interface_patterns: [{match: ^EMP$, type: 1000base-t}]",
 			rows:     management(), hears: heard("sw-b", chassisB, "EMP"), want: [][2]string{{"sw-a/Ethernet1", "sw-b/EMP"}},
+		},
+		"an interface without an ifType": {
+			patterns: "\n        interface: {if_type: other}",
+			rows:     untyped(7, untyped(8, swB(lldpPort{ifIndex: 7, name: "Vlan1", hears: []lldpHeard{toA}}, lldpPort{ifIndex: 8, name: "Vlan2"}))),
+			hears:    heard("sw-b", chassisB, "Vlan1"),
+		},
+		"a port without an ifType, whose bridge has its MAC": {
+			patterns: "\n        interface: {if_type: other}",
+			rows:     untyped(7, bridged), hears: lldpHeard{chassis: lldpID{value: chassisB}, port: byMAC(macB7), sysName: "sw-b"},
+		},
+		"a port without an ifType, whose name is the description of another": {
+			patterns: "\n        interface: {if_type: other}",
+			rows:     untyped(24, described), hears: heard("sw-b", chassisB, "port24"),
+		},
+		"a port beside one without an ifType, placed by its number": {
+			patterns: "\n        interface: {if_type: other}",
+			rows:     untyped(102, numbered), hears: lldpHeard{chassis: lldpID{value: chassisB}, port: alias("core"), sysName: "sw-b"},
+			want: [][2]string{{"sw-a/Ethernet1", "sw-b/Ethernet1"}},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -2794,10 +2847,10 @@ func TestRecordLeavesOutNamesTheDeviceDidNotGive(t *testing.T) {
 	}
 	entities := []diode.Entity{member, iface}
 
-	_, ok := buildNeighborRecord(entities, read(""))
+	_, _, ok := buildNeighborRecord(entities, read(""))
 	assert.False(t, ok)
 
-	rec, ok := buildNeighborRecord(entities, read("sw-a"))
+	rec, _, ok := buildNeighborRecord(entities, read("sw-a"))
 	require.True(t, ok)
 	require.Len(t, rec.Interfaces, 1)
 	assert.Equal(t, "Ethernet1", rec.Interfaces[0].Name)
@@ -2817,7 +2870,7 @@ func TestRecordSkipsInterfacesWithoutNameOrType(t *testing.T) {
 
 	var rec neighbors.Record
 	var ok bool
-	require.NotPanics(t, func() { rec, ok = buildNeighborRecord([]diode.Entity{dev, typed, untyped, bare}, read) })
+	require.NotPanics(t, func() { rec, _, ok = buildNeighborRecord([]diode.Entity{dev, typed, untyped, bare}, read) })
 	require.True(t, ok)
 	var names []string
 	for _, f := range rec.Interfaces {
@@ -2892,7 +2945,7 @@ func stackRead() (entities []diode.Entity, read *neighborRead, want neighbors.Re
 func TestBuildNeighborRecord(t *testing.T) {
 	t.Run("read", func(t *testing.T) {
 		entities, read, want := stackRead()
-		rec, ok := buildNeighborRecord(entities, read)
+		rec, _, ok := buildNeighborRecord(entities, read)
 		require.True(t, ok)
 		assert.Equal(t, want, rec)
 	})
@@ -2906,7 +2959,7 @@ func TestBuildNeighborRecord(t *testing.T) {
 		require.NotEmpty(t, read.data.LocPorts)
 		require.NotNil(t, read.data.LocChassis)
 
-		rec, ok := buildNeighborRecord(entities, read)
+		rec, _, ok := buildNeighborRecord(entities, read)
 		require.True(t, ok)
 		assert.False(t, rec.LLDPRead)
 		assert.Nil(t, rec.ChassisID)
@@ -2924,9 +2977,9 @@ func TestBuildNeighborRecord(t *testing.T) {
 // no slice and no ID with the read or with another build.
 func TestNeighborRecordSharesNothingWithTheRead(t *testing.T) {
 	entities, read, want := stackRead()
-	first, ok := buildNeighborRecord(entities, read)
+	first, _, ok := buildNeighborRecord(entities, read)
 	require.True(t, ok)
-	second, ok := buildNeighborRecord(entities, read)
+	second, _, ok := buildNeighborRecord(entities, read)
 	require.True(t, ok)
 
 	first.Names[0] = "changed"
@@ -2938,7 +2991,7 @@ func TestNeighborRecordSharesNothingWithTheRead(t *testing.T) {
 	first.Unplaced[0].ChassisID.Value = "changed"
 
 	assert.Equal(t, want, second)
-	third, ok := buildNeighborRecord(entities, read)
+	third, _, ok := buildNeighborRecord(entities, read)
 	require.True(t, ok)
 	assert.Equal(t, want, third)
 	_, fresh, _ := stackRead()
@@ -3419,10 +3472,11 @@ func TestAPortItsStackMapsLate(t *testing.T) {
 		return w
 	}
 	type round struct {
-		out    string            // the chassis that is out, if any
-		mapped map[string]string // the ports the map has, each to its chassis
-		wires  wires
-		want   []string
+		out     string            // the chassis that is out, if any
+		mapped  map[string]string // the ports the map has, each to its chassis
+		untyped string            // the port that gives no ifType, if any
+		wires   wires
+		want    []string
 	}
 	two := map[string]string{first: chassis1, second: chassis2}
 	three := map[string]string{first: chassis1, second: chassis2, late: chassis2}
@@ -3441,6 +3495,8 @@ func TestAPortItsStackMapsLate(t *testing.T) {
 	first1 := round{mapped: active1, wires: with(mgmt, "Ethernet8"), want: []string{link1, link2, "core/" + mgmt + " sw-b/Ethernet8"}}
 	second2 := round{mapped: active2, wires: with(mgmt, "Ethernet9"), want: []string{link1, link2, "core-2/" + mgmt + " sw-b/Ethernet9"}}
 	restart1 := round{out: chassis1, mapped: active2, wires: second2.wires}
+	linkedUntyped := round{mapped: three, untyped: late, wires: linked.wires, want: empty.want}
+	firstRow := round{mapped: map[string]string{second: chassis2}, untyped: second, wires: linked.wires, want: []string{link1}}
 	for name, rounds := range map[string][]round{
 		"an optic goes in":                         {empty, linked, alone, alone, linked},
 		"the link is up ahead of its row":          {empty, early, linked, alone, linked},
@@ -3451,6 +3507,8 @@ func TestAPortItsStackMapsLate(t *testing.T) {
 		"the first link of a member without a map": {single, lost, empty},
 		"another member is active":                 {first1, second2, first1},
 		"the active member goes out":               {first1, restart1, second2, restart1, first1},
+		"it gives no ifType, then the map lost it": {linkedUntyped, early, early, linked},
+		"the one port the map has gives no ifType": {firstRow, linked},
 	} {
 		t.Run(name, func(t *testing.T) {
 			lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{})
@@ -3482,6 +3540,9 @@ func TestAPortItsStackMapsLate(t *testing.T) {
 				maps.DeleteFunc(pair, func(oid string, _ snmp.PDU) bool {
 					return round.out != "" && strings.HasPrefix(oid, oidEntPhysical) && strings.HasSuffix(oid, "."+round.out)
 				})
+				if round.untyped != "" {
+					delete(pair, ".1.3.6.1.2.1.2.2.1.3."+strconv.Itoa(1+slices.Index([]string{first, second, late, mgmt}, round.untyped)))
+				}
 				lab.agents.set(hostA, &rowWalker{rows: pair})
 				lab.agents.set(hostB, &rowWalker{rows: lldpAgent("sw-b", chassisB, swB...)})
 				sent := len(lab.client.recorded())
@@ -4532,6 +4593,43 @@ func TestCablesGoOutWhenTheReadsPause(t *testing.T) {
 
 	lab.pause()
 	assert.Len(t, lab.client.recorded(), 4, "nothing new was read")
+}
+
+// Cables wait for the policy's reads to pause. When the reads never do, every crawl
+// succeeds and no cable is sent, so a warning says so: once for each time the devices
+// are read, from the third since the last pause.
+func TestReadsThatNeverPauseGiveAWarning(t *testing.T) {
+	lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: swA(), hostB: swB()})
+	readBoth := func() []map[string]any {
+		lab.logs.Reset()
+		lab.read(0)
+		lab.read(1)
+		return recordsWithMessage(t, lab.logs, noPauseLine)
+	}
+	for range 2 {
+		lab.r.readStarted() // a slow crawl or a long scan
+		assert.Empty(t, readBoth())
+		assert.Less(t, time.Since(lab.r.cables.since), time.Minute, "counted from the first read since the pause")
+		lab.r.cables.since = lab.r.cables.since.Add(-10 * time.Minute)
+		assert.Empty(t, readBoth(), "one run over the next is no reason to warn")
+		for _, reads := range []float64{3, 4} {
+			warnings := readBoth()
+			require.Len(t, warnings, 1, "one for the run, not one per device")
+			assert.Equal(t, []any{"WARN", "p1", reads}, []any{warnings[0]["level"], warnings[0]["policy"], warnings[0]["reads"]})
+			waiting, err := time.ParseDuration(fmt.Sprint(warnings[0]["waiting"]))
+			require.NoError(t, err)
+			assert.InDelta(t, 10.5, waiting.Minutes(), 0.5)
+			assert.NotContains(t, warnings[0], "host")
+		}
+		assert.Empty(t, cablesIn(lab.client.recorded()...))
+
+		lab.r.readEnded()
+		lab.pause()
+		assert.Len(t, cablesIn(lab.client.recorded()...), 2, "the cables of the last reads")
+		lab.client.mu.Lock()
+		lab.client.batches = nil // the next round counts from this pause
+		lab.client.mu.Unlock()
+	}
 }
 
 // withCablePause sets how long the policy's reads must pause for, for one test.

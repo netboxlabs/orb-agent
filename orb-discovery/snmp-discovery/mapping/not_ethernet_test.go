@@ -19,7 +19,6 @@ func TestNotEthernet(t *testing.T) {
 		{3, "EMP", "EMP", "1"},
 		{4, "dsl4", "dsl4", "97"},
 		{5, "mgmt5", "mgmt5", "1"},
-		{6, "without ifType", "without ifType", ""},
 		{7, "vlan7", "vlan7", "53"},
 		{8, "Ethernet8.100", "Ethernet8.100", "1"},
 
@@ -30,7 +29,9 @@ func TestNotEthernet(t *testing.T) {
 		{15, "1/15", "", "261"},
 		{16, "Serial1/0/16", "Se1/0/16", "22"},
 		{17, "trunk17", "trunk17", "161"},
+		{18, "Ethernet18", "Ethernet18", ""},
 	}, 0)
 	assert.Len(t, run.ifaces, 15)
 	assert.Equal(t, map[int]bool{11: true, 12: true, 13: true, 14: true, 15: true, 16: true, 17: true}, run.notEthernet)
+	assert.Equal(t, map[int]bool{18: true}, run.untyped)
 }

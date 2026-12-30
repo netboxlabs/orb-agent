@@ -24,7 +24,7 @@ func TestCableEnd(t *testing.T) {
 		Speed:             diode.Int64(1000000),
 		Mtu:               diode.Int64(1500),
 		Enabled:           diode.Bool(true),
-		PrimaryMacAddress: &diode.MACAddress{MacAddress: diode.String("00:00:5E:00:53:01")},
+		PrimaryMacAddress: &diode.MACAddress{MacAddress: diode.String("00:00:5E:00:53:01"), Description: diode.String("burned in")},
 		Tags:              []*diode.Tag{{Name: diode.String("discovered")}},
 		Parent:            &diode.Interface{Name: diode.String("Ethernet0")},
 		Lag:               &diode.Interface{Name: diode.String("Port-Channel1")},
@@ -42,11 +42,12 @@ func TestCableEnd(t *testing.T) {
 
 	end := CableEnd(iface)
 
-	assert.Equal(t, newInterfaceStub(iface, newDeviceStub(iface.Device)), end)
-	assert.Nil(t, end.Tags)
-	assert.Nil(t, end.Parent)
-	assert.Nil(t, end.Lag)
-	assert.Nil(t, end.Metadata)
+	assert.Equal(t, &diode.Interface{
+		Device:            newDeviceStub(iface.Device),
+		Name:              diode.String("Ethernet1"),
+		Type:              diode.String("1000base-t"),
+		PrimaryMacAddress: &diode.MACAddress{MacAddress: diode.String("00:00:5E:00:53:01")},
+	}, end)
 	require.NotNil(t, end.Device)
 	assert.Nil(t, end.Device.PrimaryIp4)
 	assert.Equal(t, diode.Metadata{"source_match": diode.Metadata{"netbox_id": 7}}, end.Device.Metadata)
