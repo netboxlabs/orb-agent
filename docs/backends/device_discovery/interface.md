@@ -35,6 +35,8 @@ Interface types are determined using the following priority order (first match w
    - If nothing else matches, uses `defaults.if_type`
    - Defaults to `other` if not specified
 
+> **Lanes of a split port.** A colon and one digit after an Ethernet port name with a slash, as in `1/1/49:1` or `Ethernet 0/54:1`, name the lane of a split port. A lane is a port, not a subinterface: it is typed by tiers 2 to 6 and has no parent. If the device lists `1/1/49` too, earlier releases sent the lane as `virtual` with that parent. NetBox keeps the parent and refuses any other type because of it, so clear the parent of these interfaces in NetBox once after upgrading. Until then NetBox refuses the lanes, and with them their subinterfaces and IP addresses. If the agent polls the device at one of those addresses, NetBox refuses changes to the device itself too.
+
 ## User-Defined Interface Patterns
 
 You can define custom interface patterns in the `defaults.interface_patterns` list. Each pattern consists of a regular expression match and a NetBox interface type.

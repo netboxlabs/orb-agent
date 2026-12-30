@@ -181,6 +181,15 @@ def test_translate_sets_lag_on_physical_members_only():
     assert by_name["xe-0/0/24.1876"].parent.name == "xe-0/0/24"
 
 
+def test_translate_sets_lag_on_the_lane_of_a_split_port():
+    """A lane is a port, so it gets its lag although the device lists the port it was split from."""
+    data = _junos_data({"xe-0/0/28:0": "ae120"})
+    data["interface"]["xe-0/0/28:0"] = _napalm_iface()
+    lane = _by_name(translate_data(data))["xe-0/0/28:0"]
+    assert lane.type == "10gbase-x-sfpp"
+    assert lane.lag.name == "ae120"
+
+
 def test_translate_honours_emit_lag_membership_false():
     """With the option off, a pre-populated payload still produces no lag references."""
     data = _junos_data({"xe-0/0/24": "ae120"}, options=Options(emit_lag_membership=False))

@@ -664,6 +664,72 @@ def test_build_interface_entities_excludes_ip_only_interface(sample_diode_device
     assert not any(e.HasField("ip_address") for e in entities)
 
 
+@pytest.mark.parametrize(
+    "lane",
+    [
+        "1/1/49:1",
+        "1/2:8",
+        "Ethernet 0/54:1",
+        "ethernet1/1/5:4",
+        "10GigabitEthernet1/2/4:3",
+        "Twenty-FiveGigE1/2/0/25:1",
+        "10GE1/0/1:2",
+        "et-0/0/48:0",
+        "xe-0/0/48:0",
+        "ge-0/0/48:0",
+    ],
+)
+def test_build_interface_entities_lane_of_split_port_is_a_port(sample_diode_device, lane):
+    """A lane is typed like any port and sent without a parent, though the device lists the port it was split from."""
+    port = lane.rpartition(":")[0]
+    info = {"is_enabled": True, "mtu": 1500, "speed": 10000, "mac_address": "", "description": ""}
+    interfaces = dict.fromkeys((port, f"{port}.0", lane, f"{lane}.0"), info)
+    entities = build_interface_entities(sample_diode_device, interfaces, {}, Defaults())
+
+    sent = {e.interface.name: e.interface for e in entities if e.HasField("interface")}
+    assert sent[port].type != "virtual"
+    assert sent[lane].type == sent[port].type
+    assert not sent[lane].HasField("parent")
+    for name in (port, lane):
+        unit = sent[f"{name}.0"]
+        assert unit.type == "virtual"
+        assert (unit.parent.name, unit.parent.type) == (name, sent[name].type)
+
+
+def test_build_interface_entities_lane_is_typed_by_its_own_speed(sample_diode_device):
+    """A lane is slower than the port it was split from, and has the type of its own speed."""
+    info = {"is_enabled": True, "mtu": 1500, "mac_address": "", "description": ""}
+    interfaces = {"1/1/49": {**info, "speed": 100000}, "1/1/49:1": {**info, "speed": 25000}}
+    entities = build_interface_entities(sample_diode_device, interfaces, {}, Defaults())
+
+    types = {e.interface.name: e.interface.type for e in entities if e.HasField("interface")}
+    assert types == {"1/1/49": "100gbase-x-qsfp28", "1/1/49:1": "25gbase-x-sfp28"}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "eth2:1",  # an address alias
+        "X0:V100",  # a VLAN interface
+        "lag-7:300",  # a service on a LAG
+        "1/1/3:20",  # a service on a port
+        "BRI0/1/0:1",  # an ISDN channel
+        "Cellular0/1/0:1",  # a channel of a mobile modem
+        "ls-0/0/0:0",  # a multilink bundle
+        "GPON0/2:9",  # a subscriber on a fibre port
+    ],
+)
+def test_build_interface_entities_other_names_with_a_colon_are_subinterfaces(sample_diode_device, name):
+    """A name with a colon that is not the lane of a split port stays a subinterface."""
+    parent = name.rpartition(":")[0]
+    info = {"is_enabled": True, "mtu": 1500, "speed": 1000, "mac_address": "", "description": ""}
+    entities = build_interface_entities(sample_diode_device, {parent: info, name: info}, {}, Defaults())
+
+    sent = {e.interface.name: e.interface for e in entities if e.HasField("interface")}
+    assert sent[name].type == "virtual"
+    assert sent[name].parent.name == parent
+
+
 def test_build_interface_entities_invalid_exclude_pattern_skipped(sample_diode_device):
     """Invalid regex patterns are skipped with a warning; valid ones still apply."""
     interfaces = {

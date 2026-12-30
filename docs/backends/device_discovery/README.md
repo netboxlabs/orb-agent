@@ -710,7 +710,7 @@ The tables below show which fields are populated automatically from the device v
 | Speed | `get_interfaces()` → `speed` (Mbps) | Auto-collected; stored in NetBox as Kbps |
 | MTU | `get_interfaces()` → `mtu` | Auto-collected |
 | LAG | `get_interfaces_lag()` → member port → aggregate | On drivers that implement it, unless `emit_lag_membership: false` — see [LAG membership](#lag-membership) |
-| Type | Interface name pattern matching + speed | Determined by: (1) user `interface_patterns`, (2) built-in patterns, (3) speed-based detection, (4) `defaults.if_type`. Subinterfaces (`.` or `:` separator) are always `"virtual"` |
+| Type | Interface name pattern matching + speed | Determined by: (1) user `interface_patterns`, (2) built-in patterns, (3) speed-based detection, (4) `defaults.if_type`. Subinterfaces (`.` or `:` separator) are always `"virtual"`; the lanes of a split port (`1/1/49:1`) are typed as ports, see [Interface Type Matching](./interface.md#priority-order) |
 | Tags | **Not collected** | Must be set via `defaults.tags` or `defaults.interface.tags` |
 
 ### IP Address
