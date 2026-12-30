@@ -461,9 +461,8 @@ The built-in patterns type an interface that no user pattern matches and that th
 | `Management`, `mgmt`; Juniper `fxp`, `em` | `1000base-t` | none |
 | Cumulus `swp` | `1000base-t` | none |
 | Linux `eth`, `ens`, `enp` | `1000base-t` | none |
-| `Port-channel`, `port-channel`, `Po`; Juniper `ae`; IOS-XR `Bundle-Ether` | `lag` | none |
 | A whole name of `Port-channel`, `PortChannel`, `LAG`, `LAGG`, `Trk`, `Bond`, `Eth-Trunk`, `AggregatePort`, `Link Aggregate` or `Link-Aggregation`, in any letter case, and a number, with or without a space or hyphen between them: `port-channel 1`, `bond0`, `lag-12`, `lag 1/1` | `lag` | none |
-| A whole name of `po`, `ch`, `sa`, `Ag` or `BUNDLE-` and a number: `po1`, `BUNDLE-1` | `lag` | none |
+| A whole name of `Po`, `po`, `ch`, `sa`, `Ag`, `BUNDLE-`, Juniper `ae` or IOS-XR `Bundle-Ether` and a number: `Po1`, `ae1`, `BUNDLE-1` | `lag` | none |
 | `Loopback`, `lo`, `lo0` | `virtual` | none |
 | `Vlan`; Juniper `vlan.N`, `irb` | `virtual` | none |
 | `Tunnel` | `virtual` | none |

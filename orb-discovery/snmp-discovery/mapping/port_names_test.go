@@ -474,6 +474,9 @@ func TestLagName(t *testing.T) {
 		// Not a LAG's name.
 		tc("Eth-Trunk1-mpls", "166", nil, "other"),
 		tc("Eth-Trunk1-mpls", "1", nil, "other"),
+		tc("Port-channel1-mpls", "6", mbps(1000), "1000base-t"),
+		tc("ae1-mpls", "53", nil, "virtual"),
+		tc("Bundle-Ether1-mpls", "1", nil, "other"),
 		{"customer A", "ae1.10", "6", mbps(1000), "1000base-t"},
 		tc("port1", "6", mbps(1000), "1000base-t"),
 		tc("bonding", "6", mbps(1000), "1000base-t"),
