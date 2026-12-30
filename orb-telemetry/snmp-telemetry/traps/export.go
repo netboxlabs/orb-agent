@@ -17,9 +17,25 @@ import (
 
 const (
 	receivedName  = "snmp.traps_received"
-	droppedName   = "snmp.traps_dropped"
+	droppedName   = metrics.TrapsDroppedName
 	datagramsName = "snmp.traps_datagrams"
+	// agentDroppedName counts the datagrams from a source no policy names.
+	// No policy's scope can carry them, so they are the agent's: the name
+	// has the prefix the agent's own series have, and the agent's OTLP
+	// bridge moves a series so named, from a scope that names no policy,
+	// under the agent's own resource, where the platform keeps it as the
+	// agent's. Its one reason is DropUnknownSource.
+	agentDroppedName = "orb_agent_snmp_traps_dropped_total"
 )
+
+// policyDropReasons are the reasons a datagram from a policy's device is
+// dropped for: every reason but DropUnknownSource, which is a datagram no
+// policy claims. Each policy's dropped series is written for every one of
+// them, from 0, so the first drop shows as an increase.
+var policyDropReasons = []DropReason{
+	DropOversized, DropMalformed, DropUnsupportedPDU, DropUnsupportedVersion, DropSeriesLimit,
+	DropV3Unauthenticated, DropV3NotInTimeWindow, DropNoTrapOID,
+}
 
 // maxSeries bounds the distinct received series the tally holds. A v1 or v2c
 // sender able to spoof a registered address can vary the source across a
@@ -112,6 +128,13 @@ type Tally struct {
 	received  map[receivedKey]*series
 	dropped   map[DropReason]int64
 	datagrams int64
+	// policyDropped is, per policy, the datagrams from its devices that
+	// were dropped, by reason (policyDropReasons). A policy has an entry
+	// only once it dropped one, and keeps it when it is withdrawn, so its
+	// counter does not start again below what it reported: the map grows
+	// with the policy names that ever dropped a datagram, as the
+	// provider's own cache of meters grows with every policy name.
+	policyDropped map[string]map[DropReason]int64
 	// withdrawn is every policy whose lease was released and not acquired
 	// again. A count for one of them is kept but stays dormant: a datagram
 	// past its registry lookup when the release happened must not bring
@@ -155,6 +178,7 @@ func NewTally(logger *slog.Logger) *Tally {
 		logger:        logger,
 		received:      make(map[receivedKey]*series),
 		dropped:       make(map[DropReason]int64),
+		policyDropped: make(map[string]map[DropReason]int64),
 		withdrawn:     make(map[string]struct{}),
 		polSeries:     make(map[string]int),
 		dormant:       make(map[receivedKey]struct{}),
@@ -202,6 +226,20 @@ func (a *Account) Datagram() { a.t.datagrams++ }
 
 // Dropped counts one drop in the transaction.
 func (a *Account) Dropped(r DropReason) { a.t.dropped[r]++ }
+
+// DroppedFor counts, in the transaction, one datagram dropped for r under
+// each of policies, the policies whose devices it came from. It is beside
+// the datagram's one drop (Dropped), not in place of it.
+func (a *Account) DroppedFor(r DropReason, policies ...string) {
+	for _, policy := range policies {
+		byReason := a.t.policyDropped[policy]
+		if byReason == nil {
+			byReason = make(map[DropReason]int64)
+			a.t.policyDropped[policy] = byReason
+		}
+		byReason[r]++
+	}
+}
 
 // Received counts one trap in the transaction and reports whether it was
 // counted, as Tally.Received does.
@@ -491,6 +529,11 @@ func (t *Tally) registerProcessLocked() {
 		t.logger.Error("Failed to create trap counter", "name", droppedName, "error", err)
 		return
 	}
+	agentDropped, err := m.Int64ObservableCounter(agentDroppedName, metric.WithDescription("SNMP trap datagrams from a source no policy names, which no policy's series can count"))
+	if err != nil {
+		t.logger.Error("Failed to create trap counter", "name", agentDroppedName, "error", err)
+		return
+	}
 	datagrams, err := m.Int64ObservableCounter(datagramsName, metric.WithDescription("SNMP trap datagrams read from the socket before any decision"))
 	if err != nil {
 		t.logger.Error("Failed to create trap counter", "name", datagramsName, "error", err)
@@ -502,9 +545,11 @@ func (t *Tally) registerProcessLocked() {
 		for r, n := range t.dropped {
 			o.ObserveInt64(dropped, n, metric.WithAttributes(attribute.String("reason", string(r))))
 		}
+		// From 0, so the first such datagram shows as an increase.
+		o.ObserveInt64(agentDropped, t.dropped[DropUnknownSource], metric.WithAttributes(attribute.String("reason", string(DropUnknownSource))))
 		o.ObserveInt64(datagrams, t.datagrams)
 		return nil
-	}, dropped, datagrams)
+	}, dropped, agentDropped, datagrams)
 	if err != nil {
 		t.logger.Error("Failed to register trap counter callback", "error", err)
 		return
@@ -527,8 +572,11 @@ func (t *Tally) registerPolicy(policy string) {
 // per policy. The callback observes only that policy's live series, with
 // the device attributes the polled series carry and the policy attributes the
 // series was counted under (SetAttributes), its own dimensions last so they
-// win. The scope names the policy, so no datapoint attribute does. It needs
-// regMu.
+// win. The scope names the policy, so no datapoint attribute does.
+//
+// The policy's traps_dropped is attached with it: the datagrams from the
+// policy's devices that were dropped, for each reason one can be
+// (policyDropReasons), from 0. It needs regMu.
 func (t *Tally) registerPolicyLocked(policy string) {
 	if _, ok := t.policyRegs[policy]; ok {
 		return
@@ -542,9 +590,17 @@ func (t *Tally) registerPolicyLocked(policy string) {
 		t.logger.Error("Failed to create trap counter", "name", receivedName, "error", err)
 		return
 	}
+	dropped, err := m.Int64ObservableCounter(droppedName, metric.WithDescription("SNMP trap datagrams from the policy's devices that produced no count, by reason"))
+	if err != nil {
+		t.logger.Error("Failed to create trap counter", "name", droppedName, "policy", policy, "error", err)
+		return
+	}
 	reg, err := m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 		t.mu.Lock()
 		defer t.mu.Unlock()
+		for _, r := range policyDropReasons {
+			o.ObserveInt64(dropped, t.policyDropped[policy][r], metric.WithAttributes(attribute.String("reason", string(r))))
+		}
 		for k, sr := range t.received {
 			if k.policy != policy || !sr.live {
 				continue
@@ -559,7 +615,7 @@ func (t *Tally) registerPolicyLocked(policy string) {
 			o.ObserveInt64(received, sr.n, metric.WithAttributes(attrs...))
 		}
 		return nil
-	}, received)
+	}, received, dropped)
 	if err != nil {
 		t.logger.Error("Failed to register trap counter callback", "error", err)
 		return
@@ -635,6 +691,12 @@ func (t *Tally) droppedCount(r DropReason) int64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.dropped[r]
+}
+
+func (t *Tally) policyDroppedCount(policy string, r DropReason) int64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.policyDropped[policy][r]
 }
 
 func (t *Tally) baselineCount() int {

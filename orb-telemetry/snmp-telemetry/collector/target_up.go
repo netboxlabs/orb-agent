@@ -154,20 +154,67 @@ func (c *MetricsCollector) noteTargetUp(ctx context.Context, key deviceKey, targ
 // give its callback back with theirs. The callback observes the points the
 // policy's polls left since the last collection, each once, and each
 // target's last success beside its point, on a gauge of its own.
+//
+// The policy's count of failed exports (metrics.ExportsFailedName) is
+// registered as the policy starts (RegisterPolicy), on its own: one that
+// could not be then is tried again here, at each of the policy's polls, and
+// does not keep target_up from being written.
 func (c *MetricsCollector) ensureTargetUp(policyName string) {
 	c.gaugeMu.Lock()
 	defer c.gaugeMu.Unlock()
 	if c.closed {
 		return
 	}
-	key := instrumentKey{policy: policyName, name: targetUpName}
-	if _, ok := c.instruments[key]; ok {
+	upKey := instrumentKey{policy: policyName, name: targetUpName}
+	failedKey := instrumentKey{policy: policyName, name: metrics.ExportsFailedName}
+	_, hasUp := c.instruments[upKey]
+	_, hasFailed := c.instruments[failedKey]
+	if hasUp && hasFailed {
 		return
 	}
 	m := metrics.PolicyMeter(policyName)
 	if m == nil {
 		return
 	}
+	if !hasUp {
+		c.registerTargetUp(m, upKey)
+	}
+	if !hasFailed {
+		c.registerExportsFailed(m, failedKey)
+	}
+}
+
+// RegisterPolicy registers policyName's count of failed exports
+// (metrics.ExportsFailedName) on the policy's meter, with the policy's other
+// instruments: ForgetPolicy and Close give its callback back with theirs. A
+// runner calls it as its policy starts, whether or not the policy polls. A
+// policy that only receives traps is never polled, so no poll would
+// register the counter for it (ensureTargetUp): the exports that carried
+// its trap counts and failed would be counted for it and never written.
+//
+// The counter is observed at every collection, from 0: a policy none of
+// whose exports failed has the series all the same, and an increase shows
+// as one. Called again for a policy that has it, it registers nothing.
+func (c *MetricsCollector) RegisterPolicy(policyName string) {
+	c.gaugeMu.Lock()
+	defer c.gaugeMu.Unlock()
+	if c.closed {
+		return
+	}
+	key := instrumentKey{policy: policyName, name: metrics.ExportsFailedName}
+	if _, has := c.instruments[key]; has {
+		return
+	}
+	if m := metrics.PolicyMeter(policyName); m != nil {
+		c.registerExportsFailed(m, key)
+	}
+}
+
+// registerTargetUp registers key's target_up and last success gauges on m,
+// the policy's meter, and records key once their callback is registered. It
+// needs gaugeMu.
+func (c *MetricsCollector) registerTargetUp(m metric.Meter, key instrumentKey) {
+	policyName := key.policy
 	g, err := m.Int64ObservableGauge(targetUpName,
 		metric.WithDescription("Whether the target's last poll collected from it: 1, or 0 with the reason it failed"))
 	if err != nil {
@@ -206,5 +253,29 @@ func (c *MetricsCollector) ensureTargetUp(policyName string) {
 		return
 	}
 	c.instruments[key] = g
+	c.registrations[policyName] = append(c.registrations[policyName], reg)
+}
+
+// registerExportsFailed registers key's count of failed exports on m, the
+// policy's meter, and records key once its callback is registered: a key
+// not recorded is tried again at the policy's next poll, when it polls. The instrument is
+// a counter, so it is recorded with no gauge. It needs gaugeMu.
+func (c *MetricsCollector) registerExportsFailed(m metric.Meter, key instrumentKey) {
+	policyName := key.policy
+	failed, err := m.Int64ObservableCounter(metrics.ExportsFailedName,
+		metric.WithDescription("Exports carrying the policy's values that failed after the OTLP exporter's retries, so the polls they carried were lost"))
+	if err != nil {
+		c.logger.Error("Failed to create observable counter", "name", metrics.ExportsFailedName, "policy", policyName, "error", err)
+		return
+	}
+	reg, err := m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		o.ObserveInt64(failed, metrics.ExportsFailed(policyName))
+		return nil
+	}, failed)
+	if err != nil {
+		c.logger.Error("Failed to register observable counter callback", "name", metrics.ExportsFailedName, "policy", policyName, "error", err)
+		return
+	}
+	c.instruments[key] = nil
 	c.registrations[policyName] = append(c.registrations[policyName], reg)
 }

@@ -89,6 +89,8 @@ func (g *gatedCollector) ProfileAttribute(string) (name, profile string, ok bool
 	return "", "", false
 }
 
+func (g *gatedCollector) RegisterPolicy(string) {}
+
 func (g *gatedCollector) ForgetPolicy(string) {
 	close(g.entered)
 	<-g.release

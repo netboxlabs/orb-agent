@@ -54,7 +54,7 @@ func TestTargetLastSuccess_MovesOnEachPollThatCollectsAndHoldsWhileTheTargetFail
 		assert.Equal(t, []exportedPoint{{value: step.want.Unix(), attrs: own}}, rm[lastSuccessSeries]["p"], "poll %d", poll)
 		require.Len(t, rm[upSeries]["p"], 1, "poll %d: beside its target_up", poll)
 		assert.Equal(t, step.answers, rm[upSeries]["p"][0].value == 1, "poll %d", poll)
-		assert.Empty(t, exportedAll(t, reader), "poll %d: exported once, as the poll's other values", poll)
+		assert.Empty(t, exportedValues(t, reader), "poll %d: exported once, as the poll's other values", poll)
 	}
 }
 
