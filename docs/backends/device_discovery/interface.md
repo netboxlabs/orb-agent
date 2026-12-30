@@ -90,7 +90,7 @@ defaults:
 - Patterns are **case-sensitive** regular expressions matched against the full interface name
 - A pattern matches anywhere in the name — use `^` to anchor to the start (e.g. `^tap` matches `tap0` but not `mytap0`)
 - When an interface is excluded, **all IP addresses assigned to it are also suppressed**
-- Its subinterfaces are still sent, without a parent. They are `virtual` if the device lists the excluded interface itself, not just an IP address on it. To leave them out as well, use a pattern that matches their names too (`^bond0(\.|$)` rather than `^bond0$`)
+- Its subinterfaces are still sent, without a parent. They are `virtual` if the device lists the excluded interface itself, not just an IP address on it. To leave them out as well, use a pattern that matches their names too (`^bond0([.:]|$)` rather than `^bond0$`)
 - The `override_defaults` field on a device replaces the global list wholesale (same behaviour as `interface_patterns`)
 
 ### Per-Device Override
@@ -119,6 +119,9 @@ When no user patterns are configured (or none match), the system automatically a
 
 **Cisco IOS/IOS-XE:**
 - `HundredGig*`, `Hu*` → `100gbase-x-qsfp28`
+- `FourHundredGig*`, `Fou*` → `400gbase-x-qsfpdd`
+- `TwoHundredGig*`, `TwoH*` → `200gbase-x-qsfp56`
+- `FiftyGig*`, `Fif*` → `50gbase-x-sfp56`
 - `FortyGig*`, `Fo*` → `40gbase-x-qsfpp`
 - `TenGig*`, `Te*` → `10gbase-x-sfpp`
 - `GigabitEthernet*`, `Gi*` → `1000base-t`
@@ -127,7 +130,7 @@ When no user patterns are configured (or none match), the system automatically a
 **Juniper:**
 - `ge-*` → `1000base-t` (Gigabit Ethernet)
 - `xe-*` → `10gbase-x-sfpp` (10 Gigabit Ethernet)
-- `et-*` → `40gbase-x-qsfpp` (40 Gigabit Ethernet)
+- `et-*` → `40gbase-x-qsfpp` (40 Gigabit Ethernet), except the lanes of a split port (`et-0/0/1:0`), which are typed by their speed
 - `ae*` → `lag` (Link Aggregation)
 - `lo*` → `virtual` (Loopback)
 

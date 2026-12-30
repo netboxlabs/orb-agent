@@ -665,21 +665,21 @@ def test_build_interface_entities_excludes_ip_only_interface(sample_diode_device
 
 
 @pytest.mark.parametrize(
-    "lane",
+    ("lane", "if_type"),
     [
-        "1/1/49:1",
-        "1/2:8",
-        "Ethernet 0/54:1",
-        "ethernet1/1/5:4",
-        "10GigabitEthernet1/2/4:3",
-        "Twenty-FiveGigE1/2/0/25:1",
-        "10GE1/0/1:2",
-        "et-0/0/48:0",
-        "xe-0/0/48:0",
-        "ge-0/0/48:0",
+        ("1/1/49:1", "10gbase-x-sfpp"),
+        ("1/2:8", "10gbase-x-sfpp"),
+        ("Ethernet 0/54:1", "10gbase-x-sfpp"),
+        ("ethernet1/1/5:4", "10gbase-x-sfpp"),
+        ("10GigabitEthernet1/2/4:3", "10gbase-x-sfpp"),
+        ("Twenty-FiveGigE1/2/0/25:1", "25gbase-x-sfp28"),
+        ("10GE1/0/1:2", "10gbase-x-sfpp"),
+        ("et-0/0/48:0", "10gbase-x-sfpp"),
+        ("xe-0/0/48:0", "10gbase-x-sfpp"),
+        ("ge-0/0/48:0", "1000base-t"),
     ],
 )
-def test_build_interface_entities_lane_of_split_port_is_a_port(sample_diode_device, lane):
+def test_build_interface_entities_lane_of_split_port_is_a_port(sample_diode_device, lane, if_type):
     """A lane is typed like any port and sent without a parent, though the device lists the port it was split from."""
     port = lane.rpartition(":")[0]
     info = {"is_enabled": True, "mtu": 1500, "speed": 10000, "mac_address": "", "description": ""}
@@ -691,7 +691,7 @@ def test_build_interface_entities_lane_of_split_port_is_a_port(sample_diode_devi
 
     sent = build(Defaults())
     assert sent[port].type != "virtual"
-    assert sent[lane].type == sent[port].type
+    assert sent[lane].type == if_type
     assert not sent[lane].HasField("parent")
     for name in (port, lane):
         unit = sent[f"{name}.0"]
@@ -703,14 +703,29 @@ def test_build_interface_entities_lane_of_split_port_is_a_port(sample_diode_devi
     assert without_port[lane].type == sent[lane].type
 
 
-def test_build_interface_entities_lane_is_typed_by_its_own_speed(sample_diode_device):
-    """A lane is slower than the port it was split from, and has the type of its own speed."""
-    info = {"is_enabled": True, "mtu": 1500, "mac_address": "", "description": ""}
-    interfaces = {"1/1/49": {**info, "speed": 100000}, "1/1/49:1": {**info, "speed": 25000}}
+@pytest.mark.parametrize(
+    ("name", "speed", "if_type"),
+    [
+        ("1/1/49", 100000, "100gbase-x-qsfp28"),
+        ("1/1/49:1", 25000, "25gbase-x-sfp28"),
+        ("et-0/0/1:0", 25000.0, "25gbase-x-sfp28"),
+        ("et-0/0/1:0", 100000.0, "100gbase-x-qsfp28"),
+        ("et-0/0/1:0", -1.0, "other"),  # the name states no rate, so there is nothing to go by
+        ("et-0/0/1", -1.0, "40gbase-x-qsfpp"),
+        # The name of these lanes states what they can run at, whatever the link runs at.
+        ("xe-0/0/48:0", 1000.0, "10gbase-x-sfpp"),
+        ("Twenty-FiveGigE1/0/25:1", 10000.0, "25gbase-x-sfp28"),
+        ("FiftyGigE1/0/25:1", -1.0, "50gbase-x-sfp56"),
+        ("TwoHundredGigE1/0/25:1", -1.0, "200gbase-x-qsfp56"),
+    ],
+)
+def test_build_interface_entities_lane_is_typed_by_its_own_rate(sample_diode_device, name, speed, if_type):
+    """A lane has the type of its own speed, or of the rate its name states, not that of the port it was split from."""
+    info = {"is_enabled": True, "mtu": 1500, "speed": speed, "mac_address": "", "description": ""}
+    interfaces = {name.partition(":")[0]: {**info, "speed": 400000.0}, name: info}
     entities = build_interface_entities(sample_diode_device, interfaces, {}, Defaults())
 
-    types = {e.interface.name: e.interface.type for e in entities if e.HasField("interface")}
-    assert types == {"1/1/49": "100gbase-x-qsfp28", "1/1/49:1": "25gbase-x-sfp28"}
+    assert {e.interface.name: e.interface.type for e in entities if e.HasField("interface")}[name] == if_type
 
 
 @pytest.mark.parametrize(
@@ -726,13 +741,16 @@ def test_build_interface_entities_lane_is_typed_by_its_own_speed(sample_diode_de
         "GPON0/2:9",  # a subscriber on a fibre port
     ],
 )
-def test_build_interface_entities_other_names_with_a_colon_are_subinterfaces(sample_diode_device, name):
-    """A name with a colon that is not the lane of a split port stays a subinterface."""
+@pytest.mark.parametrize("only_address", [False, True])
+def test_build_interface_entities_other_names_with_a_colon_are_subinterfaces(sample_diode_device, name, only_address):
+    """A name with a colon that is not the lane of a split port stays a subinterface, also when only its IP address is known."""
     parent = name.rpartition(":")[0]
     info = {"is_enabled": True, "mtu": 1500, "speed": 1000, "mac_address": "", "description": ""}
+    interfaces = {parent: info} if only_address else {parent: info, name: info}
+    interfaces_ip = {name: {"ipv4": {"192.0.2.1": {"prefix_length": 24}}, "ipv6": {}}} if only_address else {}
 
     def build(defaults):
-        entities = build_interface_entities(sample_diode_device, {parent: info, name: info}, {}, defaults)
+        entities = build_interface_entities(sample_diode_device, interfaces, interfaces_ip, defaults)
         return {e.interface.name: e.interface for e in entities if e.HasField("interface")}
 
     sent = build(Defaults())

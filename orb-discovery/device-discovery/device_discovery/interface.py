@@ -907,7 +907,7 @@ def build_interface_entities(
     interface_entities: dict[str, Interface] = {}
     entities: list[Entity] = []
     defined_interface_names = set(interfaces.keys())
-    excluded_interface_names = {name for name in interfaces if name and is_excluded(name)}
+    excluded_interface_names = {name for name in interfaces if is_excluded(name)}
 
     def interface_sort_key(name: str) -> tuple[int, str]:
         separator_score = name.count(".") + name.count(":")

@@ -9,6 +9,10 @@ from device_discovery.policy.models import InterfacePattern
 DEFAULT_INTERFACE_PATTERNS = [
     # Cisco IOS/IOS-XE - High-Speed Interfaces
     InterfacePattern(match=r"^(HundredGig|Hu)\S+", type="100gbase-x-qsfp28"),
+    # Before Fo, Tw and Fi, which match these names too.
+    InterfacePattern(match=r"^(FourHundredGig|Fou)\S+", type="400gbase-x-qsfpdd"),
+    InterfacePattern(match=r"^(TwoHundredGig|TwoH)\S+", type="200gbase-x-qsfp56"),
+    InterfacePattern(match=r"^(FiftyGig|Fif)\S+", type="50gbase-x-sfp56"),
     InterfacePattern(match=r"^(FortyGig|Fo)\S+", type="40gbase-x-qsfpp"),
     InterfacePattern(match=r"^(TwentyFiveGig|Twe)\S+", type="25gbase-x-sfp28"),
     InterfacePattern(match=r"^(TenGig|Te)\S+", type="10gbase-x-sfpp"),
@@ -18,7 +22,8 @@ DEFAULT_INTERFACE_PATTERNS = [
     InterfacePattern(match=r"^(GigabitEthernet|Gi)\d+", type="1000base-t"),
     InterfacePattern(match=r"^(FastEthernet|Fa)\d+", type="100base-tx"),
     # Juniper JunOS - Physical Interfaces
-    InterfacePattern(match=r"^et-\d+/\d+/\d+", type="40gbase-x-qsfpp"),
+    # The name states no rate. That of a lane ("et-0/0/1:0") is left to its speed.
+    InterfacePattern(match=r"^et-\d+/\d+/\d+$", type="40gbase-x-qsfpp"),
     InterfacePattern(match=r"^xe-\d+/\d+/\d+", type="10gbase-x-sfpp"),
     InterfacePattern(match=r"^ge-\d+/\d+/\d+", type="1000base-t"),
     # Nokia SR OS

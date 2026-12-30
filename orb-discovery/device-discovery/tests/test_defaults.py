@@ -21,6 +21,15 @@ def test_builtin_cisco_patterns():
     assert match_interface_type("Fa0/1", DEFAULT_INTERFACE_PATTERNS) == "100base-tx"
     assert match_interface_type("FortyGigE1/0/1", DEFAULT_INTERFACE_PATTERNS) == "40gbase-x-qsfpp"
     assert match_interface_type("HundredGigE1/0/1", DEFAULT_INTERFACE_PATTERNS) == "100gbase-x-qsfp28"
+    # These start like the short names of 5G, 2.5G and 40G ports (Fi, Tw, Fo).
+    for name in ("FiftyGigE1/0/1", "Fif1/0/1"):
+        assert match_interface_type(name, DEFAULT_INTERFACE_PATTERNS) == "50gbase-x-sfp56"
+    for name in ("TwoHundredGigE1/0/1", "TwoH1/0/1"):
+        assert match_interface_type(name, DEFAULT_INTERFACE_PATTERNS) == "200gbase-x-qsfp56"
+    for name in ("FourHundredGigE1/0/1", "Fou1/0/1"):
+        assert match_interface_type(name, DEFAULT_INTERFACE_PATTERNS) == "400gbase-x-qsfpdd"
+    assert match_interface_type("FiveGigabitEthernet1/0/1", DEFAULT_INTERFACE_PATTERNS) == "5gbase-t"
+    assert match_interface_type("TwoGigabitEthernet1/0/1", DEFAULT_INTERFACE_PATTERNS) == "2.5gbase-t"
 
 
 def test_builtin_juniper_patterns():
@@ -116,7 +125,7 @@ def test_pattern_merging_with_user_patterns():
     # Built-in patterns should follow
     assert len(merged) > 1
     # Verify a built-in pattern is present
-    builtin_matches = [p for p in merged if p.match == r"^et-\d+/\d+/\d+"]
+    builtin_matches = [p for p in merged if p.match == r"^et-\d+/\d+/\d+$"]
     assert len(builtin_matches) == 1
 
 
