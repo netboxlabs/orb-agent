@@ -1,0 +1,26 @@
+{
+  "default": {
+    "interfaces": {
+      "interface": {}
+    },
+    "name": "default",
+    "state": {
+      "route_distinguisher": ""
+    },
+    "type": "DEFAULT_INSTANCE"
+  },
+  "red": {
+    "interfaces": {
+      "interface": {
+        "swp1": {},
+        "vrrp4-3-1": {},
+        "vrrp6-3-1": {}
+      }
+    },
+    "name": "red",
+    "state": {
+      "route_distinguisher": ""
+    },
+    "type": "L3VRF"
+  }
+}

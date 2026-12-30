@@ -1,0 +1,8 @@
+1: swp1: <NO-CARRIER,BROADCAST,MULTICAST,SLAVE,UP> mtu 9216 qdisc pfifo_fast master bond1 state DOWN mode DEFAULT group default qlen 1000 protodown on
+    link/ether 00:00:5e:00:53:01 brd ff:ff:ff:ff:ff:ff
+2: bond1: <NO-CARRIER,BROADCAST,MULTICAST,MASTER,UP> mtu 9216 qdisc noqueue state DOWN mode DEFAULT group default qlen 1000 protodown on
+    link/ether 00:00:5e:00:53:01 brd ff:ff:ff:ff:ff:ff
+3: bond1.100@bond1: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 9216 qdisc noqueue state LOWERLAYERDOWN mode DEFAULT group default qlen 1000
+    link/ether 00:00:5e:00:53:01 brd ff:ff:ff:ff:ff:ff
+4: bond2: <NO-CARRIER,BROADCAST,MULTICAST,MASTER,UP> mtu 9216 qdisc noqueue state DOWN mode DEFAULT group default qlen 1000
+    link/ether 00:00:5e:00:53:02 brd ff:ff:ff:ff:ff:ff protodown on protodown_reason <mlag>

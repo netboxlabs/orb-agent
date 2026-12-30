@@ -1,0 +1,15 @@
+{
+  "hostname": "leaf01",
+  "vendor": "NVIDIA",
+  "model": "SN2410M",
+  "os_version": "Cumulus Linux 5.7.0",
+  "serial_number": "MT2123X07890A",
+  "uptime": 864523.42,
+  "fqdn": "Unknown",
+  "interface_list": [
+    "swp1",
+    "bond1",
+    "bond1.100",
+    "bond2"
+  ]
+}

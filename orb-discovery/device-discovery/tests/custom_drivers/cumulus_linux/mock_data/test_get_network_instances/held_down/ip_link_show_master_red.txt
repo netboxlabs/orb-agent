@@ -1,0 +1,6 @@
+1: swp1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc pfifo_fast master red state UP mode DEFAULT group default qlen 1000
+    link/ether 00:00:5e:00:53:01 brd ff:ff:ff:ff:ff:ff
+2: vrrp4-3-1@vlan10: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 9216 qdisc noqueue master red state DOWN mode DEFAULT group default qlen 1000 protodown on
+    link/ether 00:00:5e:00:53:02 brd ff:ff:ff:ff:ff:ff
+3: vrrp6-3-1@vlan10: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 9216 qdisc noqueue master red state DOWN mode DEFAULT group default qlen 1000
+    link/ether 00:00:5e:00:53:03 brd ff:ff:ff:ff:ff:ff protodown on protodown_reason <vrrp>

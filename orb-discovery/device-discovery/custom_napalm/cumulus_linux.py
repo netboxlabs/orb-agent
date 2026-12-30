@@ -215,6 +215,20 @@ def _strip_link_decoration(name: str) -> str:
     return m.group("name") if m else name
 
 
+# MLAG can hold a bond, its member ports or a VXLAN interface down, for example
+# when the peer link fails. VRRP does it on a backup router, to the interfaces
+# with its addresses. ``ip`` then ends the interface's first or second line with
+# ``protodown on`` (newer releases add ``protodown_reason <mlag>``).
+# ntc-templates drops such an interface from ``ip link show``. In ``ip address
+# show`` it rejects the whole output when the words are on the first line.
+_PROTODOWN_RE = re.compile(r"^(\d+: .*?|\s+link/.*?)\s+protodown on\b.*$", re.MULTILINE)
+
+
+def _parse_ip_output(command: str, output: str) -> list[dict]:
+    """Parse the output of ``ip link show`` or ``ip address show``, interfaces held down included."""
+    return parse_output(platform="linux", command=command, data=_PROTODOWN_RE.sub(r"\1", output))
+
+
 class CumulusDriver(_napalm_base.NetworkDriver):
     """Cumulus Linux NAPALM driver (read-only subset for device-discovery)."""
 
@@ -295,7 +309,7 @@ class CumulusDriver(_napalm_base.NetworkDriver):
 
         link_out = self.device.send_command("ip link show")
         try:
-            parsed_links = parse_output(platform="linux", command="ip link show", data=link_out)
+            parsed_links = _parse_ip_output("ip link show", link_out)
             # Strip the kernel ``@<parent>`` decoration so interface_list
             # matches the canonical keys emitted by get_interfaces() /
             # get_interfaces_ip(). Without this, sub-interfaces would
@@ -324,7 +338,7 @@ class CumulusDriver(_napalm_base.NetworkDriver):
         """Return interface details keyed by interface name (speed is reported as -1.0, not exposed by `ip link show`)."""
         link_out = self.device.send_command("ip link show")
         try:
-            parsed = parse_output(platform="linux", command="ip link show", data=link_out)
+            parsed = _parse_ip_output("ip link show", link_out)
         except Exception:
             logger.debug("Failed to parse 'ip link show'", exc_info=True)
             return {}
@@ -383,7 +397,7 @@ class CumulusDriver(_napalm_base.NetworkDriver):
         """Return IPv4/IPv6 addresses per interface, parsed from `ip address show` via ntc-templates."""
         addr_out = self.device.send_command("ip address show")
         try:
-            parsed = parse_output(platform="linux", command="ip address show", data=addr_out)
+            parsed = _parse_ip_output("ip address show", addr_out)
         except Exception:
             logger.debug("Failed to parse 'ip address show'", exc_info=True)
             return {}
@@ -552,9 +566,7 @@ class CumulusDriver(_napalm_base.NetworkDriver):
             link_raw = self.device.send_command(f"ip link show master {vrf_name}")
             if link_raw and link_raw.strip():
                 try:
-                    link_rows = parse_output(
-                        platform="linux", command="ip link show", data=link_raw
-                    )
+                    link_rows = _parse_ip_output("ip link show", link_raw)
                 except Exception:
                     logger.warning(
                         "Cumulus ip link show master %s parse failed",
