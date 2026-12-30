@@ -113,13 +113,18 @@ func registerPolicyHealth(m metric.Meter, policyName string) (metric.Registratio
 	}, observed...)
 }
 
+// StartPolicy registers the policy's health counters before any targets are admitted.
+func (c *Collector) StartPolicy(policyName string) {
+	c.ensurePolicyHealth(policyName)
+}
+
 // ensurePolicyHealth has the counters about the backend itself that
 // policyName's scope carries registered while this collector serves the
 // policy (registerPolicyHealth). They are on the policy's meter, so the
 // platform files them with the policy's other series, and each is written at
 // every collection from 0, so a policy with nothing to report still has its
 // series. A collector built before the meter exists holds nothing, so the
-// first target that arrives with a meter takes the hold.
+// next target that arrives with a meter takes the hold.
 //
 // The counts are the metrics package's, by policy name, and outlive the
 // registration: a policy applied again under its name goes on from where it
