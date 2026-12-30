@@ -5,7 +5,8 @@ Custom PAN-OS SSH NAPALM driver.
 Implements only the methods used by device-discovery:
   get_facts, get_interfaces, get_interfaces_ip, get_config, get_vlans.
 
-Uses ntc-templates 9.x for structured parsing.
+Uses ntc-templates 9.x for structured parsing, except for "show interface
+logical": its template skips a row whose zone or router name has a space.
 """
 
 import ipaddress
@@ -468,6 +469,8 @@ def _parse_logical_interfaces(text: str) -> tuple[list[_LogicalInterface], int |
 class PANOSSHDriver(_napalm_base.NetworkDriver):
     """PAN-OS NAPALM driver using SSH CLI + ntc-templates (read-only subset for device-discovery)."""
 
+    _logical_rows: list[_LogicalInterface] | None = None
+
     def __init__(self, hostname, username, password, timeout=60, optional_args=None):
         """Initialize the driver."""
         self.hostname = hostname
@@ -501,6 +504,24 @@ class PANOSSHDriver(_napalm_base.NetworkDriver):
             return {"is_alive": self.device.remote_conn.transport.is_active()}
         except (EOFError, OSError, AttributeError):
             return {"is_alive": False}
+
+    def _logical_interfaces(self) -> list[_LogicalInterface]:
+        """
+        Return the rows of "show interface logical", read once per driver.
+
+        The runner opens one driver per run, so the getters share the reply and
+        a warning about missing rows is logged once.
+        """
+        if self._logical_rows is None:
+            rows, count = _parse_logical_interfaces(self.device.send_command("show interface logical"))
+            if count is not None and len(rows) < count:
+                logger.warning(
+                    "paloalto_panos_ssh: read %d of the %d logical interfaces the firewall lists; "
+                    "the others are missing from this run",
+                    len(rows), count,
+                )
+            self._logical_rows = rows
+        return self._logical_rows
 
     # ------------------------------------------------------------------
     # NAPALM getters
@@ -584,21 +605,9 @@ class PANOSSHDriver(_napalm_base.NetworkDriver):
         # sub-interfaces share the parent NIC's MAC and follow the parent's
         # link state, so use parent values as the sane default when the
         # logical output doesn't expose per-sub MAC / speed.
-        logical_out = self.device.send_command("show interface logical")
-        try:
-            logical_parsed = parse_output(
-                platform="paloalto_panos", command="show interface logical", data=logical_out
-            )
-        except Exception:
-            # Don't silently swallow — template drift would otherwise drop
-            # every sub-interface without surfacing the cause. DEBUG keeps
-            # the warning floor low for installs that genuinely return
-            # empty / unparseable logical output.
-            logger.debug("Failed to parse 'show interface logical' output", exc_info=True)
-            logical_parsed = []
-        for row in logical_parsed:
-            intf = row.get("interface", "")
-            if not intf or "." not in intf or intf in interfaces:
+        for row in self._logical_interfaces():
+            intf = row.name
+            if "." not in intf or intf in interfaces:
                 continue
             parent_name = intf.split(".", 1)[0]
             if parent_name not in interfaces:
@@ -637,22 +646,12 @@ class PANOSSHDriver(_napalm_base.NetworkDriver):
         interfaces_ip: dict = {}
 
         # Logical interfaces (data-plane IPs)
-        logical_out = self.device.send_command("show interface logical")
-        parsed = parse_output(
-            platform="paloalto_panos", command="show interface logical", data=logical_out
-        )
-        for row in parsed:
-            intf = row.get("interface", "")
-            ip_raw = row.get("ip_address", "")
-            if not intf or not ip_raw or ip_raw in ("N/A", "unknown", ""):
-                continue
-            try:
-                ip, prefix = ip_raw.split("/")
-                interfaces_ip.setdefault(intf, {}).setdefault("ipv4", {})[ip] = {
+        for row in self._logical_interfaces():
+            for address in row.addresses:
+                ip, prefix = address.split("/")
+                interfaces_ip.setdefault(row.name, {}).setdefault("ipv4", {})[ip] = {
                     "prefix_length": int(prefix)
                 }
-            except (ValueError, AttributeError):
-                continue
 
         # Management interface — PAN-OS exposes the mgmt-plane IP via
         # `show system info`, NOT `show interface management` (whose
@@ -730,24 +729,10 @@ class PANOSSHDriver(_napalm_base.NetworkDriver):
                 "interfaces": {"interface": {}},
             },
         }
-        logical_out = self.device.send_command("show interface logical")
-        rows: list[dict] = []
-        if logical_out and logical_out.strip():
-            try:
-                rows = parse_output(
-                    platform="paloalto_panos",
-                    command="show interface logical",
-                    data=logical_out,
-                )
-            except Exception:
-                logger.warning(
-                    "PAN-OS show interface logical parse failed", exc_info=True
-                )
-        for row in rows:
-            ifname = (row.get("interface") or "").strip()
-            vr_name = _panos_ssh_vr_from_fwd(row.get("forwarding"))
+        for row in self._logical_interfaces():
+            vr_name = _panos_ssh_vr_from_fwd(row.forwarding)
             # The factory "default" VR is the seeded DEFAULT_INSTANCE.
-            if not ifname or not vr_name or vr_name == "default":
+            if not vr_name or vr_name == "default":
                 continue
             instances.setdefault(
                 vr_name,
@@ -757,7 +742,7 @@ class PANOSSHDriver(_napalm_base.NetworkDriver):
                     "state": {"route_distinguisher": ""},
                     "interfaces": {"interface": {}},
                 },
-            )["interfaces"]["interface"][ifname] = {}
+            )["interfaces"]["interface"][row.name] = {}
         if name:
             return {name: instances[name]} if name in instances else {}
         return instances

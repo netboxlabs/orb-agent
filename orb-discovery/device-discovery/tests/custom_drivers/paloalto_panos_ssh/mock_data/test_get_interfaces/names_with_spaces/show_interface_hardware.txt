@@ -1,0 +1,9 @@
+total configured hardware interfaces: 5
+
+name                    id    speed/duplex/state            mac address
+--------------------------------------------------------------------------------
+ethernet1/1             16    1000/full/up                  02:00:00:00:01:01
+ethernet1/8             23    1000/full/up                  02:00:00:00:01:08
+hsci                    8     10000/full/up                 02:00:00:00:01:09
+vlan                    1     [n/a]/[n/a]/up                02:00:00:00:01:0a
+loopback                3     [n/a]/[n/a]/up                02:00:00:00:01:0b

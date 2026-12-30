@@ -327,3 +327,75 @@ def test_parse_logical_interfaces_is_fast_on_a_long_line(filler):
     start = time.perf_counter()
     _parse_logical_interfaces(f"ethernet1/1 16 1 {filler}x y")
     assert time.perf_counter() - start < 1
+
+
+class _RecordingDevice(FakeCLIDevice):
+    """A fake SSH session that notes each command, and can fail or answer some itself."""
+
+    def __init__(self, mock_dir, replies=None):
+        super().__init__(mock_dir)
+        self.commands = []
+        self._replies = replies or {}
+
+    def send_command(self, command, **kwargs):
+        """Return the canned reply for *command*, raise it if it is an error, else read the mock file."""
+        self.commands.append(command)
+        reply = self._replies.get(command)
+        if isinstance(reply, Exception):
+            raise reply
+        return super().send_command(command, **kwargs) if reply is None else reply
+
+
+def _ssh_driver(method, scenario="names_with_spaces", replies=None):
+    """Return an SSH driver on a mock scenario, without opening a session."""
+    driver = object.__new__(PANOSSHDriver)
+    driver.device = _RecordingDevice(Path(__file__).parent / "mock_data" / method / scenario, replies)
+    return driver
+
+
+def _warnings(caplog):
+    return [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+
+
+_TWO_ROWS = (
+    "ethernet1/1      16   1  trust  vr:default  0    192.0.2.1/28\n"
+    "ethernet1/1.100  256  1  trust  vr:default  100  192.0.2.17/28\n"
+)
+
+
+def _run_logical_getters(logical):
+    """Call every getter that needs the logical table, as one run does."""
+    driver = _ssh_driver("test_get_interfaces", replies={"show interface logical": logical})
+    driver.get_interfaces()
+    driver.get_interfaces_ip()
+    driver.get_network_instances()
+    return driver
+
+
+def test_warns_once_when_rows_are_missing(caplog):
+    """Rows the driver cannot read are reported once per run, not once per getter."""
+    _run_logical_getters("total configured logical interfaces: 3\n" + _TWO_ROWS + "a row nobody can read\n")
+    assert [w for w in _warnings(caplog) if "logical interfaces" in w] == [
+        "paloalto_panos_ssh: read 2 of the 3 logical interfaces the firewall lists; the others are missing from this run"
+    ]
+
+
+@pytest.mark.parametrize("header", ["total configured logical interfaces: 2\n", ""])
+def test_does_not_warn_when_no_row_is_missing(caplog, header):
+    """No warning when every row was read, or when the firewall gives no count."""
+    _run_logical_getters(header + _TWO_ROWS)
+    assert [w for w in _warnings(caplog) if "logical interfaces" in w] == []
+
+
+def test_reads_the_logical_table_once_per_run():
+    """The getters share one read of the table."""
+    assert _run_logical_getters(_TWO_ROWS).device.commands.count("show interface logical") == 1
+
+
+def test_a_failed_read_of_the_logical_table_is_not_kept():
+    """After an error the next getter asks again."""
+    driver = _ssh_driver("test_get_interfaces_ip", replies={"show interface logical": OSError("timed out")})
+    with pytest.raises(OSError, match="timed out"):
+        driver.get_interfaces_ip()
+    driver.device = FakeCLIDevice(Path(__file__).parent / "mock_data" / "test_get_interfaces_ip" / "names_with_spaces")
+    assert "ethernet1/1.100" in driver.get_interfaces_ip()
