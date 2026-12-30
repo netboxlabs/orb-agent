@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/sdk/instrumentation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -63,6 +64,54 @@ func collection(process bool, policies ...string) *metricdata.ResourceMetrics {
 		rm.ScopeMetrics = append(rm.ScopeMetrics, scope(attribute.String(PolicyNameAttribute, p)))
 	}
 	return rm
+}
+
+// ownCounters is what one collection holds once a policy runs and nothing of
+// its is due: the policy's scope with the backend's own counters about it and
+// no value of the policy's.
+func ownCounters(policy string) *metricdata.ResourceMetrics {
+	sum := metricdata.Sum[int64]{DataPoints: []metricdata.DataPoint[int64]{{Value: 0}}, IsMonotonic: true, Temporality: metricdata.CumulativeTemporality}
+	var held []metricdata.Metrics
+	for name := range policyCounters {
+		held = append(held, metricdata.Metrics{Name: name, Data: sum})
+	}
+	return &metricdata.ResourceMetrics{ScopeMetrics: []metricdata.ScopeMetrics{{
+		Scope:   instrumentation.Scope{Name: scopeName, Attributes: attribute.NewSet(attribute.String(PolicyNameAttribute, policy))},
+		Metrics: held,
+	}}}
+}
+
+// A policy's scope carries the backend's own counters about it at every
+// collection. Alone they are no update, so they wait for the idle bound as the
+// process's own series do; beside a value of the policy's they leave with it.
+func TestPollExporter_HoldsBackAPolicysOwnCountersUntilTheIdleInterval(t *testing.T) {
+	e, next, now := clockedPollExporter()
+	ctx := context.Background()
+
+	require.NoError(t, e.Export(ctx, collection(false, "core")))
+	require.Equal(t, 1, next.exports)
+	*now = now.Add(10 * time.Second)
+	require.NoError(t, e.Export(ctx, ownCounters("core")))
+	assert.Equal(t, 1, next.exports, "the policy's own counters alone are held back")
+
+	with := ownCounters("core")
+	with.ScopeMetrics[0].Metrics = append(with.ScopeMetrics[0].Metrics, collection(false, "core").ScopeMetrics[0].Metrics...)
+	require.NoError(t, e.Export(ctx, with))
+	assert.Equal(t, 2, next.exports, "a value of the policy's beside them is sent")
+
+	*now = now.Add(IdleExportInterval)
+	require.NoError(t, e.Export(ctx, ownCounters("core")))
+	assert.Equal(t, 3, next.exports, "and alone they leave once the idle interval has passed")
+}
+
+// The five counters the collector registers on a policy's meter are the ones
+// held back, under the names the exporter writes.
+func TestPolicyCountersAreTheFiveTheCollectorRegisters(t *testing.T) {
+	want := map[string]struct{}{}
+	for _, name := range []string{Reconnects, UpdatesDropped, ModeFallbacks, ProfileFallbacks, ExportsFailed} {
+		want["gnmi."+name] = struct{}{}
+	}
+	assert.Equal(t, want, policyCounters)
 }
 
 // Every collection that carries a policy's series holds an update, so it is
@@ -241,10 +290,11 @@ func TestShutdown_SendsTheFinalCollection(t *testing.T) {
 	assert.Equal(t, int64(2), sumOf(t, receive(t, srv), "gnmi.test.final"), "the final total left with the shutdown")
 }
 
-// An export the collector refuses for good is counted, and the count leaves
-// with the next export that gets through: the update it carried is lost, and
-// this is where that shows.
-func TestSetupMetricsExport_CountsAnExportThatFailed(t *testing.T) {
+// An export the collector refuses for good is counted for each policy whose
+// values it carried: the updates it carried are lost, and this is where that
+// shows. A policy whose scope held only the backend's own counters about it
+// lost nothing, and neither did the process's scope.
+func TestSetupMetricsExport_CountsAnExportThatFailedForEachPolicyItCarried(t *testing.T) {
 	ResetMeter()
 	t.Cleanup(ResetMeter)
 	addr, srv := startOTLPServer(t)
@@ -253,14 +303,28 @@ func TestSetupMetricsExport_CountsAnExportThatFailed(t *testing.T) {
 	t.Cleanup(func() { _ = Shutdown(context.Background()) })
 	ctx := context.Background()
 
-	g, err := PolicyMeter("core").Float64Gauge("gnmi.cpu")
+	gauge := func(policy string) metric.Float64Gauge {
+		g, err := PolicyMeter(policy).Float64Gauge("gnmi.cpu")
+		require.NoError(t, err)
+		return g
+	}
+	core, edge := gauge("core"), gauge("edge")
+	own, err := PolicyMeter("idle").Int64Counter("gnmi." + Reconnects)
 	require.NoError(t, err)
-	g.Record(ctx, 7)
-	require.Error(t, meterProvider.ForceFlush(ctx), "the collector refused the update's export")
+	GetNotifications().Add(ctx, 1)
+	core.Record(ctx, 7)
+	edge.Record(ctx, 7)
+	own.Add(ctx, 1)
+	require.Error(t, meterProvider.ForceFlush(ctx), "the collector refused the updates' export")
+	assert.Equal(t, int64(1), Counted("core", ExportsFailed))
+	assert.Equal(t, int64(1), Counted("edge", ExportsFailed), "the export carried both policies, so it counts for each")
+	assert.Zero(t, Counted("idle", ExportsFailed), "a scope with only the policy's own counters carried none of its values")
+	assert.Zero(t, Counted("", ExportsFailed), "the process's scope is no policy's")
 
-	g.Record(ctx, 8)
+	core.Record(ctx, 8)
 	require.NoError(t, meterProvider.ForceFlush(ctx))
-	assert.Equal(t, int64(1), sumOf(t, receive(t, srv), "gnmi.exports_failed_total"))
+	assert.Equal(t, int64(1), Counted("core", ExportsFailed), "an export that got through adds nothing")
+	assert.Equal(t, int64(1), Counted("edge", ExportsFailed))
 }
 
 // An export the collector takes in part, an OTLP partial success, is not a
@@ -288,7 +352,7 @@ func TestSetupMetricsExport_DoesNotCountAPartialSuccess(t *testing.T) {
 
 	g.Record(ctx, 10)
 	require.NoError(t, meterProvider.ForceFlush(ctx))
-	assert.Equal(t, int64(1), sumOf(t, receive(t, srv), "gnmi.exports_failed_total"), "only the refused export")
+	assert.Equal(t, int64(1), Counted("core", ExportsFailed), "only the refused export")
 }
 
 // Only an error made of partial-success answers alone is one: wrapped or

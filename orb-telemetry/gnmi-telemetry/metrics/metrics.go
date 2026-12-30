@@ -381,7 +381,7 @@ func PolicyMeter(policyName string) metric.Meter {
 // ResetMeter resets the meter to nil for testing purposes. The instrument
 // caches are cleared with it: an instrument is bound to the meter that created
 // it, so a cached one handed out after a reset would still write to the
-// previous test's provider.
+// previous test's provider. Every policy's counts go with them.
 func ResetMeter() {
 	cacheLock.Lock()
 	defer cacheLock.Unlock()
@@ -391,6 +391,9 @@ func ResetMeter() {
 	upDownCounterCache = map[string]metric.Int64UpDownCounter{}
 	histogramCache = map[string]metric.Float64Histogram{}
 	gaugeCache = map[string]metric.Int64Gauge{}
+	policyCounts.Lock()
+	policyCounts.n = map[policyCount]int64{}
+	policyCounts.Unlock()
 }
 
 // SetMeterProviderForTest installs a provider without an exporter, for tests
