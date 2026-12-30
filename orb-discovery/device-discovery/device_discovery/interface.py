@@ -266,6 +266,7 @@ def translate_interface(
     interface_info: dict,
     defaults: Defaults,
     parent: Interface | None = None,
+    parent_excluded: bool = False,
 ) -> Interface:
     """
     Translate interface information from NAPALM format to Diode SDK Interface entity.
@@ -277,6 +278,8 @@ def translate_interface(
         interface_info (dict): Dictionary containing interface information.
         defaults (Defaults): Default configuration.
         parent (Interface | None): Parent interface, if any.
+        parent_excluded (bool): The policy excludes the parent, so the interface
+            is a subinterface without a reference to it.
 
     Returns:
     -------
@@ -300,22 +303,22 @@ def translate_interface(
     mac_address = _parseable_mac(interface_info.get("mac_address"), if_name)
 
     # Determine interface type by descending priority:
-    # 1. Subinterface (has parent) -> "virtual" (structural)
+    # 1. Subinterface (has a parent, sent or excluded) -> "virtual" (structural)
     # 2. User-defined pattern match
     # 3. Driver-provided type (validated against NetBox interface types)
     # 4. Built-in pattern match
     # 5. Speed-based detection
     # 6. Fallback -> defaults.if_type
-    is_subinterface = parent is not None
-
-    if is_subinterface:
-        # Tier 1: Subinterfaces always get "virtual" type (structural)
-        interface_type = "virtual"
+    if parent is not None:
         parent = Interface(
             device=device,
             name=parent.name,
             type=parent.type,
         )
+
+    if parent is not None or parent_excluded:
+        # Tier 1: Subinterfaces always get "virtual" type (structural)
+        interface_type = "virtual"
     else:
         interface_type = _resolve_non_subinterface_type(
             if_name, interface_info, defaults
@@ -777,6 +780,17 @@ def extract_parent_interface_name(interface_name: str) -> str | None:
     return None
 
 
+def _has_excluded_parent(interface_name: str, excluded_names: set[str]) -> bool:
+    """
+    Return whether the name is that of a subinterface whose parent the policy excludes.
+
+    Only a dot counts: what follows a colon is mostly the lane of a split port
+    ("1/1/49:1").
+    """
+    parent, _, child = interface_name.rpartition(".")
+    return bool(child) and parent in excluded_names
+
+
 def _compile_exclude_patterns(patterns: list[str]) -> list[re.Pattern]:
     compiled = []
     for p in patterns:
@@ -895,6 +909,7 @@ def build_interface_entities(
     interface_entities: dict[str, Interface] = {}
     entities: list[Entity] = []
     defined_interface_names = set(interfaces.keys())
+    excluded_interface_names = {name for name in interfaces if name and is_excluded(name)}
 
     def interface_sort_key(name: str) -> tuple[int, str]:
         separator_score = name.count(".") + name.count(":")
@@ -911,9 +926,13 @@ def build_interface_entities(
     ):
         if is_excluded(if_name):
             continue
-        parent = resolve_parent(if_name)
         interface = translate_interface(
-            device, if_name, interface_info, defaults, parent=parent
+            device,
+            if_name,
+            interface_info,
+            defaults,
+            parent=resolve_parent(if_name),
+            parent_excluded=_has_excluded_parent(if_name, excluded_interface_names),
         )
         _attach_module_ref(interface, if_name, iface_module_map)
         interface_entities[if_name] = interface
@@ -935,8 +954,14 @@ def build_interface_entities(
             continue
         if is_excluded(if_name):
             continue
-        parent = resolve_parent(if_name)
-        interface = translate_interface(device, if_name, {}, defaults, parent=parent)
+        interface = translate_interface(
+            device,
+            if_name,
+            {},
+            defaults,
+            parent=resolve_parent(if_name),
+            parent_excluded=_has_excluded_parent(if_name, excluded_interface_names),
+        )
         _attach_module_ref(interface, if_name, iface_module_map)
         interface_entities[if_name] = interface
         entities.append(Entity(interface=interface))
