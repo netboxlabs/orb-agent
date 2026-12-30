@@ -373,8 +373,7 @@ func (m *IPAddressMapper) Map(values map[ObjectIDIndex]*ObjectIDValue, mappingEn
 					// at the same row OID with the column bit
 					// rewritten from .5 to .3; missing or "0" ifIndex
 					// is treated as "no constraint" since the row
-					// itself is unbound (per RFC 4293
-					// InterfaceIndexOrZero).
+					// itself names no interface.
 					rowIfIndex := lookupSiblingValue(values, value.OID, ".5.", ".3.")
 					if rowIfIndex != "" && rowIfIndex != "0" && pointerIfIndex != rowIfIndex {
 						m.logger.Debug("addressPrefix ifIndex mismatch, keeping host route",
@@ -458,15 +457,16 @@ func (m *IPAddressMapper) Map(values map[ObjectIDIndex]*ObjectIDValue, mappingEn
 					fieldFound = true
 				case "assignedObject":
 					extractIPFromIndex(value, propertyMappingEntry.Field)
-					// RFC 4293 ipAddressIfIndex is InterfaceIndexOrZero;
-					// 0 means the address is not associated with any
-					// interface (e.g. a globally-scoped address that
-					// has not been bound, or a partial walk where the
-					// agent could not resolve the binding). Skip the
-					// relationship in that case so we don't fabricate
-					// a placeholder Interface for ifIndex 0.
-					if propertyMappingEntry.Relationship.Type == "interface" && (value.Value == "" || value.Value == "0") {
-						m.logger.Debug("ipAddressIfIndex is zero; leaving address unassigned",
+					// IP-MIB allows no ifIndex 0, but some devices have
+					// an interface with that index, which ipAddrTable can
+					// refer to. On other devices, and in ipAddressTable,
+					// 0 is taken for no interface. Skip the relationship
+					// then, so we don't fabricate a placeholder Interface
+					// for ifIndex 0.
+					if propertyMappingEntry.Relationship.Type == "interface" &&
+						(value.Value == "" || value.Value == "0" &&
+							(isInetAddress || verifiedInterface(entityRegistry, 0) == nil)) {
+						m.logger.Debug("no interface index; leaving address unassigned",
 							"index", string(value.Index))
 						continue
 					}
@@ -1391,9 +1391,8 @@ func (m *DeviceMapper) Map(values map[ObjectIDIndex]*ObjectIDValue, mappingEntry
 					// devices[] refs (e.g. MikroTik's shared sysObjectID
 					// pointing at sysDescr) read from this snapshot
 					// without any extra SNMP traffic — the MIB-II
-					// system-group scalars sysObjectID and sysDescr
-					// share ifIndex "0" under the device mapping's
-					// identifier_size=1, so sysDescr IS present.
+					// system-group scalars are all in the device's
+					// one row, so sysDescr IS present.
 					deviceModel, err := m.deviceLookup.GetDeviceModel(value.Value, walked)
 					if err != nil {
 						m.logger.Warn("error getting device model falling back to OID", "error", err, "device_oid", value.Value)
