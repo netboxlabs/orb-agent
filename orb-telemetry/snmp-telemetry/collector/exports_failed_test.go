@@ -1,9 +1,13 @@
 package collector
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"go.opentelemetry.io/otel/metric"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
 	"github.com/netboxlabs/orb-agent/orb-telemetry/snmp-telemetry/metrics"
 	"github.com/netboxlabs/orb-agent/orb-telemetry/snmp-telemetry/profiles"
@@ -35,6 +39,61 @@ func TestExportsFailed_IsWrittenForAPolicyFromItsFirstPollAtZero(t *testing.T) {
 
 	c.Close()
 	assert.Empty(t, exportedAll(t, reader)[metrics.ExportsFailedName])
+}
+
+// refusingMeter is a policy's meter that refuses to create the counter of
+// failed exports while refusals is positive.
+type refusingMeter struct {
+	metric.Meter
+	refusals *int
+}
+
+func (m refusingMeter) Int64ObservableCounter(name string, opts ...metric.Int64ObservableCounterOption) (metric.Int64ObservableCounter, error) {
+	if name == metrics.ExportsFailedName && *m.refusals > 0 {
+		*m.refusals--
+		return nil, errors.New("the meter refused the counter")
+	}
+	return m.Meter.Int64ObservableCounter(name, opts...)
+}
+
+// refusingProvider hands out refusingMeters over the provider it wraps.
+type refusingProvider struct {
+	metric.MeterProvider
+	refusals *int
+}
+
+func (p refusingProvider) Meter(name string, opts ...metric.MeterOption) metric.Meter {
+	return refusingMeter{Meter: p.MeterProvider.Meter(name, opts...), refusals: p.refusals}
+}
+
+// A count of failed exports that could not be registered is tried again at
+// the policy's next poll, and does not keep the policy's target_up from
+// being written meanwhile.
+func TestExportsFailed_ARegistrationThatFailedIsTriedAgainAtTheNextPoll(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	refusals := 1
+	metrics.SetMeterProviderForTest(refusingProvider{MeterProvider: provider, refusals: &refusals})
+	t.Cleanup(func() {
+		metrics.ResetMeter()
+		_ = provider.Shutdown(context.Background())
+	})
+	c := newCollector(nil, onceProfile())
+
+	pollValue(t, c, "p", upTarget(), 5)
+	got := exportedAll(t, reader)
+	assert.Len(t, got[upSeries]["p"], 1, "target_up is written though the counter was refused")
+	assert.Empty(t, got[metrics.ExportsFailedName], "the counter could not be registered")
+
+	pollValue(t, c, "p", upTarget(), 5)
+	got = exportedAll(t, reader)
+	assert.Len(t, got[upSeries]["p"], 1, "one target_up point, from one callback")
+	assert.Equal(t, []exportedPoint{{value: 0, attrs: map[string]string{}}}, got[metrics.ExportsFailedName]["p"], "registered at the next poll")
+
+	pollValue(t, c, "p", upTarget(), 5)
+	assert.Len(t, exportedAll(t, reader)[metrics.ExportsFailedName]["p"], 1, "and once only")
+	c.ForgetPolicy("p")
+	assert.Empty(t, exportedAll(t, reader))
 }
 
 // No profile symbol exports under the names of the counters the backend

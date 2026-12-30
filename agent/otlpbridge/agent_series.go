@@ -31,18 +31,23 @@ const agentSeriesPrefix = "orb_agent_"
 // names no policy: a policy's scope keeps everything in it, whatever its
 // name. The metrics moved go to one scope per scope they came from, under
 // one resource added to req; the scope they left keeps its other metrics,
-// and is removed when it has none. A resource that is the agent's already
-// is left as it is.
+// and is removed when it has none, as is a resource that is left with no
+// scope: an entry with nothing in it is not published. One that arrived
+// with none is not this function's to remove, and a resource that is the
+// agent's already is left as it is.
 func claimAgentSeries(req *collectormetrics.ExportMetricsServiceRequest) int {
 	if req == nil {
 		return 0
 	}
 	var claimed []*metricsv1.ScopeMetrics
 	moved := 0
+	resources := req.ResourceMetrics[:0]
 	for _, rm := range req.ResourceMetrics {
 		if rm == nil || stringAttribute(rm.GetResource().GetAttributes(), "service.name") == selfServiceName {
+			resources = append(resources, rm)
 			continue
 		}
+		arrived := len(rm.ScopeMetrics)
 		kept := rm.ScopeMetrics[:0]
 		for _, sm := range rm.ScopeMetrics {
 			if sm == nil || backendForScope(sm.GetScope().GetName()) == "" || scopePolicyName(sm.GetScope().GetAttributes()) != "" {
@@ -74,7 +79,12 @@ func claimAgentSeries(req *collectormetrics.ExportMetricsServiceRequest) int {
 		}
 		clear(rm.ScopeMetrics[len(kept):])
 		rm.ScopeMetrics = kept
+		if len(kept) > 0 || arrived == 0 {
+			resources = append(resources, rm)
+		}
 	}
+	clear(req.ResourceMetrics[len(resources):])
+	req.ResourceMetrics = resources
 	if len(claimed) > 0 {
 		req.ResourceMetrics = append(req.ResourceMetrics, &metricsv1.ResourceMetrics{
 			Resource:     &resourcev1.Resource{Attributes: []*commonv1.KeyValue{stringAttr("service.name", selfServiceName)}},

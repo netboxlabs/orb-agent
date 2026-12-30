@@ -76,22 +76,34 @@ func TestClaimAgentSeries_MovesABackendsAgentSeriesUnderTheAgentsResource(t *tes
 	assert.Empty(t, scope.GetAttributes(), "a scope that names no policy")
 }
 
-// A scope left with nothing is removed, and several backends' agent series
+// A scope left with nothing is removed, and so is a resource left with no
+// scope, so no empty entry is published. Several backends' agent series
 // leave under one resource, each in its backend's scope.
-func TestClaimAgentSeries_RemovesAScopeItEmptiesAndKeepsOneResource(t *testing.T) {
+func TestClaimAgentSeries_RemovesWhatItEmptiesAndKeepsOneResource(t *testing.T) {
 	req := &collectormetrics.ExportMetricsServiceRequest{ResourceMetrics: []*metricsv1.ResourceMetrics{
 		{Resource: snmpBackendsResource(), ScopeMetrics: []*metricsv1.ScopeMetrics{scopeHolding("snmp-telemetry", nil, agentTrapDrops)}},
 		{ScopeMetrics: []*metricsv1.ScopeMetrics{scopeHolding("gnmi-telemetry", nil, "orb_agent_gnmi_something_total", "gnmi.targets_active")}},
 	}}
 
 	assert.Equal(t, 2, claimAgentSeries(req))
-	require.Len(t, req.ResourceMetrics, 3)
-	assert.Empty(t, req.ResourceMetrics[0].ScopeMetrics, "the scope held nothing else")
-	assert.Equal(t, map[string][]string{"gnmi-telemetry|": {"gnmi.targets_active"}}, metricsByScope(req.ResourceMetrics[1]))
+	require.Len(t, req.ResourceMetrics, 2, "the resource whose one scope held nothing else is gone")
+	assert.Equal(t, map[string][]string{"gnmi-telemetry|": {"gnmi.targets_active"}}, metricsByScope(req.ResourceMetrics[0]))
 	assert.Equal(t, map[string][]string{
 		"snmp-telemetry|": {agentTrapDrops},
 		"gnmi-telemetry|": {"orb_agent_gnmi_something_total"},
-	}, metricsByScope(req.ResourceMetrics[2]))
+	}, metricsByScope(req.ResourceMetrics[1]))
+	for _, rm := range req.ResourceMetrics {
+		assert.NotEmpty(t, rm.GetScopeMetrics(), "no resource is left with no scope")
+	}
+
+	// An export that held nothing but agent series leaves as the agent's
+	// resource alone.
+	only := &collectormetrics.ExportMetricsServiceRequest{ResourceMetrics: []*metricsv1.ResourceMetrics{
+		{Resource: snmpBackendsResource(), ScopeMetrics: []*metricsv1.ScopeMetrics{scopeHolding("snmp-telemetry", nil, agentTrapDrops)}},
+	}}
+	assert.Equal(t, 1, claimAgentSeries(only))
+	require.Len(t, only.ResourceMetrics, 1)
+	assert.Equal(t, selfServiceName, attrMap(only.ResourceMetrics[0].GetResource().GetAttributes())["service.name"])
 }
 
 // Nothing else is the agent's: a series so named in a policy's scope, which

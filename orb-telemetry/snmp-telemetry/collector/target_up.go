@@ -159,20 +159,38 @@ func (c *MetricsCollector) noteTargetUp(ctx context.Context, key deviceKey, targ
 // registered with them, so it starts with the policy's first poll. It is a
 // counter, observed at every collection, from 0: a policy none of whose
 // exports failed has the series all the same, and an increase shows as one.
+// It is registered on its own: one that could not be is tried again at the
+// policy's next poll, and does not keep target_up from being written.
 func (c *MetricsCollector) ensureTargetUp(policyName string) {
 	c.gaugeMu.Lock()
 	defer c.gaugeMu.Unlock()
 	if c.closed {
 		return
 	}
-	key := instrumentKey{policy: policyName, name: targetUpName}
-	if _, ok := c.instruments[key]; ok {
+	upKey := instrumentKey{policy: policyName, name: targetUpName}
+	failedKey := instrumentKey{policy: policyName, name: metrics.ExportsFailedName}
+	_, hasUp := c.instruments[upKey]
+	_, hasFailed := c.instruments[failedKey]
+	if hasUp && hasFailed {
 		return
 	}
 	m := metrics.PolicyMeter(policyName)
 	if m == nil {
 		return
 	}
+	if !hasUp {
+		c.registerTargetUp(m, upKey)
+	}
+	if !hasFailed {
+		c.registerExportsFailed(m, failedKey)
+	}
+}
+
+// registerTargetUp registers key's target_up and last success gauges on m,
+// the policy's meter, and records key once their callback is registered. It
+// needs gaugeMu.
+func (c *MetricsCollector) registerTargetUp(m metric.Meter, key instrumentKey) {
+	policyName := key.policy
 	g, err := m.Int64ObservableGauge(targetUpName,
 		metric.WithDescription("Whether the target's last poll collected from it: 1, or 0 with the reason it failed"))
 	if err != nil {
@@ -212,14 +230,21 @@ func (c *MetricsCollector) ensureTargetUp(policyName string) {
 	}
 	c.instruments[key] = g
 	c.registrations[policyName] = append(c.registrations[policyName], reg)
+}
 
+// registerExportsFailed registers key's count of failed exports on m, the
+// policy's meter, and records key once its callback is registered: a key
+// not recorded is tried again at the policy's next poll. The instrument is
+// a counter, so it is recorded with no gauge. It needs gaugeMu.
+func (c *MetricsCollector) registerExportsFailed(m metric.Meter, key instrumentKey) {
+	policyName := key.policy
 	failed, err := m.Int64ObservableCounter(metrics.ExportsFailedName,
 		metric.WithDescription("Exports carrying the policy's values that failed after the OTLP exporter's retries, so the polls they carried were lost"))
 	if err != nil {
 		c.logger.Error("Failed to create observable counter", "name", metrics.ExportsFailedName, "policy", policyName, "error", err)
 		return
 	}
-	failedReg, err := m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+	reg, err := m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 		o.ObserveInt64(failed, metrics.ExportsFailed(policyName))
 		return nil
 	}, failed)
@@ -227,5 +252,6 @@ func (c *MetricsCollector) ensureTargetUp(policyName string) {
 		c.logger.Error("Failed to register observable counter callback", "name", metrics.ExportsFailedName, "policy", policyName, "error", err)
 		return
 	}
-	c.registrations[policyName] = append(c.registrations[policyName], failedReg)
+	c.instruments[key] = nil
+	c.registrations[policyName] = append(c.registrations[policyName], reg)
 }
