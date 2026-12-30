@@ -246,6 +246,9 @@ A driver MAY implement `get_interfaces_vlans()` to populate NetBox
 `access` → `access`, `trunk` → `tagged`, `trunk-all` → `tagged-all`,
 `routed` → no change (Diode PATCH semantics — see translate.py docstring).
 
+Report a routed sub-interface that carries its own 802.1Q tag as `trunk` with
+that one tag. Read the tag from the device, never from the interface name.
+
 **Use the generic classifier — do NOT reimplement.** `custom_napalm/_vlan.py`
 exposes `SwitchportInfo` (vendor-neutral intermediate) and
 `classify_switchport()` (the pure-function classifier that handles voice-VLAN
