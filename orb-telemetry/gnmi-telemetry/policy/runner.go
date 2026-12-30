@@ -21,6 +21,7 @@ const policyKey contextKey = "policy"
 
 // Collector is the slice of the metrics collector a runner drives.
 type Collector interface {
+	StartPolicy(policyName string)
 	CollectTarget(ctx context.Context, target config.Target, opts collector.Options) error
 	ForgetPolicy(policyName string)
 	TargetStatuses(policyName string) []collector.TargetStatus
@@ -128,6 +129,7 @@ func NewRunner(ctx context.Context, logger *slog.Logger, name string, policy con
 
 // Start subscribes explicit targets at once and runs the sweep for ranges.
 func (r *Runner) Start() {
+	r.collector.StartPolicy(r.name)
 	if r.hasRangedTarget() {
 		// sweep defers the matching Done.
 		r.wg.Add(1)

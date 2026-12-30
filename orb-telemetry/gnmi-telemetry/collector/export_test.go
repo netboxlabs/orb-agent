@@ -67,53 +67,46 @@ func collectByPolicy(t *testing.T, reader *sdkmetric.ManualReader) map[string]ma
 	return out
 }
 
-// fallbacks totals the gnmi.mode_fallback_total counter. testReader installs
-// the meter the metrics package hands its health counters out on, so the
-// ladder's own accounting arrives through the same manual reader as the series.
-func fallbacks(t *testing.T, reader *sdkmetric.ManualReader) int64 {
+// policyCounter totals one of the counters a policy's scope carries about the
+// backend itself (ensurePolicyHealth), over every policy and, when reason is
+// set, for that reason alone. testReader installs the provider the policies'
+// meters come from, so the counters arrive through the same manual reader as
+// the series. A collection reports each counter's running total, so the
+// reading is this collection's and needs no log.
+func policyCounter(t *testing.T, reader *sdkmetric.ManualReader, name, reason string) int64 {
 	t.Helper()
-	m, ok := collect(t, reader)["gnmi.mode_fallback_total"]
-	if !ok {
-		return 0
-	}
 	var total int64
-	for _, pt := range m.Data.(metricdata.Sum[int64]).DataPoints {
-		total += pt.Value
-	}
-	return total
-}
-
-// reconnects totals gnmi.subscription_reconnects_total, the way fallbacks
-// totals the ladder's counter: what the run loop counts each time it dials a
-// target again after an attempt of its own ended.
-func reconnects(t *testing.T, reader *sdkmetric.ManualReader) int64 {
-	t.Helper()
-	m, ok := collect(t, reader)["gnmi.subscription_reconnects_total"]
-	if !ok {
-		return 0
-	}
-	var total int64
-	for _, pt := range m.Data.(metricdata.Sum[int64]).DataPoints {
-		total += pt.Value
-	}
-	return total
-}
-
-// drops totals gnmi.updates_dropped_total for one reason, the way fallbacks
-// totals the ladder's counter.
-func drops(t *testing.T, reader *sdkmetric.ManualReader, reason string) int64 {
-	t.Helper()
-	m, ok := collect(t, reader)["gnmi.updates_dropped_total"]
-	if !ok {
-		return 0
-	}
-	var total int64
-	for _, pt := range m.Data.(metricdata.Sum[int64]).DataPoints {
-		if v, ok := pt.Attributes.Value("reason"); ok && v.AsString() == reason {
-			total += pt.Value
+	for _, byName := range collectByPolicy(t, reader) {
+		m, ok := byName[name]
+		if !ok {
+			continue
+		}
+		for _, pt := range m.Data.(metricdata.Sum[int64]).DataPoints {
+			if v, _ := pt.Attributes.Value(dropReasonAttr); v.AsString() == reason {
+				total += pt.Value
+			}
 		}
 	}
 	return total
+}
+
+// fallbacks totals gnmi.mode_fallback_total: the ladder's own accounting.
+func fallbacks(t *testing.T, reader *sdkmetric.ManualReader) int64 {
+	t.Helper()
+	return policyCounter(t, reader, "gnmi.mode_fallback_total", "")
+}
+
+// reconnects totals gnmi.subscription_reconnects_total: what the run loop
+// counts each time it dials a target again after an attempt of its own ended.
+func reconnects(t *testing.T, reader *sdkmetric.ManualReader) int64 {
+	t.Helper()
+	return policyCounter(t, reader, "gnmi.subscription_reconnects_total", "")
+}
+
+// drops totals gnmi.updates_dropped_total for one reason.
+func drops(t *testing.T, reader *sdkmetric.ManualReader, reason string) int64 {
+	t.Helper()
+	return policyCounter(t, reader, "gnmi.updates_dropped_total", reason)
 }
 
 func TestConvertValue(t *testing.T) {

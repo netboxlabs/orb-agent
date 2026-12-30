@@ -78,6 +78,8 @@ func newGatedCollector() *gatedCollector {
 	return &gatedCollector{entered: make(chan struct{}), release: make(chan struct{})}
 }
 
+func (g *gatedCollector) StartPolicy(string) {}
+
 func (g *gatedCollector) CollectTarget(_ context.Context, _ config.Target, _ collector.Options) error {
 	return nil
 }

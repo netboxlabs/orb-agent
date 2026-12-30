@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -403,9 +404,10 @@ func TestResetMeterClearsInstrumentCaches(t *testing.T) {
 // Driving every accessor this package owns through a reader is what says the
 // two agree, in both directions.
 //
-// target_up is registered by the collector, over its own target loops, so it is
-// absent here; it is named from this package's constant and the collector's own
-// test pins the name it registers.
+// target_up, the target's last success and the counters a policy's scope
+// carries are registered by the collector, on each policy's meter, so they are
+// absent here; they are named from this package's constants and the
+// collector's own tests pin the names it registers.
 func TestHealthNamesAreTheInstrumentsThisPackageRegisters(t *testing.T) {
 	ResetMeter()
 	t.Cleanup(ResetMeter)
@@ -416,18 +418,15 @@ func TestHealthNamesAreTheInstrumentsThisPackageRegisters(t *testing.T) {
 
 	ctx := context.Background()
 	GetTargetsActive().Add(ctx, 1)
-	GetReconnects().Add(ctx, 1)
 	GetNotifications().Add(ctx, 1)
-	GetUpdatesDropped().Add(ctx, 1)
-	GetModeFallbacks().Add(ctx, 1)
-	GetProfileFallbacks().Add(ctx, 1)
-	GetExportsFailed().Add(ctx, 1)
 
+	collectors := []string{TargetUp, TargetLastSuccess, Reconnects, UpdatesDropped, ModeFallbacks, ProfileFallbacks, ExportsFailed}
 	reserved := HealthNames()
-	assert.Contains(t, reserved, TargetUp, "the collector's own gauges are reserved with them")
-	assert.Contains(t, reserved, TargetLastSuccess)
+	for _, suffix := range collectors {
+		assert.Contains(t, reserved, suffix, "what the collector registers is reserved with this package's own")
+	}
 	for _, suffix := range reserved {
-		if suffix == TargetUp || suffix == TargetLastSuccess {
+		if slices.Contains(collectors, suffix) {
 			continue
 		}
 		assert.True(t, hasMetric(t, reader, "gnmi."+suffix),
@@ -437,6 +436,33 @@ func TestHealthNamesAreTheInstrumentsThisPackageRegisters(t *testing.T) {
 		assert.Contains(t, reserved, strings.TrimPrefix(registered, "gnmi."),
 			"%s is registered by this package but not reserved, so a profile may name it", registered)
 	}
+}
+
+// A policy's counts are its own, by counter and by reason, and are kept for
+// the process's life: nothing but a reset takes them back.
+func TestPolicyCountsAreKeptByPolicyCounterAndReason(t *testing.T) {
+	ResetMeter()
+	t.Cleanup(ResetMeter)
+
+	Count("core", Reconnects)
+	Count("core", Reconnects)
+	Count("core", ModeFallbacks)
+	Count("edge", Reconnects)
+	CountDropped("core", "series_limit")
+	CountDropped("core", "series_limit")
+	CountDropped("core", "unmatched_path")
+
+	assert.Equal(t, int64(2), Counted("core", Reconnects))
+	assert.Equal(t, int64(1), Counted("core", ModeFallbacks))
+	assert.Equal(t, int64(1), Counted("edge", Reconnects), "another policy's count is its own")
+	assert.Zero(t, Counted("edge", ModeFallbacks))
+	assert.Equal(t, int64(2), Dropped("core", "series_limit"))
+	assert.Equal(t, int64(1), Dropped("core", "unmatched_path"), "each reason is counted apart")
+	assert.Zero(t, Dropped("edge", "series_limit"))
+	assert.Zero(t, Counted("core", UpdatesDropped), "the drops are read by reason")
+
+	ResetMeter()
+	assert.Zero(t, Counted("core", Reconnects), "a reset clears the counts with the meter")
 }
 
 // metricNames lists the metrics the reader collects.

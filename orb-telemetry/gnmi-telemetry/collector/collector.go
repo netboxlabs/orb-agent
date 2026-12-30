@@ -192,11 +192,16 @@ type Collector struct {
 	backoffBase time.Duration
 	closed      bool
 	// upMu guards upRegistered, the policies whose target_up gauge is on
-	// their meter. Registration runs under it, never under loopsMu: a
-	// running collection holds the SDK's pipeline lock while its callback
-	// waits for loopsMu, and RegisterCallback waits for that pipeline lock.
+	// their meter, and healthHeld, the policies whose own counters this
+	// collector holds registered, each with the meter they are on
+	// (ensurePolicyHealth); healthClosed is set once Close has given those
+	// back. Registration runs under it, never under loopsMu: a running
+	// collection holds the SDK's pipeline lock while its callback waits for
+	// loopsMu, and RegisterCallback waits for that pipeline lock.
 	upMu         sync.Mutex
 	upRegistered map[string]bool
+	healthHeld   map[string]metric.Meter
+	healthClosed bool
 	// profileAttrs maps every attribute the profile set promotes to the
 	// first profile promoting it. The set is fixed for the collector's life,
 	// so it is built once, on first use.
@@ -229,7 +234,7 @@ func NewWithShared(dialer gnmi.Dialer, profileStore *profiles.Store, logger *slo
 	return &Collector{
 		dialer: dialer, profiles: profileStore, logger: logger, store: st, budget: budget, schemas: schemas,
 		exporter: newExporter(st, logger, schemas), loops: map[loopKey]*loop{}, backoffBase: time.Second,
-		upRegistered: map[string]bool{},
+		upRegistered: map[string]bool{}, healthHeld: map[string]metric.Meter{},
 	}
 }
 
@@ -392,6 +397,7 @@ func (c *Collector) CollectTarget(ctx context.Context, target config.Target, opt
 		return fmt.Errorf("mode %q is not auto, on_change or sample", opts.Mode)
 	}
 	c.ensureTargetUp(opts.PolicyName)
+	c.ensurePolicyHealth(opts.PolicyName)
 	c.store.setResend(opts.PolicyName, opts.MetricsInterval)
 	k := loopKey{opts.PolicyName, target.Host}
 	loopCtx, cancel := context.WithCancel(ctx)
@@ -424,7 +430,7 @@ func (c *Collector) CollectTarget(ctx context.Context, target config.Target, opt
 	if warn {
 		c.logger.Warn("gnmi target_up point refused by the series budget",
 			"policy", opts.PolicyName, "host", target.Host, "series", targetUpSeries)
-		metrics.GetUpdatesDropped().Add(ctx, 1, metric.WithAttributes(attribute.String("reason", dropSeriesLimit)))
+		metrics.CountDropped(opts.PolicyName, dropSeriesLimit)
 	}
 	if old != nil {
 		old.cancel()
@@ -457,7 +463,7 @@ func (c *Collector) run(ctx context.Context, target config.Target, opts Options,
 	first := true
 	for ctx.Err() == nil {
 		if !first {
-			metrics.GetReconnects().Add(ctx, 1)
+			metrics.Count(opts.PolicyName, metrics.Reconnects)
 		}
 		first = false
 		active := l.attempt()
@@ -523,7 +529,7 @@ func (c *Collector) runOnce(ctx context.Context, target config.Target, opts Opti
 	if err != nil {
 		return fmt.Errorf("capabilities: %w", err)
 	}
-	profile := c.selectProfile(target, caps)
+	profile := c.selectProfile(opts.PolicyName, target, caps)
 	// A target that comes back on another profile keeps nothing of the old
 	// one. The reconciliation a stream's sync response drives is scoped to the
 	// paths that stream carries, so a series of a metric only the previous
@@ -558,7 +564,7 @@ func (c *Collector) runOnce(ctx context.Context, target config.Target, opts Opti
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			metrics.GetModeFallbacks().Add(ctx, 1)
+			metrics.Count(opts.PolicyName, metrics.ModeFallbacks)
 			c.logger.Info("gnmi subscribe refused, trying the next mode", "host", target.Host, "mode", rung, "error", err)
 			continue
 		}
@@ -570,7 +576,7 @@ func (c *Collector) runOnce(ctx context.Context, target config.Target, opts Opti
 		// the only step left is Get; leaving the stream refusal out here made
 		// the loop reopen the unsupported subscription for ever.
 		if errors.Is(err, errEarlyStreamFailure) && ctx.Err() == nil {
-			metrics.GetModeFallbacks().Add(ctx, 1)
+			metrics.Count(opts.PolicyName, metrics.ModeFallbacks)
 			c.logger.Info("gnmi stream refused the mode, trying the next one", "host", target.Host, "mode", rung, "error", err)
 			continue
 		}
@@ -628,7 +634,7 @@ func forceMode(subs []gnmi.Subscription, rung string, intervalMs int) []gnmi.Sub
 	return out
 }
 
-func (c *Collector) selectProfile(target config.Target, caps *gnmi.CapabilitiesResult) *profiles.Profile {
+func (c *Collector) selectProfile(policyName string, target config.Target, caps *gnmi.CapabilitiesResult) *profiles.Profile {
 	if target.Profile != "" {
 		if p, ok := c.profiles.Get(target.Profile); ok {
 			return p
@@ -637,7 +643,7 @@ func (c *Collector) selectProfile(target config.Target, caps *gnmi.CapabilitiesR
 	}
 	p := c.profiles.Match(profiles.MatchInput{Vendor: caps.Vendor, NOS: caps.NOS, Organizations: caps.Organizations})
 	if p.Name == "_base" {
-		metrics.GetProfileFallbacks().Add(context.Background(), 1)
+		metrics.Count(policyName, metrics.ProfileFallbacks)
 	}
 	return p
 }
@@ -828,7 +834,7 @@ func (c *Collector) consume(ctx context.Context, notes <-chan gnmi.Notification,
 			}
 			productive = true
 			metrics.GetNotifications().Add(ctx, 1)
-			c.apply(ctx, n, rung, target, opts, p, l.attrs)
+			c.apply(n, rung, target, opts, p, l.attrs)
 			reconcile(n)
 			armDump()
 			l.update(func(s *TargetStatus) { s.LastNotification = time.Now(); s.LastError = ""; s.LastErrorAt = time.Time{} })
@@ -901,7 +907,7 @@ func (c *Collector) poll(ctx context.Context, sess gnmi.Session, subs []gnmi.Sub
 		if err != nil {
 			return err
 		}
-		c.apply(ctx, n, "get", target, opts, p, l.attrs)
+		c.apply(n, "get", target, opts, p, l.attrs)
 		// A Get that recovers path by path returns what answered as a success,
 		// so what the snapshot speaks for is the paths it reports having
 		// fetched. A target that answered with none of them reconciles nothing:
@@ -971,7 +977,7 @@ func polledMetrics(metricsByPath map[string][]string, paths []string) map[string
 // they name. The notification is stamped with its arrival here rather than with
 // the device's own timestamp: a device whose clock lags by more than the
 // staleness window would otherwise export nothing, silently.
-func (c *Collector) apply(ctx context.Context, n gnmi.Notification, rung string, target config.Target, opts Options, p *profiles.Profile, own []attribute.KeyValue) {
+func (c *Collector) apply(n gnmi.Notification, rung string, target config.Target, opts Options, p *profiles.Profile, own []attribute.KeyValue) {
 	base := baseAttrs(target, opts)
 	ts := time.Now().UnixNano()
 	// The deletes go first, as gNMI orders them within one notification: a
@@ -1012,7 +1018,7 @@ func (c *Collector) apply(ctx context.Context, n gnmi.Notification, rung string,
 	for _, u := range updates {
 		sub, m, keys, ok := matchUpdate(p, u.Path)
 		if !ok {
-			metrics.GetUpdatesDropped().Add(ctx, 1, metric.WithAttributes(attribute.String("reason", "unmatched_path")))
+			metrics.CountDropped(opts.PolicyName, dropUnmatchedPath)
 			continue
 		}
 		attrs := append(append([]attribute.KeyValue(nil), base...), promoted(sub, keys)...)
@@ -1022,20 +1028,20 @@ func (c *Collector) apply(ctx context.Context, n gnmi.Notification, rung string,
 		case "counter":
 			v, ok := counterValue(*m, u.Value)
 			if !ok {
-				metrics.GetUpdatesDropped().Add(ctx, 1, metric.WithAttributes(attribute.String("reason", "unconvertible_value")))
+				metrics.CountDropped(opts.PolicyName, dropUnconvertibleValue)
 				continue
 			}
 			dropped = c.exporter.observeCounter(opts.PolicyName, m.Name, m.Unit, attrs, v, ts, maxAge, own)
 		default:
 			v, ok := gaugeValue(*m, u.Value)
 			if !ok {
-				metrics.GetUpdatesDropped().Add(ctx, 1, metric.WithAttributes(attribute.String("reason", "unconvertible_value")))
+				metrics.CountDropped(opts.PolicyName, dropUnconvertibleValue)
 				continue
 			}
 			dropped = c.exporter.observeGauge(opts.PolicyName, m.Name, m.Unit, attrs, v, ts, maxAge, own)
 		}
 		if dropped != "" {
-			metrics.GetUpdatesDropped().Add(ctx, 1, metric.WithAttributes(attribute.String("reason", dropped)))
+			metrics.CountDropped(opts.PolicyName, dropped)
 		}
 	}
 }
@@ -1244,8 +1250,8 @@ func (c *Collector) releaseUpSlot(l *loop) {
 }
 
 // ForgetPolicy stops the policy's loops, waits for them, withdraws its
-// series, and gives its callbacks (series and target_up) back to the meter,
-// in that order, so no loop writes after the withdrawal and no callback
+// series, and gives its callbacks (series, target_up and its own counters)
+// back to the meter, in that order, so no loop writes after the withdrawal and no callback
 // exports it afterwards. A policy of the same name registers afresh.
 func (c *Collector) ForgetPolicy(policyName string) {
 	c.loopsMu.Lock()
@@ -1267,6 +1273,7 @@ func (c *Collector) ForgetPolicy(policyName string) {
 	delete(c.upRegistered, policyName)
 	c.upMu.Unlock()
 	c.exporter.forgetPolicy(policyName)
+	c.releasePolicyHealth(policyName)
 }
 
 // TargetStatuses reports the policy's targets.
@@ -1282,8 +1289,9 @@ func (c *Collector) TargetStatuses(policyName string) []TargetStatus {
 	return out
 }
 
-// Close stops every loop, waits, unregisters every instrument, and hands the
-// series it was holding back to the budget. The withdrawal runs after the
+// Close stops every loop, waits, unregisters every instrument, gives back its
+// hold on each policy's own counters, and hands the series it was holding
+// back to the budget. The withdrawal runs after the
 // instruments are gone, so no callback can observe a store being emptied.
 func (c *Collector) Close() {
 	c.loopsMu.Lock()
@@ -1304,4 +1312,5 @@ func (c *Collector) Close() {
 	c.upMu.Lock()
 	c.upRegistered = map[string]bool{}
 	c.upMu.Unlock()
+	c.closePolicyHealth()
 }
