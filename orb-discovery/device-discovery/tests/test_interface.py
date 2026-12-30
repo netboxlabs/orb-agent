@@ -684,9 +684,12 @@ def test_build_interface_entities_lane_of_split_port_is_a_port(sample_diode_devi
     port = lane.rpartition(":")[0]
     info = {"is_enabled": True, "mtu": 1500, "speed": 10000, "mac_address": "", "description": ""}
     interfaces = dict.fromkeys((port, f"{port}.0", lane, f"{lane}.0"), info)
-    entities = build_interface_entities(sample_diode_device, interfaces, {}, Defaults())
 
-    sent = {e.interface.name: e.interface for e in entities if e.HasField("interface")}
+    def build(defaults):
+        entities = build_interface_entities(sample_diode_device, interfaces, {}, defaults)
+        return {e.interface.name: e.interface for e in entities if e.HasField("interface")}
+
+    sent = build(Defaults())
     assert sent[port].type != "virtual"
     assert sent[lane].type == sent[port].type
     assert not sent[lane].HasField("parent")
@@ -694,6 +697,10 @@ def test_build_interface_entities_lane_of_split_port_is_a_port(sample_diode_devi
         unit = sent[f"{name}.0"]
         assert unit.type == "virtual"
         assert (unit.parent.name, unit.parent.type) == (name, sent[name].type)
+
+    without_port = build(Defaults(interface_exclude_patterns=[f"^{port}$"]))
+    assert sorted(without_port) == sorted((f"{port}.0", lane, f"{lane}.0"))
+    assert without_port[lane].type == sent[lane].type
 
 
 def test_build_interface_entities_lane_is_typed_by_its_own_speed(sample_diode_device):
@@ -723,11 +730,19 @@ def test_build_interface_entities_other_names_with_a_colon_are_subinterfaces(sam
     """A name with a colon that is not the lane of a split port stays a subinterface."""
     parent = name.rpartition(":")[0]
     info = {"is_enabled": True, "mtu": 1500, "speed": 1000, "mac_address": "", "description": ""}
-    entities = build_interface_entities(sample_diode_device, {parent: info, name: info}, {}, Defaults())
 
-    sent = {e.interface.name: e.interface for e in entities if e.HasField("interface")}
+    def build(defaults):
+        entities = build_interface_entities(sample_diode_device, {parent: info, name: info}, {}, defaults)
+        return {e.interface.name: e.interface for e in entities if e.HasField("interface")}
+
+    sent = build(Defaults())
     assert sent[name].type == "virtual"
     assert sent[name].parent.name == parent
+
+    sent = build(Defaults(interface_exclude_patterns=[f"^{parent}$"]))
+    assert list(sent) == [name]
+    assert sent[name].type == "virtual"
+    assert not sent[name].HasField("parent")
 
 
 def test_build_interface_entities_subinterface_of_excluded_parent_is_virtual(sample_diode_device):

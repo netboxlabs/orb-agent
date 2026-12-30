@@ -8,7 +8,7 @@ Interface types are determined using the following priority order (first match w
 
 **1. Structural Detection (Highest Priority)**
    - Subinterfaces (e.g., `GigabitEthernet0/0.100`, `ethernet-1/1.0`) are always assigned type `virtual`
-   - This rule applies regardless of any patterns, driver-reported type, or speed data, and also when the interface they run on is [excluded](#interface-exclusion-patterns). A name with a colon, such as `1/1/49:1`, can also be the lane of a split port: with that port excluded, it is typed by the rules below
+   - This rule applies regardless of any patterns, driver-reported type, or speed data, and also when the interface they run on is [excluded](#interface-exclusion-patterns)
 
 **2. User-Defined Patterns**
    - Patterns configured in `defaults.interface_patterns` are checked first
@@ -90,7 +90,7 @@ defaults:
 - Patterns are **case-sensitive** regular expressions matched against the full interface name
 - A pattern matches anywhere in the name — use `^` to anchor to the start (e.g. `^tap` matches `tap0` but not `mytap0`)
 - When an interface is excluded, **all IP addresses assigned to it are also suppressed**
-- Its subinterfaces are still sent, without a parent. Those with a dot in the name (`bond0.100`) are `virtual` if the device lists the excluded interface itself, not just an IP address on it. A name with only a colon (`1/1/49:1`) is typed like a port. To leave subinterfaces out as well, use a pattern that matches their names too (`^bond0(\.|$)` rather than `^bond0$`)
+- Its subinterfaces are still sent, without a parent. They are `virtual` if the device lists the excluded interface itself, not just an IP address on it. To leave them out as well, use a pattern that matches their names too (`^bond0(\.|$)` rather than `^bond0$`)
 - The `override_defaults` field on a device replaces the global list wholesale (same behaviour as `interface_patterns`)
 
 ### Per-Device Override

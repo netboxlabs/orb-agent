@@ -789,17 +789,6 @@ def extract_parent_interface_name(interface_name: str) -> str | None:
     return None
 
 
-def _has_excluded_parent(interface_name: str, excluded_names: set[str]) -> bool:
-    """
-    Return whether the name is that of a subinterface whose parent the policy excludes.
-
-    Only a dot counts: what follows a colon is mostly the lane of a split port
-    ("1/1/49:1").
-    """
-    parent, _, child = interface_name.rpartition(".")
-    return bool(child) and parent in excluded_names
-
-
 def _compile_exclude_patterns(patterns: list[str]) -> list[re.Pattern]:
     compiled = []
     for p in patterns:
@@ -941,7 +930,7 @@ def build_interface_entities(
             interface_info,
             defaults,
             parent=resolve_parent(if_name),
-            parent_excluded=_has_excluded_parent(if_name, excluded_interface_names),
+            parent_excluded=extract_parent_interface_name(if_name) in excluded_interface_names,
         )
         _attach_module_ref(interface, if_name, iface_module_map)
         interface_entities[if_name] = interface
@@ -969,7 +958,7 @@ def build_interface_entities(
             {},
             defaults,
             parent=resolve_parent(if_name),
-            parent_excluded=_has_excluded_parent(if_name, excluded_interface_names),
+            parent_excluded=extract_parent_interface_name(if_name) in excluded_interface_names,
         )
         _attach_module_ref(interface, if_name, iface_module_map)
         interface_entities[if_name] = interface
