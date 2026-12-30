@@ -131,7 +131,7 @@ When no user patterns are configured (or none match), the system automatically a
 - `ge-*` → `1000base-t` (Gigabit Ethernet)
 - `xe-*` → `10gbase-x-sfpp` (10 Gigabit Ethernet)
 - `et-*` → `40gbase-x-qsfpp` (40 Gigabit Ethernet), except the lanes of a split port (`et-0/0/1:0`), which are typed by their speed
-- `ae*` → `lag` (Link Aggregation)
+- `ae0`, `ae1`, … → `lag` (Link Aggregation)
 - `lo*` → `virtual` (Loopback)
 
 **Nokia SR OS:**

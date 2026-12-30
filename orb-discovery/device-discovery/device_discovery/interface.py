@@ -771,10 +771,12 @@ def translate_interface_ips(
 
 
 # The lane of a split port, a port of its own: a colon and one digit after an Ethernet
-# port name with a slash ("1/1/49:1", "Ethernet 0/54:1", "xe-0/0/48:0"). More digits
-# can be a VLAN or service ("1/1/3:200"), a name without a slash has aliases ("eth2:1"),
-# and other interfaces have channels ("BRI0/1/0:1", "lsq-0/0/0:0").
-_LANE_NAME = re.compile(r"(?i)(?:[\w-]*(?:eth|gig)[a-z]* ?|\d+ge|(?:et|ge|xe)-)?\d+(?:/\d+)+:\d")
+# port name with a slash ("1/1/49:1", "Ethernet 0/54:1", "Te1/0/1:1", "xe-0/0/48:0").
+# More digits can be a VLAN or service ("1/1/3:200"), a name without a slash has aliases
+# ("eth2:1"), and other interfaces have channels ("BRI0/1/0:1", "lsq-0/0/0:0").
+_LANE_NAME = re.compile(
+    r"(?i)(?:(?:[\w-]*(?:eth|gig)[a-z]*|fa|gi|tw|fi|te|twe|fo|fif|hu|twoh|fou) ?|\d+ge|(?:et|ge|xe)-)?\d+(?:/\d+)+:\d"
+)
 
 
 def extract_parent_interface_name(interface_name: str) -> str | None:
