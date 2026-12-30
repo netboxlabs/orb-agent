@@ -36,6 +36,8 @@ def test_is_standby(ha, expected):
         ("N/A", "0", True),
         ("", "0", True),
         ("vr:default", "1", False),
+        ("vr:default", "0", False),
+        ("logical-router:default", "0", False),
         ("N/A", "1", False),
         ("", "", False),
     ],

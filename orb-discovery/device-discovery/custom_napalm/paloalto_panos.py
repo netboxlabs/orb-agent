@@ -34,7 +34,7 @@ from custom_napalm._modules import (
 from custom_napalm._modules import (
     to_payload as _modules_to_payload,
 )
-from custom_napalm._panos import HaState, holds_back_shared_addresses, is_own_address, subinterface_vlans
+from custom_napalm._panos import ROUTER_PREFIXES, HaState, holds_back_shared_addresses, is_own_address, subinterface_vlans
 
 logger = logging.getLogger(__name__)
 
@@ -411,17 +411,11 @@ def _panos_get_modules_impl(driver) -> dict | None:
     })
 
 
-# "fwd" values on PAN-OS interface entries: "vr:<name>" (classic virtual
-# routers), "logical-router:<name>" (Advanced Routing, PAN-OS 10.2+); L2 /
-# HA / unassigned interfaces report "N/A" or other non-routing tokens.
-_PANOS_FWD_PREFIXES = ("vr:", "logical-router:")
-
-
 def _panos_vr_from_fwd(fwd: object) -> str:
     """Return the virtual-router name from a fwd field, or "" when non-L3."""
     if not isinstance(fwd, str):
         return ""
-    for prefix in _PANOS_FWD_PREFIXES:
+    for prefix in ROUTER_PREFIXES:
         if fwd.startswith(prefix):
             return fwd[len(prefix):].strip()
     return ""
@@ -543,7 +537,7 @@ class PANOSDriver(_napalm_base.NetworkDriver):
         except Exception as e:
             return HaState(enabled=None, error=str(e) or type(e).__name__)
         result = _child(_child(parsed, "response"), "result")
-        enabled = {"yes": True, "no": False}.get(result.get("enabled"))
+        enabled = {"yes": True, "no": False}.get(str(result.get("enabled")))
         if not enabled:
             return HaState(enabled=enabled)
         group = _child(result, "group")

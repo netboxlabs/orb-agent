@@ -264,6 +264,8 @@ def _ha_reply(result):
         ("<enabled>yes</enabled>", HaState(True, "", "")),
         ("", HaState(enabled=None)),
         ("HA is not supported", HaState(enabled=None)),
+        ('<enabled since="today">yes</enabled>', HaState(enabled=None)),
+        ("<enabled>yes</enabled><enabled>yes</enabled>", HaState(enabled=None)),
     ],
 )
 def test_ha_state(result, expected):

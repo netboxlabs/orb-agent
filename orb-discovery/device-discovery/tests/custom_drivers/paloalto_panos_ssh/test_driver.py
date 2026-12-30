@@ -316,6 +316,17 @@ def test_parse_logical_interfaces_drops_an_address_after_an_unreadable_row():
     assert [(r.name, r.addresses) for r in rows] == [("ethernet1/1", ["192.0.2.1/28"])]
 
 
+def test_parse_logical_interfaces_reads_on_after_an_ipv6_line():
+    """An IPv6 address is not sent, and it does not end the interface's list."""
+    text = (
+        "ethernet1/1  16  1  trust  vr:default  0  192.0.2.1/28\n"
+        "                                          2001:db8::1/64\n"
+        "                                          192.0.2.9/28\n"
+    )
+    rows, _ = _parse_logical_interfaces(text)
+    assert [(r.name, r.addresses) for r in rows] == [("ethernet1/1", ["192.0.2.1/28", "192.0.2.9/28"])]
+
+
 def test_parse_logical_interfaces_keeps_the_row_of_an_impossible_address():
     """The interface is real even when its address is not."""
     rows, _ = _parse_logical_interfaces("ethernet1/1  16  1  trust  vr:default  0  999.0.2.1/28\n")

@@ -32,7 +32,7 @@ from custom_napalm._modules import (
 from custom_napalm._modules import (
     to_payload as _modules_to_payload,
 )
-from custom_napalm._panos import HaState, holds_back_shared_addresses, is_own_address, subinterface_vlans
+from custom_napalm._panos import ROUTER_PREFIXES, HaState, holds_back_shared_addresses, is_own_address, subinterface_vlans
 
 logger = logging.getLogger(__name__)
 
@@ -361,25 +361,18 @@ def _panos_ssh_get_modules_impl(driver) -> dict | None:
     })
 
 
-# FORWARDING values on "show interface logical" rows: "vr:<name>" (classic
-# virtual routers), "logical-router:<name>" (Advanced Routing, PAN-OS
-# 10.2+); L2 / HA / unassigned interfaces report "N/A" or other tokens.
-# Per-driver-bespoke duplicate of the XML driver's helper.
-_PANOS_SSH_FWD_PREFIXES = ("vr:", "logical-router:")
-
-
 def _panos_ssh_vr_from_fwd(fwd: object) -> str:
     """Return the virtual-router name from a FORWARDING cell, or "" when non-L3."""
     if not isinstance(fwd, str):
         return ""
-    for prefix in _PANOS_SSH_FWD_PREFIXES:
+    for prefix in ROUTER_PREFIXES:
         if fwd.startswith(prefix):
             return fwd[len(prefix):].strip()
     return ""
 
 
 # Further addresses of an interface are printed alone on the lines below its row.
-_LOGICAL_MORE_RE = re.compile(r"^\s+(\d+\.\d+\.\d+\.\d+/\d+)\s*$")
+_LOGICAL_MORE_RE = re.compile(r"^\s+([0-9A-Fa-f:.]+/\d+)\s*$")
 _LOGICAL_FWD_RE = re.compile(r"(?:^|\s)((?:vr|logical-router):.*|ha)$")
 _LOGICAL_COUNT_RE = re.compile(r"^total configured logical interfaces:\s*(\d+)")
 

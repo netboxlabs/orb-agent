@@ -11,6 +11,11 @@ from custom_napalm._vlan import SwitchportInfo, classify_switchport, coerce_vid
 
 logger = logging.getLogger(__name__)
 
+# Forwarding values of routed interfaces: "vr:<name>" (virtual routers) and, with
+# Advanced Routing on PAN-OS 10.2+, "logical-router:<name>". HA, layer 2 and
+# unassigned interfaces report "ha", "N/A" or another token.
+ROUTER_PREFIXES = ("vr:", "logical-router:")
+
 
 @dataclass(frozen=True)
 class HaState:
@@ -42,8 +47,13 @@ def is_standby(ha: HaState) -> bool | None:
 
 
 def is_own_address(forwarding: str, vsys: str) -> bool:
-    """Return True for an HA link, whose address belongs to one unit and not to the pair."""
-    return forwarding == "ha" or vsys == "0"
+    """
+    Return True for an HA link, whose address belongs to one unit and not to the pair.
+
+    An HA link is in no virtual system, but neither is every interface that is
+    in none an HA link: one that a router uses carries the pair's traffic.
+    """
+    return forwarding == "ha" or (vsys == "0" and not forwarding.startswith(ROUTER_PREFIXES))
 
 
 def holds_back_shared_addresses(ha: HaState, driver: str) -> bool:
