@@ -373,7 +373,10 @@ def _panos_ssh_vr_from_fwd(fwd: object) -> str:
 
 # Further addresses of an interface are printed alone on the lines below its row.
 _LOGICAL_MORE_RE = re.compile(r"^\s+([0-9A-Fa-f:.]+/\d+)\s*$")
-_LOGICAL_FWD_RE = re.compile(r"(?:^|\s)((?:vr|logical-router):.*|ha)$")
+_LOGICAL_FWD_RE = re.compile(r"(?:^|\s)((?:vr|logical-router):.*)$")
+# An HA link has no zone, so its "ha" follows the empty zone column. Without
+# that gap, "ha" belongs to a zone or VLAN object with that name.
+_LOGICAL_HA_RE = re.compile(r"^\S+\s+\d+\s+\d+\s{8,}ha\s")
 _LOGICAL_COUNT_RE = re.compile(r"^total configured logical interfaces:\s*(\d+)")
 
 
@@ -428,11 +431,12 @@ def _parse_logical_row(line: str) -> _LogicalInterface | None:
         middle, last = _split_last(middle)
         if not _is_number(last):
             return None
-    forwarding = _LOGICAL_FWD_RE.search(middle)
+    router = _LOGICAL_FWD_RE.search(middle)
+    forwarding = "ha" if _LOGICAL_HA_RE.match(line) else ""
     return _LogicalInterface(
         name=name,
         vsys=vsys,
-        forwarding=forwarding[1] if forwarding else "",
+        forwarding=router[1] if router else forwarding,
         tag=last,
         addresses=[address] if _is_ip_interface(address) else [],
     )

@@ -316,6 +316,16 @@ def test_parse_logical_interfaces_drops_an_address_after_an_unreadable_row():
     assert [(r.name, r.addresses) for r in rows] == [("ethernet1/1", ["192.0.2.1/28"])]
 
 
+@pytest.mark.parametrize(
+    ("zone", "column", "forwarding"),
+    [("", "ha", "ha"), ("ha", "", ""), ("dmz ha", "", ""), ("trust", "vlan:lab ha", "")],
+)
+def test_parse_logical_interfaces_tells_an_ha_link_from_a_name(zone, column, forwarding):
+    """An HA link has no zone; a zone or VLAN object can be called "ha" as well."""
+    rows, _ = _parse_logical_interfaces(f"ethernet1/1         16    1    {zone:<16} {column:<24} 0      192.0.2.1/28\n")
+    assert [(r.name, r.forwarding, r.addresses) for r in rows] == [("ethernet1/1", forwarding, ["192.0.2.1/28"])]
+
+
 def test_parse_logical_interfaces_reads_both_address_families():
     """The lines below a row can mix IPv4 and IPv6."""
     text = (
