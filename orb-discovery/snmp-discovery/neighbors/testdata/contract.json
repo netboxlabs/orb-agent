@@ -4298,16 +4298,16 @@
            {"device": "dev-a", "name": "Ethernet3", "type": "1000base-t", "mac": "00005e005313"}
          ],
          "neighbors": [
-           {"local_port": "Ethernet1", "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "system_name": "sw-b", "port_id": {"subtype": 7, "text": "2"}, "port_description": "Uplink", "local_device": "dev-a"},
-           {"local_port": "Ethernet2", "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "system_name": "sw-b", "port_id": {"subtype": 7, "text": "39"}, "port_description": "Ethernet39", "local_device": "dev-a"},
-           {"local_port": "Ethernet3", "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "system_name": "sw-b", "port_id": {"subtype": 7, "text": "6"}, "port_description": "Ethernet6", "local_device": "dev-a"}
+           {"local_port": "Ethernet1", "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "system_name": "sw-b", "port_id": {"subtype": 7, "text": "2"}, "port_description": "Up 1", "local_device": "dev-a"},
+           {"local_port": "Ethernet2", "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "system_name": "sw-b", "port_id": {"subtype": 7, "text": "39"}, "port_description": "Eth39", "local_device": "dev-a"},
+           {"local_port": "Ethernet3", "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "system_name": "sw-b", "port_id": {"subtype": 7, "text": "6"}, "port_description": "Eth6", "local_device": "dev-a"}
          ],
          "unplaced": []},
         {"key": "t2", "names": ["sw-b"], "chassis_id": {"subtype": 4, "hex": "00005e005302"}, "lldp_read": true,
          "interfaces": [
            {"device": "dev-b", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005381", "port_id": {"subtype": 7, "text": "1"}},
-           {"device": "dev-b", "name": "Ethernet2", "type": "1000base-t", "mac": "00005e005382", "port_id": {"subtype": 7, "text": "2"}, "alt_names": ["Uplink"]},
-           {"device": "dev-b", "name": "Ethernet3", "type": "1000base-t", "mac": "00005e005383", "port_id": {"subtype": 7, "text": "3"}, "alt_names": ["Uplink"]},
+           {"device": "dev-b", "name": "Ethernet2", "type": "1000base-t", "mac": "00005e005382", "port_id": {"subtype": 7, "text": "2"}, "alt_names": ["Uplink 1"]},
+           {"device": "dev-b", "name": "Ethernet3", "type": "1000base-t", "mac": "00005e005383", "port_id": {"subtype": 7, "text": "3"}, "alt_names": ["Uplink 1"]},
            {"device": "dev-b", "name": "Ethernet4", "type": "1000base-t", "mac": "00005e005384", "port_id": {"subtype": 7, "text": "4"}},
            {"device": "dev-b", "name": "Ethernet5", "type": "1000base-t", "mac": "00005e005385", "port_id": {"subtype": 7, "text": "5"}},
            {"device": "dev-b", "name": "Ethernet6", "type": "1000base-t", "mac": "00005e005386", "port_id": {"subtype": 7, "text": "6"}},
