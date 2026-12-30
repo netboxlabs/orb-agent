@@ -27,7 +27,7 @@
       }
     }
   },
-  "bridge-v40": {
+  "bridge-v1": {
     "ipv4": {
       "203.0.113.129": {
         "prefix_length": 26
@@ -37,6 +37,20 @@
   "site-gw-lab10": {
     "ipv4": {
       "203.0.113.225": {
+        "prefix_length": 28
+      }
+    }
+  },
+  "vlan20-v40": {
+    "ipv4": {
+      "203.0.113.241": {
+        "prefix_length": 28
+      }
+    }
+  },
+  "vlan20-v41": {
+    "ipv4": {
+      "203.0.113.209": {
         "prefix_length": 28
       }
     }

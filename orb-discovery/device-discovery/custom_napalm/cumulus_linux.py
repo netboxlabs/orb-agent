@@ -247,8 +247,9 @@ def _has_shared_addresses(interface: str, names: set[str]) -> bool:
     """Tell whether an interface, given as ``ip`` prints it, is one of VRRP or VRR. ``names`` are all of the device's."""
     name, _, parent = interface.partition("@")
     vrr = parent.replace(".", "-") + "-v"
-    # Without a bridge-v0, bridge-v10@bridge is an interface for VLAN 10.
-    is_vrr = vrr + "0" in names and name.startswith(vrr) and name[len(vrr):].isdigit()
+    number = name.removeprefix(vrr)
+    # Unless vlan10-v0 to vlan10-v39 are all there, vlan10-v40@vlan10 is an interface for VLAN 40.
+    is_vrr = number != name and number.isdecimal() and all(f"{vrr}{n}" in names for n in range(int(number)))
     return is_vrr or bool(_VRRP_NAME_RE.fullmatch(name))
 
 

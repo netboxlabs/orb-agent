@@ -24,4 +24,5 @@ class TestCumulusDriver(BaseDriverTest):
             "vlan20-v0: not emitting 203.0.113.1, 2001:db8:20::1, shared between routers by VRRP or VRR",
             "vlan20-v1: not emitting 203.0.113.60, shared between routers by VRRP or VRR",
             "bridge-30-v0: not emitting 203.0.113.65, shared between routers by VRRP or VRR",
+            "vlan20-v2: not emitting 203.0.113.61, shared between routers by VRRP or VRR",
         ]
