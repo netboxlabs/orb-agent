@@ -376,6 +376,10 @@ class CumulusDriver(_napalm_base.NetworkDriver):
                 "speed": -1.0,
                 "mac_address": mac_address,
             }
+            # A bond can have any name, so its type comes from the kernel's
+            # MASTER flag. VRF devices have it too, together with NOARP.
+            if "MASTER" in flag_set and "NOARP" not in flag_set:
+                interfaces[intf]["type"] = "lag"
 
         return interfaces
 

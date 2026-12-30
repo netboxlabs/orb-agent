@@ -645,7 +645,7 @@ An optic the device serialises but does not identify — an inventory row with a
 
 ## LAG membership
 
-When a driver implements `get_interfaces_lag()`, each interface that is a member of a link aggregation carries a `lag` reference to its aggregate interface (`ae0`, `Port-channel1`, …). Nothing is created: both the member and the aggregate must already be among the discovered interfaces, and the aggregate must be typed `lag` (the built-in patterns type `ae*`, `Port-channel*` and `Bundle-Ether*` as `lag`). On by default; set `emit_lag_membership: false` to leave `lag` unset and skip the driver call.
+When a driver implements `get_interfaces_lag()`, each interface that is a member of a link aggregation carries a `lag` reference to its aggregate interface (`ae0`, `Port-channel1`, …). Nothing is created: both the member and the aggregate must already be among the discovered interfaces, and the aggregate must be typed `lag`, which the built-in patterns do for the usual [LAG names](./interface.md#built-in-patterns). On by default; set `emit_lag_membership: false` to leave `lag` unset and skip the driver call.
 
 **Physical ports only.** NetBox carries a LAG parent on the physical port and does not allow one on a virtual interface. Where a platform reports membership per logical unit — Junos does — the driver collapses every unit onto its physical port: `xe-0/0/24.0 → ae120.0` and `xe-0/0/24.1876 → ae120.1876` become one membership, `xe-0/0/24 → ae120`.
 
