@@ -786,6 +786,18 @@ func TestReceiver_KeepsEngineClocksPerCredential(t *testing.T) {
 	h.send(t, v3AuthPrivTrapAt(t, mine, engineID, 8, 1))
 	waitFor(t, 1, func() int64 { return h.tally.droppedCount(DropV3NotInTimeWindow) })
 	assert.Equal(t, int64(1), h.tally.receivedCount(src.String(), "core", "linkDown", V3), "and for the same credential it still is one")
+	// The replay was authenticated with core's credential, so it is core's
+	// drop, and not that of the policy naming the address with another user.
+	assert.Equal(t, int64(1), h.tally.policyDroppedCount("core", DropV3NotInTimeWindow))
+	assert.Equal(t, int64(0), h.tally.policyDroppedCount("edge", DropV3NotInTimeWindow), "a policy whose credential did not verify the datagram")
+
+	// Two policies holding the credential that verified it both count it.
+	h.reg.Register("also-core", []Device{{Policy: "also-core", Addr: src, User: &mine}}, nil)
+	h.send(t, v3AuthPrivTrapAt(t, mine, engineID, 7, 1))
+	waitFor(t, 2, func() int64 { return h.tally.droppedCount(DropV3NotInTimeWindow) })
+	assert.Equal(t, int64(2), h.tally.policyDroppedCount("core", DropV3NotInTimeWindow))
+	assert.Equal(t, int64(1), h.tally.policyDroppedCount("also-core", DropV3NotInTimeWindow))
+	assert.Equal(t, int64(0), h.tally.policyDroppedCount("edge", DropV3NotInTimeWindow))
 }
 
 // The clock key and the credential-table cache key are both built from

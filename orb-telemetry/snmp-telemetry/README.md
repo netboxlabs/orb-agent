@@ -383,7 +383,9 @@ A trap is counted, not stored. Three metrics describe what arrived:
     as the policy receives traps, so the first drop shows as an increase. A
     datagram from a device two policies name counts once for each, and
     `series_limit` counts for each policy that had no room for the trap,
-    whether or not another policy counted it.
+    whether or not another policy counted it. `v3_not_in_time_window` is
+    the exception: the datagram was authenticated, so it counts only for
+    the policies holding the credential that verified it, as a trap would.
   - Once for the process, in the scope that names no policy, with every
     reason: one drop per datagram, which is what adds up with
     `snmp.traps_datagrams` below.

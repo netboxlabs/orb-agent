@@ -364,7 +364,12 @@ func (r *Receiver) loop() {
 		if tr.Version == V3 {
 			sp := pkt.SecurityParameters.(*gosnmp.UsmSecurityParameters)
 			if !r.clocks.check(clockKey(src, sp, pkt.MsgFlags), sp.AuthoritativeEngineBoots, sp.AuthoritativeEngineTime) {
-				r.drop(DropV3NotInTimeWindow, src, "", policies...)
+				// The datagram was authenticated, so the replay is one of
+				// the credential that verified it: it is counted for the
+				// policies holding that credential, as a trap would be,
+				// and not for another policy that names the address with
+				// another user.
+				r.drop(DropV3NotInTimeWindow, src, "", r.reg.PoliciesAt(src, credentialMatcher(sp, pkt.MsgFlags))...)
 				continue
 			}
 		}
