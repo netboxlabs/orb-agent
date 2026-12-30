@@ -50,7 +50,7 @@ func TestResolveInterfaceType_ReportsRateTypes(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name+" "+c.ifType, func(t *testing.T) {
-			typ, byRate := resolveInterfaceType(c.name, c.name, c.ifType, c.speed, "", pm, 0)
+			typ, byRate := resolveInterfaceType(c.name, deviceNames{c.name, c.name}, c.ifType, c.speed, "", pm, 0)
 			assert.Equal(t, c.want, typ)
 			assert.Equal(t, c.byRate, byRate)
 		})
@@ -64,11 +64,11 @@ func TestResolveInterfaceType_ConfiguredTypesAreNotRateTypes(t *testing.T) {
 	pm, err := NewPatternMatcher(MergePatterns(user, true))
 	assert.NoError(t, err)
 
-	typ, byRate := resolveInterfaceType("25", "25", "6", mbps(1000), "", pm, len(user))
+	typ, byRate := resolveInterfaceType("25", deviceNames{"25", "25"}, "6", mbps(1000), "", pm, len(user))
 	assert.Equal(t, "1000base-t", typ)
 	assert.False(t, byRate, "a type from the user's patterns")
 
-	typ, byRate = resolveInterfaceType("port9", "port9", "6", nil, "1000base-t", builtinsOnly(t), 0)
+	typ, byRate = resolveInterfaceType("port9", deviceNames{"port9", "port9"}, "6", nil, "1000base-t", builtinsOnly(t), 0)
 	assert.Equal(t, "1000base-t", typ)
 	assert.False(t, byRate, "a type from defaults.interface.type")
 }

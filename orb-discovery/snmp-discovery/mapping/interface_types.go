@@ -1,6 +1,9 @@
 package mapping
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // looksDescriptive reports whether s looks like a hardware description
 // (e.g. Dell PowerConnect's "Unit: 1 Slot: 0 Port: 1 Gigabit - Level")
@@ -51,25 +54,116 @@ func ExtractParentInterfaceName(interfaceName string) string {
 	return ""
 }
 
-// dotSeparated reports whether name parses as a child whose separator is a
-// dot.
-func dotSeparated(name string) bool {
+// dottedParent returns the parent name of a child whose separator is a dot,
+// or "" when name is no such child.
+func dottedParent(name string) string {
 	parent := ExtractParentInterfaceName(name)
-	return parent != "" && name[len(parent)] == '.'
+	if parent == "" || name[len(parent)] != '.' {
+		return ""
+	}
+	return parent
 }
 
-// dottedNameDisputed reports whether ifName, the device's own name for the
-// interface, contradicts a dot-separated name taken from ifDescr: ifName has
-// no dot, and the ifType maps to a type on its own. A dot in ifName itself is
-// never disputed. An empty, placeholder or descriptive ifName, or an ifType
-// with no mapping, is no evidence against the name.
-func dottedNameDisputed(name, ifName, ifType string) bool {
-	if !dotSeparated(name) || ifName == "" || ifName == DefaultInterfaceName ||
-		looksDescriptive(ifName) || dotSeparated(ifName) {
+// usableIfName reports whether ifName names the interface: it is not empty,
+// a placeholder or descriptive.
+func usableIfName(ifName string) bool {
+	return ifName != "" && ifName != DefaultInterfaceName && !looksDescriptive(ifName)
+}
+
+// deviceNames are the names the device gives one interface.
+type deviceNames struct{ ifDescr, ifName string }
+
+// own returns the interface's own name: ifName when it is usable, or else
+// ifDescr, which is free text and on some platforms the user's description.
+func (n deviceNames) own() string {
+	if usableIfName(n.ifName) {
+		return n.ifName
+	}
+	return n.ifDescr
+}
+
+// networkDeviceName is a lower-case name as systems built on Linux give an
+// interface: "eth0", "br-lan", "switch.vlan". Each part between dots starts
+// with a letter, so the "port1.0" of "port1.0.1" is none.
+var networkDeviceName = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)*$`)
+
+// ethernetUnit is the name of a unit on an Ethernet or Eth port:
+// "Ethernet1/1.100", "Eth1/1.100". No built-in pattern has the port's name,
+// since that would give a type to ports whose speed is not known.
+var ethernetUnit = regexp.MustCompile(`(?i)^eth(ernet)?\s?\d+([/:]\d+)*\.\d+$`)
+
+// numberedPort is the name of a port numbered with dots: "1.16.4", "F3/1.1/1".
+var numberedPort = regexp.MustCompile(`^[A-Z]?\d[\d./]*$`)
+
+// bareNumber is a name that is only a number, such as "3/1". It does not say
+// what kind of interface has it.
+var bareNumber = regexp.MustCompile(`^\d[\d/]*$`)
+
+// IANAifType values of an interface that is none of the listed types, and of
+// the IP and MPLS layers, which can have the name of the interface they run on.
+const (
+	ianaOther     = "1"
+	ianaIPForward = "142"
+	ianaMPLS      = "166"
+)
+
+// dottedNameDisputed reports whether a dot-separated name may belong to a
+// port, so that the dot alone does not make the interface a subinterface.
+// The interface's own name (see deviceNames) and its ifType decide:
+//   - When the own name has no dot, the dot is only in ifDescr. An ifType that
+//     maps to a type speaks against a subinterface, and so does an own name
+//     known as a port's or a LAG's. With an ifType of other nothing speaks for
+//     one, unless the own name is known as a virtual interface's.
+//   - When it has one, an Ethernet port or a LAG is disputed if what stands
+//     before the dot is not a name interfaces are known to have: "1.1",
+//     "port1.0.1", "2.5GigabitEthernet 1/1". With an ifType of other the name
+//     must be that of a port numbered with dots.
+//
+// A disputed interface is a subinterface after all when its parent is on the
+// device; see settleDisputedUnits.
+func dottedNameDisputed(name string, names deviceNames, ifType string, patternMatcher *PatternMatcher, userPatternCount int) bool {
+	if dottedParent(name) == "" {
 		return false
 	}
-	_, mapped := InterfaceTypeMap[ifType]
-	return mapped || isEthernetInterfaceType(ifType)
+	mappedType, mapped := InterfaceTypeMap[ifType]
+	ethernet := isEthernetInterfaceType(ifType)
+	own := names.own()
+	parent := dottedParent(own)
+	if parent == "" {
+		switch {
+		case mapped || ethernet:
+			return true
+		case ifType == ianaIPForward || ifType == ianaMPLS || patternMatcher == nil:
+			return false
+		}
+		ownType, _ := patternMatcher.matchBuiltin(own, userPatternCount)
+		return ownType != "virtual" && (ownType != "" || ifType == ianaOther)
+	}
+	portLike := ethernet || mappedType == netboxLagType || ifType == ianaOther && numberedPort.MatchString(own)
+	if patternMatcher == nil || !portLike {
+		return false
+	}
+	_, known := patternMatcher.bestBuiltin(parent, userPatternCount)
+	return !known && !networkDeviceName.MatchString(parent) && !ethernetUnit.MatchString(own)
+}
+
+// lagByName reports whether an interface is a LAG because its name says so.
+// Some platforms give an aggregate the ifType of an Ethernet port,
+// propVirtual, or one that maps to no type (other, propMultiplexor) rather
+// than ieee8023adLag. That must be its own name, since the ifDescr of a member
+// may say which LAG it is in. Only when the own name is a bare number, and the
+// interface no Ethernet port, does the ifDescr count ("Link Aggregate 1" with
+// ifName "3/1").
+func lagByName(names deviceNames, ifType string, patternMatcher *PatternMatcher, userPatternCount int) bool {
+	if _, mapped := InterfaceTypeMap[ifType]; mapped && ifType != ifTypePropVirtual ||
+		ifType == ianaIPForward || ifType == ianaMPLS {
+		return false
+	}
+	name := names.own()
+	if !isEthernetInterfaceType(ifType) && bareNumber.MatchString(name) {
+		name = names.ifDescr
+	}
+	return patternMatcher.isLag(name, userPatternCount)
 }
 
 // InterfaceTypeMap maps SNMP ifType integer values to NetBox interface type strings
@@ -283,13 +377,14 @@ func ethernetTypeForMbps(speedMbps int64) string {
 // ResolveInterfaceType determines interface type, first match wins:
 // 0. Subinterface detection (structural)
 // 1. User-defined patterns (only the user's own)
-// 2. Ethernet speed, then a LAG name on ifType 53 (propVirtual), then the
-// SNMP ifType mapping
+// 2. A LAG name on an ifType that does not say what the interface is, then
+// Ethernet speed, then the SNMP ifType mapping
 // 3. Built-in patterns
 // 4. Default fallback
 //
-// ifName is the interface's IF-MIB ifName, which can dispute a dot in an
-// interfaceName taken from ifDescr. Empty when the walk carries none.
+// interfaceName is the name sent, here taken for the interface's ifDescr.
+// ifName is its IF-MIB ifName, which can dispute a dot in the ifDescr, and can
+// name a LAG where the ifDescr is free text. Empty when the walk carries none.
 //
 // An Ethernet port is typed at least at the rate its name states when a
 // built-in pattern knows that rate: a GigabitEthernet port that negotiated
@@ -304,8 +399,8 @@ func ResolveInterfaceType(
 	patternMatcher *PatternMatcher,
 	userPatternCount int,
 ) string {
-	interfaceType, _ := resolveInterfaceType(interfaceName, ifName, ifType, speed,
-		defaultInterfaceType, patternMatcher, userPatternCount)
+	interfaceType, _ := resolveInterfaceType(interfaceName, deviceNames{ifDescr: interfaceName, ifName: ifName},
+		ifType, speed, defaultInterfaceType, patternMatcher, userPatternCount)
 	return interfaceType
 }
 
@@ -320,7 +415,7 @@ func ResolveInterfaceType(
 // not the one of that speed.
 func resolveInterfaceType(
 	interfaceName string,
-	ifName string,
+	names deviceNames,
 	ifType string,
 	speed *int64,
 	defaultInterfaceType string,
@@ -330,9 +425,8 @@ func resolveInterfaceType(
 	// Tier 0: Subinterface detection (highest priority - structural)
 	// A dot-separated child is a subinterface and is virtual whatever its
 	// ifType: platforms commonly publish a unit with the ifType of the port
-	// it runs on. ifName is the device's own name for the interface and
-	// ifDescr is free text, so a dot that only ifDescr carries is set aside
-	// when ifName disputes it; see dottedNameDisputed.
+	// it runs on. Ports have dots in their names too, so the dot is set aside
+	// when the device's own data disputes it; see dottedNameDisputed.
 	//
 	// The colon is not that separator. It also names channelized lanes
 	// (Aruba CX 1/1/11:1, Extreme SLX Ethernet 0/54:1), ONU ports (BDCOM
@@ -349,7 +443,7 @@ func resolveInterfaceType(
 			if ifType == "" || isLogicalIfType(ifType) {
 				return "virtual", false
 			}
-		case !dottedNameDisputed(interfaceName, ifName, ifType):
+		case !dottedNameDisputed(interfaceName, names, ifType, patternMatcher, userPatternCount):
 			return "virtual", false
 		}
 	}
@@ -363,9 +457,12 @@ func resolveInterfaceType(
 		}
 	}
 
-	// Tier 2: Ethernet speed, raised to the rate the name states. A speed of
-	// 10 Mbps or less says nothing about the port, so the name decides at
-	// Tier 3.
+	// Tier 2: What the device reports.
+	if lagByName(names, ifType, patternMatcher, userPatternCount) {
+		return netboxLagType, false
+	}
+	// Ethernet speed, raised to the rate the name states. A speed of 10 Mbps
+	// or less says nothing about the port, so the name decides at Tier 3.
 	if isEthernetInterfaceType(ifType) && speed != nil && *speed > 0 {
 		speedMbps := *speed / 1000
 		lane := false
@@ -380,19 +477,15 @@ func resolveInterfaceType(
 			return eType, !lane
 		}
 	}
-	// Some platforms report an aggregate as propVirtual rather than
-	// ieee8023adLag; a LAG name says which it is.
-	if ifType == ifTypePropVirtual && patternMatcher != nil &&
-		patternMatcher.findBestMatch(interfaceName, patternMatcher.builtinPatterns(userPatternCount)) == netboxLagType {
-		return netboxLagType, false
-	}
 	if netboxType, found := InterfaceTypeMap[ifType]; found {
 		return netboxType, false
 	}
 
-	// Tier 3: Built-in patterns (vendor defaults)
+	// Tier 3: Built-in patterns (vendor defaults). Tier 2 has settled which
+	// interfaces are LAGs; a LAG's name here is that of another interface.
 	if patternMatcher != nil {
-		if matchedType, rate := patternMatcher.matchBuiltin(interfaceName, userPatternCount); matchedType != "" {
+		if matchedType, rate := patternMatcher.matchBuiltin(interfaceName, userPatternCount); matchedType != "" &&
+			matchedType != netboxLagType {
 			return matchedType, rate > 0 && isEthernetInterfaceType(ifType)
 		}
 	}

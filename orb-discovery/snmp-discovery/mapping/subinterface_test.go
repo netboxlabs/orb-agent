@@ -488,10 +488,10 @@ func TestGetInterfaceByName(t *testing.T) {
 	}
 }
 
-// NetBox refuses a parent on anything but a virtual interface, and a
-// refused interface fails the whole target's ingestion. A colon-named
-// child the device types as a port is a port, so it is left without the
-// reference rather than given one that cannot be stored.
+// NetBox refuses a parent on anything but a virtual interface, and with it the
+// whole interface. A colon-named child the device types as a port is a port,
+// so it is left without the reference rather than given one that cannot be
+// stored.
 func TestResolveSubinterfaceParents_SkipsNonVirtualChildren(t *testing.T) {
 	logger := slog.Default()
 	registry := mapping.NewEntityRegistry(logger)

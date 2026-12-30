@@ -1210,7 +1210,7 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 	// from IEEE8023-LAG-MIB. Runs after stack translation so the member and
 	// aggregate Device pointers already name the owning member.
 	if r.config.Options.LagMembershipEnabled() {
-		mapping.AttachLagMembership(oids, ifIndexByIface, log)
+		mapping.AttachLagMembership(oids, ifIndexByIface, mapper.IsInterfaceExcluded, log)
 	}
 
 	// VRF discovery: translate the walked VRF MIB rows (the columns are
