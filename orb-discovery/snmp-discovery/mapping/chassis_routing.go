@@ -259,9 +259,11 @@ type StackPlaces struct {
 	// Members tells which member each device is. A device that is no stack is
 	// one when it lists a chassis.
 	Members map[*diode.Device]StackMember
-	// Unplaced holds, by name, the interfaces that neither entAliasMappingTable
-	// nor their name puts on a member. TranslateAsStack leaves those on the
-	// stack's own device.
+	// Placed holds the names of the interfaces that entAliasMappingTable or their
+	// name puts on a member. One that several share can be in Unplaced too.
+	Placed map[string]bool
+	// Unplaced holds, by name, those that neither does. TranslateAsStack leaves
+	// them on the stack's own device.
 	Unplaced map[string]Unplaced
 }
 
@@ -304,7 +306,7 @@ func StackPlacesFrom(entities []diode.Entity, oids ObjectIDValueMap, ifIndexByIf
 	router := newChassisRouter(inv, oids, log)
 	members := MemberDevicesFromEntities(entities, &inv)
 
-	places := StackPlaces{Members: map[*diode.Device]StackMember{}, Unplaced: map[string]Unplaced{}}
+	places := StackPlaces{Members: map[*diode.Device]StackMember{}, Placed: map[string]bool{}, Unplaced: map[string]Unplaced{}}
 	for i, m := range inv.Members {
 		places.Members[members[m.ID]] = StackMember{Number: m.ID, First: i == 0, Serial: m.Serial}
 	}
@@ -313,15 +315,14 @@ func StackPlacesFrom(entities []diode.Entity, oids ObjectIDValueMap, ifIndexByIf
 	}
 	mapped := false
 	for iface, ifIndex := range ifIndexByIface {
-		if id, inTable := router.routeIfIndex(ifIndex); inTable && isMember(id) {
-			mapped = true
-			continue
-		}
 		name := iface.GetName()
-		if id, named := ParseMemberID(name); named && isMember(id) {
-			continue
+		if id, inTable := router.routeIfIndex(ifIndex); inTable && isMember(id) {
+			mapped, places.Placed[name] = true, true
+		} else if id, named := ParseMemberID(name); named && isMember(id) {
+			places.Placed[name] = true
+		} else {
+			places.Unplaced[name] = Untold
 		}
-		places.Unplaced[name] = Untold
 	}
 	for name := range places.Unplaced {
 		switch id := leadingNumber(name); {

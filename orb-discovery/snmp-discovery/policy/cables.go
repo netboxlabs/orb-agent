@@ -548,9 +548,10 @@ func (r *neighborRead) cableType(ifIndex int, iface *diode.Interface) string {
 }
 
 // buildNeighborRecord turns the entities of one read and what the crawl
-// collected into a record. untyped holds the places in it of the interfaces that gave
-// no ifType. ok is false when no interface of the read can be referenced.
-func buildNeighborRecord(entities []diode.Entity, read *neighborRead) (rec neighbors.Record, untyped []int, ok bool) {
+// collected into a record. noCable holds the places in it of the interfaces no
+// cable may end on, as they gave no ifType or go by a name another read may not
+// give them. ok is false when no interface of the read can be referenced.
+func buildNeighborRecord(entities []diode.Entity, read *neighborRead) (rec neighbors.Record, noCable []int, ok bool) {
 	sent := sentInterfaces(entities, read)
 	ifIndexes := slices.Sorted(maps.Keys(sent))
 
@@ -584,9 +585,8 @@ func buildNeighborRecord(entities []diode.Entity, read *neighborRead) (rec neigh
 		if !keep {
 			continue
 		}
-		f.HearsOnly = f.HearsOnly || read.namedOtherwise[ifIndex]
-		if read.untyped[ifIndex] {
-			untyped = append(untyped, len(rec.Interfaces))
+		if read.untyped[ifIndex] || read.namedOtherwise[ifIndex] {
+			noCable = append(noCable, len(rec.Interfaces))
 		}
 		if n, isPlaced := portOn[ifIndex]; isPlaced {
 			if id, has := read.data.LocPorts[n]; has {
@@ -605,7 +605,7 @@ func buildNeighborRecord(entities []diode.Entity, read *neighborRead) (rec neigh
 	}
 	rec.LLDPRead = read.lldpRead
 	if !read.lldpRead {
-		return rec, untyped, true
+		return rec, noCable, true
 	}
 	rec.ChassisID = copyID(read.data.LocChassis)
 	for _, row := range read.data.Rem {
@@ -622,7 +622,7 @@ func buildNeighborRecord(entities []diode.Entity, read *neighborRead) (rec neigh
 		}
 		rec.Unplaced = append(rec.Unplaced, n)
 	}
-	return rec, untyped, true
+	return rec, noCable, true
 }
 
 // recordInterface describes a sent interface to the store, typ being its type to the
@@ -837,15 +837,15 @@ func (r *Runner) storeNeighbors(log *slog.Logger, key, runID string, entities []
 		}
 	}()
 
-	rec, untyped, ok := buildNeighborRecord(entities, read)
+	rec, noCable, ok := buildNeighborRecord(entities, read)
 	if !ok {
 		return false
 	}
 	if moved := r.stackPorts.hold(key, stackViewOf(read.stack), &rec); moved > 0 {
 		log.Warn(portsMovedMsg, "ports", moved)
 	}
-	// Only now: a stack has to remember which member these are on too.
-	for _, i := range untyped {
+	// Only now: these tell a stack which member its ports are on too.
+	for _, i := range noCable {
 		rec.Interfaces[i].HearsOnly = true
 	}
 	r.neighborStore.Hold(key, rec)

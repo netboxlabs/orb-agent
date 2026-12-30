@@ -2011,6 +2011,8 @@ func TestAnInterfaceLLDPCannotRunOnTakesNoCable(t *testing.T) {
 	bridged := add(swB(lldpPort{ifIndex: 7, name: "eno1", mac: macB7, portID: byMAC(macB7), hears: []lldpHeard{toA}}), 8, 6, "br0")
 	bridged[".1.3.6.1.2.1.2.2.1.6.8"] = bridged[".1.3.6.1.2.1.2.2.1.6.7"]
 	described := add(swB(lldpPort{ifIndex: 5, name: "port5"}, lldpPort{ifIndex: 24, name: "port24"}), 5, 6, "port24")
+	silent := silentSwB()
+	maps.DeleteFunc(silent, func(oid string, _ snmp.PDU) bool { return strings.HasPrefix(oid, oidLLDP) })
 	alias := func(text string) lldpID { return lldpID{subtype: neighbors.PortSubtypeInterfaceAlias, value: text} }
 	numbered := swB(
 		lldpPort{ifIndex: 101, name: "Ethernet1", portID: alias("core"), hears: []lldpHeard{toA}},
@@ -2053,8 +2055,13 @@ func TestAnInterfaceLLDPCannotRunOnTakesNoCable(t *testing.T) {
 		},
 		"an interface without an ifType": {
 			patterns: "\n        interface: {if_type: other}",
-			rows:     untyped(7, untyped(8, swB(lldpPort{ifIndex: 7, name: "Vlan1", hears: []lldpHeard{toA}}, lldpPort{ifIndex: 8, name: "Vlan2"}))),
-			hears:    heard("sw-b", chassisB, "Vlan1"),
+			rows: untyped(6, untyped(7, untyped(8, swB(
+				lldpPort{ifIndex: 6, name: "Vlan1"}, lldpPort{ifIndex: 7, name: "Vlan2", hears: []lldpHeard{toA}}, lldpPort{ifIndex: 8, name: "Vlan3"})))),
+			hears: heard("sw-b", chassisB, "Vlan2"),
+		},
+		"a port without an ifType, on a device without LLDP": {
+			patterns: "\n        interface: {if_type: other}",
+			rows:     untyped(7, silent), hears: heard("sw-b", macB7, "Ethernet7"),
 		},
 		"a port without an ifType, whose bridge has its MAC": {
 			patterns: "\n        interface: {if_type: other}",
@@ -3472,11 +3479,13 @@ func TestAPortItsStackMapsLate(t *testing.T) {
 		return w
 	}
 	type round struct {
-		out     string            // the chassis that is out, if any
-		mapped  map[string]string // the ports the map has, each to its chassis
-		untyped string            // the port that gives no ifType, if any
-		wires   wires
-		want    []string
+		out      string            // the chassis that is out, if any
+		mapped   map[string]string // the ports the map has, each to its chassis
+		untyped  string            // the port that gives no ifType, if any
+		alike    bool              // whether all ports have one ifDescr
+		noIfName string            // the port without an ifName row, if any
+		wires    wires
+		want     []string
 	}
 	two := map[string]string{first: chassis1, second: chassis2}
 	three := map[string]string{first: chassis1, second: chassis2, late: chassis2}
@@ -3497,6 +3506,10 @@ func TestAPortItsStackMapsLate(t *testing.T) {
 	restart1 := round{out: chassis1, mapped: active2, wires: second2.wires}
 	linkedUntyped := round{mapped: three, untyped: late, wires: linked.wires, want: empty.want}
 	firstRow := round{mapped: map[string]string{second: chassis2}, untyped: second, wires: linked.wires, want: []string{link1}}
+	alike := round{mapped: two, alike: true, wires: links, want: []string{link1, link2}}
+	alikeInPart := round{mapped: two, alike: true, noIfName: second, wires: links} // all go by that ifDescr
+	alikeLost := round{alike: true, wires: links}
+	alikeBoth := round{alike: true, noIfName: second, wires: links}
 	for name, rounds := range map[string][]round{
 		"an optic goes in":                         {empty, linked, alone, alone, linked},
 		"the link is up ahead of its row":          {empty, early, linked, alone, linked},
@@ -3509,6 +3522,9 @@ func TestAPortItsStackMapsLate(t *testing.T) {
 		"the active member goes out":               {first1, restart1, second2, restart1, first1},
 		"it gives no ifType, then the map lost it": {linkedUntyped, early, early, linked},
 		"the one port the map has gives no ifType": {firstRow, linked},
+		"an ifName is missing, then the map":       {alike, alikeInPart, alikeLost, alikeLost, alike},
+		"an ifName is missing with the map":        {alike, alikeBoth, alikeLost, alike},
+		"the first read lacks an ifName":           {alikeInPart, alikeLost, alike},
 	} {
 		t.Run(name, func(t *testing.T) {
 			lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{})
@@ -3540,8 +3556,17 @@ func TestAPortItsStackMapsLate(t *testing.T) {
 				maps.DeleteFunc(pair, func(oid string, _ snmp.PDU) bool {
 					return round.out != "" && strings.HasPrefix(oid, oidEntPhysical) && strings.HasSuffix(oid, "."+round.out)
 				})
+				ports := []string{first, second, late, mgmt}
 				if round.untyped != "" {
-					delete(pair, ".1.3.6.1.2.1.2.2.1.3."+strconv.Itoa(1+slices.Index([]string{first, second, late, mgmt}, round.untyped)))
+					delete(pair, ".1.3.6.1.2.1.2.2.1.3."+strconv.Itoa(1+slices.Index(ports, round.untyped)))
+				}
+				if round.alike {
+					for n := range ports {
+						pair[".1.3.6.1.2.1.2.2.1.2."+strconv.Itoa(n+1)] = snmp.PDU{Type: gosnmp.OctetString, Value: "Ethernet Interface"}
+					}
+				}
+				if round.noIfName != "" {
+					delete(pair, ".1.3.6.1.2.1.31.1.1.1.1."+strconv.Itoa(1+slices.Index(ports, round.noIfName)))
 				}
 				lab.agents.set(hostA, &rowWalker{rows: pair})
 				lab.agents.set(hostB, &rowWalker{rows: lldpAgent("sw-b", chassisB, swB...)})
@@ -3563,7 +3588,8 @@ func TestAPortItsStackMapsLate(t *testing.T) {
 // An interface that comes up while the crawl reads, or goes away, as those of a
 // stack's member do, can have a row of only one of ifDescr and ifName. When that
 // is not the one it is named by, it goes by its name in this read only, so no
-// cable goes to it.
+// cable goes to it. Interfaces that share an ifDescr go by their ifNames when each
+// has one, so one without it changes the names of all.
 func TestAPortWithANameOfOneReadGetsNoCable(t *testing.T) {
 	const ifDescr, ifName, none = ".1.3.6.1.2.1.2.2.1.2.", ".1.3.6.1.2.1.31.1.1.1.1.", "-"
 	const byIfName = "\n        interface_name_source: ifname"
@@ -3576,51 +3602,63 @@ func TestAPortWithANameOfOneReadGetsNoCable(t *testing.T) {
 	for name, tc := range map[string]struct {
 		options       string
 		descrs, names texts
-		want          []string
+		want          texts // the names of ports 1 to 3 on their cables
 	}{
-		"each has both":                               {"", long, short, long[:3]},
-		"one has no ifDescr":                          {"", without(long, 2), short, []string{long[0], long[2]}},
-		"one has no ifDescr, named by ifName":         {byIfName, without(long, 2), short, short[:3]},
-		"one has an empty ifDescr":                    {"", texts{long[0], "", long[2], long[3]}, short, []string{short[1], long[0], long[2]}},
-		"one has no ifName":                           {"", long, without(short, 2), long[:3]},
-		"one has no ifName, named by ifName":          {byIfName, long, without(short, 2), []string{short[0], short[2]}},
-		"one has no ifName, ifDescr tells what it is": {"", hardware, without(short, 2), []string{short[0], short[2]}},
-		"one has no ifName, all of one ifDescr":       {"", same, without(short, 2), nil},
-		"all of one ifDescr":                          {"", same, short, short[:3]},
-		"the ports have no ifDescr, others do":        {"", texts{none, none, none, long[3]}, texts{short[0], short[1], short[2], none}, short[:3]},
-		"none has an ifDescr":                         {"", texts{none, none, none, none}, short, short[:3]},
+		"each has both":                               {"", long, short, long},
+		"one has no ifDescr":                          {"", without(long, 2), short, without(long, 2)},
+		"one has no ifDescr, named by ifName":         {byIfName, without(long, 2), short, short},
+		"one has an empty ifDescr":                    {"", texts{long[0], "", long[2], long[3]}, short, texts{long[0], short[1], long[2]}},
+		"one has no ifName":                           {"", long, without(short, 2), long},
+		"one has no ifName, named by ifName":          {byIfName, long, without(short, 2), without(short, 2)},
+		"one has no ifName, ifDescr tells what it is": {"", hardware, without(short, 2), without(short, 2)},
+		"one has no ifName, all of one ifDescr":       {"", same, without(short, 2), texts{none, none, none}},
+		"one has no ifName, and shares an ifDescr":    {"", texts{same[0], same[1], long[2], long[3]}, without(short, 2), texts{none, none, long[2]}},
+		"all of one ifDescr":                          {"", same, short, short},
+		"the ports have no ifDescr, others do":        {"", texts{none, none, none, long[3]}, texts{short[0], short[1], short[2], none}, short},
+		"none has an ifDescr":                         {"", texts{none, none, none, none}, short, short},
 	} {
-		t.Run(name, func(t *testing.T) {
-			var near, far []lldpPort
-			for n := 1; n <= 3; n++ {
-				eth, ethernet := fmt.Sprintf("Eth%d", n), fmt.Sprintf("Ethernet%d", n)
-				near = append(near, lldpPort{ifIndex: n, name: eth, mac: fmt.Sprintf("00:00:5e:00:53:1%d", n), hears: []lldpHeard{heard("sw-b", chassisB, ethernet)}})
-				far = append(far, lldpPort{ifIndex: n, name: ethernet, mac: fmt.Sprintf("00:00:5e:00:53:2%d", n), hears: []lldpHeard{heard("sw-a", chassisA, eth)}})
-			}
-			rows := lldpAgent("sw-a", chassisA, near...)
-			for n := range 4 {
-				for column, text := range map[string]string{ifDescr: tc.descrs[n], ifName: tc.names[n]} {
-					oid := column + strconv.Itoa(n+1)
-					delete(rows, oid)
-					if text != none {
-						rows[oid] = snmp.PDU{Type: gosnmp.OctetString, Value: text}
+		// Three ports of one name end no cable whatever the rule. One of them could.
+		for _, wired := range [][]int{{1, 2, 3}, {1}, {2}, {3}} {
+			t.Run(fmt.Sprintf("%s, wired %v", name, wired), func(t *testing.T) {
+				var near, far []lldpPort
+				var want []string
+				for n := 1; n <= 3; n++ {
+					eth, ethernet := fmt.Sprintf("Eth%d", n), fmt.Sprintf("Ethernet%d", n)
+					a := lldpPort{ifIndex: n, name: eth, mac: fmt.Sprintf("00:00:5e:00:53:1%d", n)}
+					b := lldpPort{ifIndex: n, name: ethernet, mac: fmt.Sprintf("00:00:5e:00:53:2%d", n)}
+					if slices.Contains(wired, n) {
+						a.hears, b.hears = []lldpHeard{heard("sw-b", chassisB, ethernet)}, []lldpHeard{heard("sw-a", chassisA, eth)}
+						if tc.want[n-1] != none {
+							want = append(want, tc.want[n-1])
+						}
+					}
+					near, far = append(near, a), append(far, b)
+				}
+				rows := lldpAgent("sw-a", chassisA, near...)
+				for n := range 4 {
+					for column, text := range map[string]string{ifDescr: tc.descrs[n], ifName: tc.names[n]} {
+						oid := column + strconv.Itoa(n+1)
+						delete(rows, oid)
+						if text != none {
+							rows[oid] = snmp.PDU{Type: gosnmp.OctetString, Value: text}
+						}
 					}
 				}
-			}
-			lab := newCableLab(t, cablePolicy(tc.options, bothTargets), map[string]map[string]snmp.PDU{
-				hostA: rows,
-				hostB: lldpAgent("sw-b", chassisB, far...),
+				lab := newCableLab(t, cablePolicy(tc.options, bothTargets), map[string]map[string]snmp.PDU{
+					hostA: rows,
+					hostB: lldpAgent("sw-b", chassisB, far...),
+				})
+				lab.read(0)
+				lab.read(1)
+				lab.pause()
+				got := map[string]bool{}
+				for _, c := range cablesIn(lab.client.recorded()...) {
+					near, _ := strings.CutPrefix(endNames(t, c)[0], "sw-a/")
+					got[near] = true
+				}
+				assert.ElementsMatch(t, want, slices.Collect(maps.Keys(got)))
 			})
-			lab.read(0)
-			lab.read(1)
-			lab.pause()
-			got := map[string]bool{}
-			for _, c := range cablesIn(lab.client.recorded()...) {
-				near, _ := strings.CutPrefix(endNames(t, c)[0], "sw-a/")
-				got[near] = true
-			}
-			assert.ElementsMatch(t, tc.want, slices.Collect(maps.Keys(got)))
-		})
+		}
 	}
 }
 
@@ -3866,8 +3904,13 @@ func TestStackPortsHold(t *testing.T) {
 			{"st=2", "-st mgmt, -st 2/1"},
 		},
 		"a port that goes to the member that is left": {{both, "st 1/1, st-2 mgmt"}, {"st=1", "st 1/1, st mgmt"}, {both, "st 1/1, st mgmt?, st-2 2/1"}},
-		"a port gone, then on another device":         {whole, {both, "st 1/1, st-2 2/2"}, {both, "st 1/1, st 2/1?, st-2 2/2"}},
-		"a port listed twice":                         {{both, "st 1/1, st A?, st-2 2/1"}, {both, "st 1/1, st A?, st A?, st-2 2/1"}},
+		"a port gone, then back without a member":     {whole, {both, "st 1/1, st-2 2/2"}, {both, "st 1/1, -st 2/1?, st-2 2/2"}, whole},
+		"a port that moves while it is not listed": {
+			{both, "st 1/1, st mgmt, st-2 2/1"},
+			{both, "st 1/1, st-2 2/1"},
+			{both, "st 1/1?, -st 2/1?, ~st mgmt?"},
+		},
+		"a port listed twice": {{both, "st 1/1, st A?, st-2 2/1"}, {both, "st 1/1, st A?, st A?, st-2 2/1"}},
 		"a port name each member has": {
 			{both, "st 1/1, st mgmt?, st-2 mgmt"},
 			{both, "st 1/1, st-2 mgmt, st mgmt?"},
@@ -3877,8 +3920,19 @@ func TestStackPortsHold(t *testing.T) {
 			{"st=1", "st 1/1, -st mgmt?"},
 		},
 		"a port name each member has, and one more comes": {{both, "st 1/1, st mgmt?, st-2 mgmt"}, {all, "st 1/1, st mgmt?, st-2 mgmt, st-3 mgmt"}},
-		"a VLAN interface on another device":              {{both, "st 1/1, st-2 2/1, st-2 Vlan1"}, {both, "st 1/1, st-2 2/1, st Vlan1?, st 1/2"}},
-		"a port without a name on one member":             {{both, "st 1/1, st unknown, st-2 2/1, st-2 unknown"}, {both, "st 1/1, st unknown?, st 1/2, st-2 2/1"}},
+		"a port name each member has, gone for a read": {
+			{both, "st 1/1, st mgmt, st-2 mgmt, st-2 2/1"},
+			{both, "st 1/1, st-2 2/1"},
+			{both, "st 1/1, -st mgmt?, st-2 2/1"},
+		},
+		"a port name a second member has too, with no member for one of them": {
+			{both, "st 1/1, st mgmt, st-2 2/1"},
+			{both, "st 1/1, -st mgmt?, -st-2 mgmt, st-2 2/1"},
+			{both, "st 1/1, -st mgmt?, -st-2 mgmt, st-2 2/1"},
+			{both, "st 1/1, st mgmt, st-2 mgmt, st-2 2/1"},
+		},
+		"a VLAN interface on another device":  {{both, "st 1/1, st-2 2/1, st-2 Vlan1"}, {both, "st 1/1, st-2 2/1, st Vlan1?, st 1/2"}},
+		"a port without a name on one member": {{both, "st 1/1, st unknown, st-2 2/1, st-2 unknown"}, {both, "st 1/1, st unknown?, st 1/2, st-2 2/1"}},
 		"a port named for another member, with no neighbor": {
 			{both, "st 1/1, ~st 2/9!, st-2 2/1"},
 			{both, "st 1/1, ~st 2/9!, st-2 2/1"},
@@ -3925,7 +3979,7 @@ func TestStackPortsHold(t *testing.T) {
 			var s stackPorts
 			for i, r := range reads {
 				var rec neighbors.Record
-				told := stackView{numbers: map[string]int{}, chassis: map[int]string{}, unplaced: map[string]mapping.Unplaced{}}
+				told := stackView{numbers: map[string]int{}, chassis: map[int]string{}, placed: map[string]bool{}, unplaced: map[string]mapping.Unplaced{}}
 				for _, member := range strings.Fields(r.chassis) {
 					device, serial, _ := strings.Cut(member, "=")
 					if device == "id" {
@@ -3950,10 +4004,14 @@ func TestStackPortsHold(t *testing.T) {
 					device, port, _ := strings.Cut(p, " ")
 					name, _, _ := strings.Cut(device, "-")
 					rec.Names = []string{name}
+					nowhere := false
 					for mark, why := range map[string]mapping.Unplaced{"?": mapping.Untold, "!": mapping.Astray, "%": mapping.Absent, "^": mapping.Unlisted} {
 						if name, marked := strings.CutSuffix(port, mark); marked {
-							port, told.unplaced[name] = name, why
+							port, told.unplaced[name], nowhere = name, why, true
 						}
+					}
+					if !nowhere {
+						told.placed[port] = true
 					}
 					if counts {
 						moved++
@@ -4028,7 +4086,8 @@ func TestStacksHeldAtOnce(t *testing.T) {
 			key := strconv.Itoa(stack)
 			for range 50 {
 				rec := neighbors.Record{Interfaces: []neighbors.Interface{{Device: "st", Name: "1/1", Type: "1000base-t"}, {Device: "st-2", Name: "2/1", Type: "1000base-t"}}}
-				assert.Zero(t, s.hold(key, stackView{numbers: map[string]int{"st-2": 2}, chassis: map[int]string{0: "1", 2: "2"}}, &rec))
+				view := stackView{numbers: map[string]int{"st-2": 2}, chassis: map[int]string{0: "1", 2: "2"}, placed: map[string]bool{"1/1": true, "2/1": true}}
+				assert.Zero(t, s.hold(key, view, &rec))
 			}
 		})
 	}

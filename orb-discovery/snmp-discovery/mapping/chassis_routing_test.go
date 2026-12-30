@@ -441,6 +441,7 @@ func TestStackPlacesFrom(t *testing.T) {
 			}
 			assert.Equal(t, unplaced, places.Unplaced)
 			for iface := range ifIndexByIface {
+				assert.Equal(t, unplaced[iface.GetName()] == 0, places.Placed[iface.GetName()], "%q", iface.GetName())
 				if places.Unplaced[iface.GetName()] != 0 {
 					assert.Same(t, master, iface.Device, "%q", iface.GetName())
 				}
@@ -462,5 +463,9 @@ func TestStackPlacesFromTwoPortsOfOneName(t *testing.T) {
 
 	assert.Equal(t, "3850-stack-2", *mapped.Device.Name)
 	assert.Same(t, master, other.Device)
-	assert.Equal(t, map[string]Unplaced{"mgmt": Untold}, StackPlacesFrom(entities, oids, ifIndexByIface).Unplaced)
+	for range 20 { // in whatever order it takes them
+		places := StackPlacesFrom(entities, oids, ifIndexByIface)
+		assert.Equal(t, map[string]Unplaced{"mgmt": Untold}, places.Unplaced)
+		assert.Equal(t, map[string]bool{"mgmt": true}, places.Placed)
+	}
 }

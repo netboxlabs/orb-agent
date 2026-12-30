@@ -36,11 +36,12 @@ type stackView struct {
 	numbers  map[string]int              // the number of each device of the record; one without a chassis has none
 	chassis  map[int]string              // as in stackSeen; one for a device with a chassis that is no stack
 	first    int                         // the member number of the one with the stack's own name
-	unplaced map[string]mapping.Unplaced // by port name, as in mapping.StackPlaces
+	placed   map[string]bool             // by port name, as in mapping.StackPlaces
+	unplaced map[string]mapping.Unplaced // likewise
 }
 
 func stackViewOf(places mapping.StackPlaces) stackView {
-	view := stackView{numbers: map[string]int{}, chassis: map[int]string{}, unplaced: places.Unplaced}
+	view := stackView{numbers: map[string]int{}, chassis: map[int]string{}, placed: places.Placed, unplaced: places.Unplaced}
 	for device, member := range places.Members {
 		number := member.Number
 		if member.First {
@@ -87,7 +88,7 @@ func (s *stackPorts) hold(key string, view stackView, rec *neighbors.Record) (mo
 		if !endsCables(f) {
 			continue
 		}
-		now.tells = now.tells || view.unplaced[f.Name] == 0
+		now.tells = now.tells || view.placed[f.Name]
 		if device := view.numbers[f.Device]; !slices.Contains(now.on[f.Name], device) {
 			now.on[f.Name] = append(now.on[f.Name], device)
 		}
@@ -191,12 +192,14 @@ func (s *stackPorts) hold(key string, view stackView, rec *neighbors.Record) (mo
 			now.chassis[device] = serial
 		}
 	}
-	isOut := func(device int) bool { return now.chassis[device] != view.chassis[device] }
+	// So does the member of a port this read lacks. One on the stack's own device may
+	// be another member's when it is back, as a management port that moves is.
+	away := func(device int) bool { return device != 0 || now.chassis[device] != view.chassis[device] }
 	for name := range held {
 		delete(now.on, name)
 	}
 	for name, on := range was.on {
-		if held[name] || now.on[name] == nil && slices.ContainsFunc(on, isOut) {
+		if held[name] || now.on[name] == nil && slices.ContainsFunc(on, away) {
 			now.on[name] = on
 		}
 	}
