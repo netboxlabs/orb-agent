@@ -1,0 +1,27 @@
+{
+  "default": {
+    "name": "default",
+    "type": "DEFAULT_INSTANCE",
+    "state": {
+      "route_distinguisher": ""
+    },
+    "interfaces": {
+      "interface": {}
+    }
+  },
+  "Main Router": {
+    "name": "Main Router",
+    "type": "L3VRF",
+    "state": {
+      "route_distinguisher": ""
+    },
+    "interfaces": {
+      "interface": {
+        "ethernet1/1": {},
+        "ethernet1/1.100": {},
+        "loopback.1": {},
+        "vlan.10": {}
+      }
+    }
+  }
+}

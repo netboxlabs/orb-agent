@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
+
+from custom_napalm._vlan import SwitchportInfo, classify_switchport, coerce_vid
 
 logger = logging.getLogger(__name__)
 
@@ -55,3 +58,29 @@ def holds_back_shared_addresses(ha: HaState, driver: str) -> bool:
             driver, ha.local_state,
         )
     return bool(standby)
+
+
+def subinterface_vlans(tags: Iterable[tuple[str, object]]) -> dict[str, dict]:
+    """
+    Return the interface-VLAN payload for (interface name, 802.1Q tag) pairs.
+
+    A sub-interface carries the one VLAN it is tagged with. The number after the
+    dot in its name is only a label, so it is never read as a VLAN. A physical
+    interface reports tag 0, and "vlan" and "vlan.N" are routed interfaces, not ports.
+    """
+    vlans = {}
+    for name, tag in tags:
+        vid = coerce_vid(tag)
+        if vid is None or name.partition(".")[0] == "vlan":
+            continue
+        vlans[name] = classify_switchport(
+            SwitchportInfo(
+                enabled=True,
+                admin_mode="trunk",
+                oper_mode=None,
+                access_vlan=None,
+                native_vlan=None,
+                allowed_vlans=[vid],
+            )
+        )
+    return vlans

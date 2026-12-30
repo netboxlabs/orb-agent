@@ -1981,6 +1981,42 @@ def test_translate_data_emits_interface_vlan_associations():
     assert 99 in vlan_vids, "stub VLAN(vid=99) must be emitted alongside known VLANs"
 
 
+@pytest.mark.parametrize(("vlan", "name"), [(None, "VLAN500"), (VlanParameters(names={500: "Users"}), "Users")])
+def test_translate_data_tagged_subinterface_without_a_vlan_table(vlan, name):
+    """A firewall has no VLAN table: the tag alone gives the VLAN, named by the policy when it names it."""
+    port = {"is_up": True, "is_enabled": True, "description": "", "last_flapped": -1.0, "mtu": 0, "speed": 1000, "mac_address": ""}
+    entities = list(
+        translate_data(
+            {
+                "driver": "example",
+                "device": {
+                    "hostname": "fw-a",
+                    "vendor": "Example",
+                    "model": "Firewall 1",
+                    "os_version": "1.0",
+                    "serial_number": "000000000001",
+                    "uptime": 1000,
+                    "interface_list": ["ethernet1/1", "ethernet1/1.7"],
+                    "fqdn": "N/A",
+                },
+                "interface": {"ethernet1/1": port, "ethernet1/1.7": port},
+                "interface_ip": {},
+                "vlan": {},
+                "interfaces_vlans": {"ethernet1/1.7": {"mode": "trunk", "tagged": [500], "untagged": None}},
+                "defaults": Defaults(vlan=vlan) if vlan else Defaults(),
+                "options": Options(),
+            }
+        )
+    )
+    ifaces = {e.interface.name: e.interface for e in entities if e.HasField("interface")}
+    child = ifaces["ethernet1/1.7"]
+    assert (child.type, child.parent.name, child.mode) == ("virtual", "ethernet1/1", "tagged")
+    assert [(v.vid, v.name) for v in child.tagged_vlans] == [(500, name)]
+    assert not child.HasField("untagged_vlan")
+    assert ifaces["ethernet1/1"].mode == ""
+    assert [(e.vlan.vid, e.vlan.name) for e in entities if e.HasField("vlan")] == [(500, name)]
+
+
 def test_apply_interface_vlans_skips_non_int_untagged():
     """Non-int untagged value (driver bug) is silently dropped, not raised."""
     entities = [_make_iface_entity("Gi1/0/1")]

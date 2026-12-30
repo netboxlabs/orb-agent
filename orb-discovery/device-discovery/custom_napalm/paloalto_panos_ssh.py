@@ -32,7 +32,7 @@ from custom_napalm._modules import (
 from custom_napalm._modules import (
     to_payload as _modules_to_payload,
 )
-from custom_napalm._panos import HaState, holds_back_shared_addresses, is_own_address
+from custom_napalm._panos import HaState, holds_back_shared_addresses, is_own_address, subinterface_vlans
 
 logger = logging.getLogger(__name__)
 
@@ -733,8 +733,16 @@ class PANOSSHDriver(_napalm_base.NetworkDriver):
         return config
 
     def get_vlans(self) -> dict:
-        """PAN-OS does not expose a traditional VLAN table via SSH CLI."""
+        """
+        PAN-OS does not expose a traditional VLAN table via SSH CLI.
+
+        The tag on each sub-interface comes from ``get_interfaces_vlans()``.
+        """
         return {}
+
+    def get_interfaces_vlans(self) -> dict[str, dict]:
+        """Return the 802.1Q tag of each sub-interface."""
+        return subinterface_vlans((row.name, row.tag) for row in self._logical_interfaces())
 
     def get_modules(self) -> dict | None:
         """Return per-chassis module / module bay inventory or None."""

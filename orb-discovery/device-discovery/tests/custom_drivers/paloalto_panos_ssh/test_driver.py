@@ -475,3 +475,16 @@ def test_get_interfaces_ip_parity(pair):
     """Both transports send the same addresses for the same unit."""
     xml, ssh = _run_both_panos_drivers(pair, "get_interfaces_ip")
     assert xml == ssh
+
+
+def test_get_interfaces_vlans_parity():
+    """Both transports report each sub-interface's tag, and nothing for its parent."""
+    xml, ssh = _run_both_panos_drivers("tagged_subinterfaces", "get_interfaces_vlans")
+    assert xml == ssh
+    assert {name: info["tagged"] for name, info in ssh.items()} == {"ethernet1/1.100": [110], "ethernet1/1.200": [200]}
+
+
+def test_get_network_instances_parity():
+    """Both transports put the same interfaces in the same virtual routers."""
+    xml, ssh = _run_both_panos_drivers("names_with_spaces", "get_network_instances")
+    assert xml == ssh
