@@ -961,13 +961,17 @@ and most name an interface or give its MAC. When the ID of a port that hears a
 neighbor does not, its number can place it, if the device's ports show how to read
 one (see [supported platforms](./supported_platforms.md#cables)). A row that table
 lost could then put the neighbor on another interface. So when it has no row for one
-of the LLDP ports, and a port that hears a neighbor goes by its number, it is read
+of the LLDP ports, and a port that hears a neighbor may go by its number, it is read
 again after the neighbors, and the device is sent without cables on that run when the
-rows are others. When the table never has that row, for instance because the port is a
-member of a LAG or a management port, the device gets this one more short session on
-every run. The table is not read again where a lost row could only leave the neighbor
-without a cable. Nor is it when it has a row for each LLDP port: a table that lost only
-rows of other ports can then be taken for one that lists just the LLDP ports.
+rows are others. A port may go by its number too when its ID is a MAC, short for a
+name, or a name with neither a letter nor a dot, such as `1/1`, since the interface
+found can turn out to be a VLAN interface. That does not matter where each ID finds the
+interface that has the LLDP port number as its index, as on many Linux servers. When the
+table never has that row, for instance because the port is a member of a LAG or a
+management port, the device gets this one more short session on every run. The table is
+not read again where a lost row could only leave the neighbor without a cable. Nor is it
+when it has a row for each LLDP port: a table that lost only rows of other ports can then
+be taken for one that lists just the LLDP ports.
 
 A stack cannot be told from a single device when its ENTITY-MIB is away both times
 the agent reads what tells its members, as it is when it is gone from before the walk
