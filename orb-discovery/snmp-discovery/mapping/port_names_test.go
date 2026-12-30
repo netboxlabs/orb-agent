@@ -88,10 +88,15 @@ func TestDottedPortName(t *testing.T) {
 		{10, "", "1.3", "6", 1000},
 		samename(11, "1.4", "6", 0),
 		samename(12, "Slot1.1", "6", 1000),
+		samename(13, "Ethernet1.0.1", "6", 1000),
+		samename(14, "Gigabit Ethernet 1.1", "6", 1000),
+		samename(15, "Ethernet.1", "6", 1000),
+		samename(16, "Ethernet 2.5G", "6", 2500),
 	}
 	want := map[int]string{
 		1: "10gbase-t", 2: "1000base-t", 3: "100base-tx", 4: "1000base-t", 5: "2.5gbase-t", 6: "2.5gbase-t",
 		7: "lag", 8: "1000base-t", 9: "100base-tx", 10: "1000base-t", 11: "other", 12: "1000base-t",
+		13: "1000base-t", 14: "1000base-t", 15: "1000base-t", 16: "2.5gbase-t",
 	}
 	for _, source := range nameSources {
 		t.Run(source, func(t *testing.T) {
@@ -126,8 +131,8 @@ func TestDottedUnitName_ParentOnTheDevice(t *testing.T) {
 	}
 }
 
-// The parent may be sent under its other name: ifName is looked for among the
-// ifNames, and ifDescr among the ifDescrs when the unit has no ifName.
+// The parent may be sent under its other name. A unit's own name points to the
+// parent's own name, and when it is an ifDescr to the parent's ifDescr too.
 func TestDottedUnitName_ParentUnderItsOtherName(t *testing.T) {
 	for _, source := range nameSources {
 		t.Run(source, func(t *testing.T) {
@@ -137,8 +142,16 @@ func TestDottedUnitName_ParentUnderItsOtherName(t *testing.T) {
 				ifRow{3, "Appliance 'LAN1.85' interface", "LAN1.85", "6", 1000},
 				ifRow{4, "LAN2", "port 7", "6", 1000},
 				ifRow{5, "LAN2.84", "", "6", 1000},
+				ifRow{6, "LAN3", "", "6", 1000},
+				ifRow{7, "customer A", "LAN3.84", "6", 1000},
+				ifRow{8, "LAN4", "unknown", "6", 1000},
+				ifRow{9, "customer B", "LAN4.84", "6", 1000},
+				ifRow{10, "to the lab", "LAN5", "6", 1000},
+				ifRow{11, "LAN5.84", "", "6", 1000},
+				ifRow{12, "LAN6", "port 9", "6", 1000},
+				samename(13, "LAN6.84", "6", 1000),
 			)
-			for _, unit := range []int{2, 3, 5} {
+			for _, unit := range []int{2, 3, 5, 7, 9, 11, 13} {
 				assert.Equal(t, "virtual", *got[unit].Type, *got[unit].Name)
 			}
 		})
@@ -148,6 +161,13 @@ func TestDottedUnitName_ParentUnderItsOtherName(t *testing.T) {
 		got := mapIfRows(t, config.Defaults{}, config.InterfaceNameSourceAuto,
 			ifRow{1, "1.1", "1", "6", 1000},
 			ifRow{2, "1.2", "2", "6", 1000},
+		)
+		assert.Equal(t, "1000base-t", *got[1].Type)
+		assert.Equal(t, "1000base-t", *got[2].Type)
+
+		got = mapIfRows(t, config.Defaults{}, config.InterfaceNameSourceIfName,
+			ifRow{1, "1", "1.1", "6", 1000},
+			ifRow{2, "2", "1.2", "6", 1000},
 		)
 		assert.Equal(t, "1000base-t", *got[1].Type)
 		assert.Equal(t, "1000base-t", *got[2].Type)
@@ -180,6 +200,7 @@ func TestDottedPortName_DescriptionInIfDescr(t *testing.T) {
 				ifRow{1, "north.example uplink", "eth1/4", "3", 1000},
 				ifRow{2, "to core1.example", "1/1/c2", "1", 0},
 				ifRow{3, "users.floor2", "Vlan20", "1", 0},
+				ifRow{4, "", "", "6", 1000}, // without a name, it is no interface's parent
 			)
 			assert.NotEqual(t, "virtual", *got[1].Type, "a port by its own name")
 			assert.Equal(t, "other", *got[2].Type, "other (1) says nothing, nor does the description")
@@ -271,6 +292,12 @@ func TestDottedUnitName_ParentNotInTheWalk(t *testing.T) {
 		samename(15, "br.ssid.0", "6", 100),
 		samename(16, "tunnel-v6.1", "6", 10000),
 		samename(17, "br_guest.1", "6", 1000),
+		samename(18, "Ethernet1/1.100", "6", 1000),
+		samename(19, "Eth1/1.100", "6", 1000),
+		samename(20, "Ethernet1.100", "6", 1000),
+		samename(21, "ethernet10/3.10", "6", 1000),
+		samename(22, "Ethernet 0/54:1.100", "6", 10000),
+		samename(23, "ETH1/1.100", "6", 1000),
 	}
 	for _, source := range nameSources {
 		t.Run(source, func(t *testing.T) {

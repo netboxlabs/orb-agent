@@ -87,6 +87,11 @@ func (n deviceNames) own() string {
 // with a letter, so the "port1.0" of "port1.0.1" is none.
 var networkDeviceName = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)*$`)
 
+// ethernetUnit is the name of a unit on an Ethernet or Eth port:
+// "Ethernet1/1.100", "Eth1/1.100". No built-in pattern has the port's name,
+// since that would give a type to ports whose speed is not known.
+var ethernetUnit = regexp.MustCompile(`(?i)^eth(ernet)?\s?\d+([/:]\d+)*\.\d+$`)
+
 // numberedPort is the name of a port numbered with dots: "1.16.4", "F3/1.1/1".
 var numberedPort = regexp.MustCompile(`^[A-Z]?\d[\d./]*$`)
 
@@ -139,7 +144,7 @@ func dottedNameDisputed(name string, names deviceNames, ifType string, patternMa
 		return false
 	}
 	_, known := patternMatcher.bestBuiltin(parent, userPatternCount)
-	return !known && !networkDeviceName.MatchString(parent)
+	return !known && !networkDeviceName.MatchString(parent) && !ethernetUnit.MatchString(own)
 }
 
 // lagByName reports whether an interface is a LAG because its name says so.

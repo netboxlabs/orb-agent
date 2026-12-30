@@ -30,8 +30,10 @@ Interface types are determined using the following priority order (first match w
     `2.5GigabitEthernet 1/1`: the `ifType` is Ethernet or `ieee8023adLag`,
     and the part before the last dot is not a name interfaces are known to
     have. Those are the names a [built-in pattern](#built-in-patterns) matches
-    (`GigabitEthernet0/0`, `ae1`) and lower-case names as on Linux (`wl0`,
-    `br-lan`), unless a part of them starts with a digit, as in `port1.0`.
+    (`GigabitEthernet0/0`, `ae1`), `Ethernet` or `Eth` with a number, in any
+    letter case, when a number follows the dot too (`Ethernet1/1.100`), and
+    lower-case names as on Linux (`wl0`, `br-lan`), unless a part of them
+    starts with a digit, as in `port1.0`.
     With the `ifType` `other` (1), only a number with dots is a port's, with
     or without a capital letter before it: `1.16.4`, `F3/1.1/1`
   - **The own name has no dot**, so the dot is only in ifDescr, which is free

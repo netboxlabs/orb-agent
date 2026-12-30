@@ -257,20 +257,22 @@ func (r *EntityRegistry) interfaceNamed(interfaceName string) *diode.Interface {
 // interface its name points to is on the device, excluded or not: that keeps
 // a parent an earlier discovery stored valid in NetBox. Either may be sent
 // under its other name, so the parent is also looked for by the unit's own
-// name: among the ifNames, or without a usable one among the ifDescrs.
+// name: among the others' own names, and if it is an ifDescr among their
+// ifDescrs too.
 func (r *EntityRegistry) settleDisputedUnits() {
 	if len(r.disputedUnits) == 0 {
 		return
 	}
-	sent, ifDescrs, ifNames := map[string]struct{}{}, map[string]struct{}{}, map[string]struct{}{}
+	sent, own, ifDescrs := map[string]struct{}{}, map[string]struct{}{}, map[string]struct{}{}
 	for _, entity := range r.entities[InterfaceEntityType] {
 		iface, ok := entity.(*diode.Interface)
 		if !ok {
 			continue
 		}
+		names := r.deviceNames[iface]
 		sent[strDeref(iface.Name)] = struct{}{}
-		ifDescrs[r.deviceNames[iface].ifDescr] = struct{}{}
-		ifNames[r.deviceNames[iface].ifName] = struct{}{}
+		own[names.own()] = struct{}{}
+		ifDescrs[names.ifDescr] = struct{}{}
 	}
 	parentIn := func(names map[string]struct{}, unit string) bool {
 		parent := dottedParent(unit)
@@ -278,11 +280,9 @@ func (r *EntityRegistry) settleDisputedUnits() {
 		return parent != "" && onDevice
 	}
 	for iface := range r.disputedUnits {
-		own, others := r.deviceNames[iface].ifName, ifNames
-		if !usableIfName(own) {
-			own, others = r.deviceNames[iface].ifDescr, ifDescrs
-		}
-		if parentIn(sent, strDeref(iface.Name)) || parentIn(others, own) {
+		names := r.deviceNames[iface]
+		if parentIn(sent, strDeref(iface.Name)) || parentIn(own, names.own()) ||
+			names.own() == names.ifDescr && parentIn(ifDescrs, names.ifDescr) {
 			iface.Type = StringPtr("virtual")
 		}
 	}
