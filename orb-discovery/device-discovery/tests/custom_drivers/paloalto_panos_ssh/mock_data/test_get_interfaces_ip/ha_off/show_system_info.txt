@@ -1,0 +1,9 @@
+hostname: fw-a
+ip-address: 203.0.113.130
+netmask: 255.255.255.240
+mac-address: 02:00:00:00:01:00
+uptime: 0 days, 0:10:00
+model: PA-VM
+serial: 000000000000001
+sw-version: 11.1.0
+operational-mode: normal

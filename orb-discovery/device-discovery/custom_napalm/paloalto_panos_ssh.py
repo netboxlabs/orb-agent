@@ -32,6 +32,7 @@ from custom_napalm._modules import (
 from custom_napalm._modules import (
     to_payload as _modules_to_payload,
 )
+from custom_napalm._panos import HaState, holds_back_shared_addresses, is_own_address
 
 logger = logging.getLogger(__name__)
 
@@ -466,6 +467,24 @@ def _parse_logical_interfaces(text: str) -> tuple[list[_LogicalInterface], int |
     return rows, count
 
 
+_HA_OFF_RE = re.compile(r"^[ \t]*HA not enabled", re.MULTILINE | re.IGNORECASE)
+_HA_MODE_RE = re.compile(r"^[ \t]*Mode:[ \t]*(\S+)", re.MULTILINE)
+_HA_LOCAL_STATE_RE = re.compile(r"^[ \t]*State:[ \t]*(\S+)", re.MULTILINE)
+
+
+def _ha_state_from_text(text: str) -> HaState:
+    """Read "show high-availability state"; the peer's own Mode and State lines are left out."""
+    if _HA_OFF_RE.search(text):
+        return HaState(enabled=False)
+    _, found, local = text.partition("Local Information:")
+    if not found:
+        return HaState(enabled=None)
+    local = local.partition("Peer Information:")[0]
+    mode = _HA_MODE_RE.search(local)
+    state = _HA_LOCAL_STATE_RE.search(local)
+    return HaState(True, mode[1] if mode else "", state[1] if state else "")
+
+
 class PANOSSHDriver(_napalm_base.NetworkDriver):
     """PAN-OS NAPALM driver using SSH CLI + ntc-templates (read-only subset for device-discovery)."""
 
@@ -522,6 +541,13 @@ class PANOSSHDriver(_napalm_base.NetworkDriver):
                 )
             self._logical_rows = rows
         return self._logical_rows
+
+    def _ha_state(self) -> HaState:
+        """Return the unit's HA state; a failed command never fails the run."""
+        try:
+            return _ha_state_from_text(self.device.send_command("show high-availability state"))
+        except Exception as e:
+            return HaState(enabled=None, error=str(e) or type(e).__name__)
 
     # ------------------------------------------------------------------
     # NAPALM getters
@@ -674,6 +700,13 @@ class PANOSSHDriver(_napalm_base.NetworkDriver):
             interfaces_ip.setdefault("management", {}).setdefault("ipv6", {})[addr] = {
                 "prefix_length": plen
             }
+
+        # Asked last: after a timeout, the late reply would otherwise be read
+        # as the output of the next command.
+        if holds_back_shared_addresses(self._ha_state(), "paloalto_panos_ssh"):
+            for row in self._logical_interfaces():
+                if not is_own_address(row.forwarding, row.vsys):
+                    interfaces_ip.pop(row.name, None)
 
         return interfaces_ip
 

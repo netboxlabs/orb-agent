@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from custom_napalm.paloalto_panos_ssh import PANOSSHDriver, _parse_logical_interfaces
+from custom_napalm._panos import HaState
+from custom_napalm.paloalto_panos_ssh import PANOSSHDriver, _ha_state_from_text, _parse_logical_interfaces
 from tests.custom_drivers.base_test import BaseDriverTest
 from tests.custom_drivers.mock_device import FakeCLIDevice
 
@@ -399,3 +400,71 @@ def test_a_failed_read_of_the_logical_table_is_not_kept():
         driver.get_interfaces_ip()
     driver.device = FakeCLIDevice(Path(__file__).parent / "mock_data" / "test_get_interfaces_ip" / "names_with_spaces")
     assert "ethernet1/1.100" in driver.get_interfaces_ip()
+
+
+_HA_COMMAND = "show high-availability state"
+
+
+def _ha_text(scenario):
+    path = Path(__file__).parent / "mock_data" / "test_get_interfaces_ip" / scenario / "show_high-availability_state.txt"
+    return path.read_text(encoding="utf-8")
+
+
+def test_ha_state_reads_the_local_unit_not_the_peer():
+    """The peer's state follows in the same output and must not be used."""
+    assert _ha_state_from_text(_ha_text("ha_passive")) == HaState(True, "Active-Passive", "passive")
+    assert _ha_state_from_text(_ha_text("ha_active")) == HaState(True, "Active-Passive", "active")
+
+
+def test_ha_state_without_a_local_state_does_not_borrow_another_line():
+    """A blank local field stays blank."""
+    text = "Group 1:\n  Local Information:\n    Mode:\n    State:\n    Version: 1\n  Peer Information:\n    State: active\n"
+    assert _ha_state_from_text(text) == HaState(True, "", "")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [("HA not enabled\n", False), ("", None), ("Invalid syntax.\n", None), ("Unknown command: show\n", None)],
+)
+def test_ha_state_off_or_unreadable(text, expected):
+    """HA off is an answer; a refused command is not."""
+    assert _ha_state_from_text(text) == HaState(enabled=expected)
+
+
+@pytest.mark.parametrize(
+    ("reply", "warning"),
+    [
+        (OSError("read\n timed out"), "paloalto_panos_ssh: could not read the HA state: read timed out; sending every address"),
+        ("Invalid syntax.\n", "paloalto_panos_ssh: could not read the HA state; sending every address"),
+    ],
+)
+def test_an_unknown_ha_state_keeps_every_address(caplog, reply, warning):
+    """A failed or refused HA command costs one warning, never an address."""
+    driver = _ssh_driver("test_get_interfaces_ip", "ha_passive", {_HA_COMMAND: reply})
+    assert driver.get_interfaces_ip() == _ssh_driver("test_get_interfaces_ip", "ha_active").get_interfaces_ip()
+    assert _warnings(caplog) == [warning]
+
+
+def test_the_ha_state_is_asked_last():
+    """A reply that arrives late must not end up in another command's output."""
+    driver = _ssh_driver("test_get_interfaces_ip", "ha_passive")
+    driver.get_interfaces_ip()
+    assert driver.device.commands[-1] == _HA_COMMAND
+
+
+@pytest.mark.parametrize(
+    ("pair", "messages"),
+    [
+        ("ha_off", []),
+        ("ha_active", []),
+        (
+            "ha_passive",
+            ["paloalto_panos_ssh: this unit is passive in an active/passive pair; sending only its management and HA-link addresses"],
+        ),
+    ],
+)
+def test_ha_logging(caplog, pair, messages):
+    """Only a unit that holds addresses back says so."""
+    caplog.set_level("INFO")
+    _ssh_driver("test_get_interfaces_ip", pair).get_interfaces_ip()
+    assert [r.getMessage() for r in caplog.records] == messages

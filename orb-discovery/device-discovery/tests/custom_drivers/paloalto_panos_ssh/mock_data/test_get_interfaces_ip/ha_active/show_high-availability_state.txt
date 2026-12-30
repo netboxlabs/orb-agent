@@ -1,0 +1,24 @@
+Group 1:
+  Mode: Active-Passive
+  Local Information:
+    Version: 1
+    Mode: Active-Passive
+    State: active (last 3 days)
+    Device Information:
+      Model: PA-VM
+      Management IPv4 Address: 203.0.113.130/28
+    HA1 Control Link Information:
+      IP Address: 198.51.100.1/30
+      Interface: ethernet1/8
+      Link State: Up; Setting: 1Gb/s-full
+    Active-Passive Mode:
+      Passive Link State: auto
+    State Synchronization: Complete; type: ethernet
+  Peer Information:
+    Connection status: up
+    Version: 1
+    Mode: Active-Passive
+    State: passive (last 3 days)
+    Device Information:
+      Model: PA-VM
+      Management IPv4 Address: 203.0.113.131/28

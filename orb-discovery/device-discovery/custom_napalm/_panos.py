@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -13,6 +16,7 @@ class HaState:
     enabled: bool | None  # None when the reply could not be read
     mode: str = ""  # "Active-Passive" or "Active-Active"
     local_state: str = ""  # "active", "passive", "suspended", ...
+    error: str = ""  # why the command failed, when it did
 
 
 def is_standby(ha: HaState) -> bool | None:
@@ -37,3 +41,17 @@ def is_standby(ha: HaState) -> bool | None:
 def is_own_address(forwarding: str, vsys: str) -> bool:
     """Return True for an HA link, whose address belongs to one unit and not to the pair."""
     return forwarding == "ha" or vsys == "0"
+
+
+def holds_back_shared_addresses(ha: HaState, driver: str) -> bool:
+    """Return is_standby() as a yes or no, logging what the run needs to know."""
+    standby = is_standby(ha)
+    if standby is None:
+        reason = f": {' '.join(ha.error.split())}" if ha.error else ""
+        logger.warning("%s: could not read the HA state%s; sending every address", driver, reason)
+    elif standby:
+        logger.info(
+            "%s: this unit is %s in an active/passive pair; sending only its management and HA-link addresses",
+            driver, ha.local_state,
+        )
+    return bool(standby)
