@@ -341,6 +341,47 @@ func TestReceiver_ADropCountsForEachPolicyThatNamesItsSource(t *testing.T) {
 	}
 }
 
+// The policies a drop counts for are those that name the source when the
+// drop is recorded, not when the datagram was read: a policy released while
+// the datagram was being parsed does not count it, and the policy that took
+// its name for other devices does not either.
+func TestReceiver_ADropIsNotCountedForAPolicyReleasedMeanwhile(t *testing.T) {
+	h := newHarness(t)
+	src := h.registerSender(t, "core")
+	h.reg.Register("edge", []Device{{Policy: "edge", Addr: src}}, nil)
+	h.reg.Register("gone", []Device{{Policy: "gone", Addr: src}}, nil)
+	var once sync.Once
+	h.rcv.setBeforeAccount(func() {
+		once.Do(func() {
+			h.reg.Withdraw("gone")
+			h.reg.Withdraw("core")
+			h.reg.Register("core", []Device{{Policy: "core", Addr: netip.MustParseAddr("10.9.9.9")}}, nil)
+		})
+	})
+
+	h.send(t, []byte{0x30, 0x01, 0xff})
+	waitFor(t, 1, func() int64 { return h.tally.droppedCount(DropMalformed) })
+	assert.Equal(t, int64(1), h.tally.policyDroppedCount("edge", DropMalformed), "the policy that still names the source")
+	assert.Equal(t, int64(0), h.tally.policyDroppedCount("gone", DropMalformed), "released while the datagram was being parsed")
+	assert.Equal(t, int64(0), h.tally.policyDroppedCount("core", DropMalformed), "and its name's new holder does not name the source")
+}
+
+// A datagram no policy named when it was read is no policy's drop, even when
+// a policy comes to name its source before the drop is recorded: no policy
+// has an unknown_source series.
+func TestReceiver_AnUnknownSourceIsNoPolicysDropEvenWhenOneNamesItMeanwhile(t *testing.T) {
+	h := newHarness(t)
+	src := canonical(h.sender.LocalAddr().(*net.UDPAddr).AddrPort().Addr())
+	var once sync.Once
+	h.rcv.setBeforeAccount(func() {
+		once.Do(func() { h.reg.Register("core", []Device{{Policy: "core", Addr: src}}, nil) })
+	})
+
+	h.send(t, v2cTrap("public"))
+	waitFor(t, 1, func() int64 { return h.tally.droppedCount(DropUnknownSource) })
+	assert.Equal(t, int64(0), h.tally.policyDroppedCount("core", DropUnknownSource))
+}
+
 func TestReceiver_StopIsPromptAndIdempotent(t *testing.T) {
 	h := newHarness(t)
 	start := time.Now()

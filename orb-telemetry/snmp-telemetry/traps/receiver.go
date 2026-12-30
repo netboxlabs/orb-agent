@@ -85,10 +85,10 @@ type Receiver struct {
 	// read-locked, before the first count. Tests use it to race a release
 	// against the count from another goroutine; it is nil otherwise.
 	duringCount atomic.Pointer[func()]
-	// beforeAccount, when set, runs inside the intake section, before the
-	// tally transaction and the claims visit, holding neither lock. Tests
-	// use it to park a receiver inside its intake section; it is nil
-	// otherwise.
+	// beforeAccount, when set, runs inside the intake section, a trap's or
+	// a drop's, before the tally transaction and the claims visit, holding
+	// neither lock. Tests use it to park a receiver inside its intake
+	// section, or to change the registry there; it is nil otherwise.
 	beforeAccount atomic.Pointer[func()]
 }
 
@@ -323,14 +323,13 @@ func (r *Receiver) loop() {
 		}
 		src := canonical(from.Addr())
 
-		policies := r.reg.Lookup(src)
-		if len(policies) == 0 {
-			r.drop(DropUnknownSource, src, "")
+		if len(r.reg.Lookup(src)) == 0 {
+			r.drop(DropUnknownSource, src, "", nil)
 			continue
 		}
 
 		if n > maxDatagram {
-			r.drop(DropOversized, src, "", policies...)
+			r.drop(DropOversized, src, "", nil)
 			continue
 		}
 
@@ -345,13 +344,13 @@ func (r *Receiver) loop() {
 		r.params.SetTrapSecurityParametersTable(table)
 		pkt, err := r.parse(buf[:n])
 		if err != nil {
-			r.drop(parseDropReason(err), src, parseErrorCategory(err), policies...)
+			r.drop(parseDropReason(err), src, parseErrorCategory(err), nil)
 			continue
 		}
 
 		tr, reason := Decode(pkt)
 		if reason != "" {
-			r.drop(reason, src, "", policies...)
+			r.drop(reason, src, "", nil)
 			continue
 		}
 		// Decode has established that a v3 trap carries USM parameters and a
@@ -369,7 +368,7 @@ func (r *Receiver) loop() {
 				// policies holding that credential, as a trap would be,
 				// and not for another policy that names the address with
 				// another user.
-				r.drop(DropV3NotInTimeWindow, src, "", r.reg.PoliciesAt(src, credentialMatcher(sp, pkt.MsgFlags))...)
+				r.drop(DropV3NotInTimeWindow, src, "", credentialMatcher(sp, pkt.MsgFlags))
 				continue
 			}
 		}
@@ -603,12 +602,29 @@ func parseDropReason(err error) DropReason {
 }
 
 // drop records a datagram and its drop reason together, so the datagram
-// counter never runs ahead of the outcomes. policies are the policies that
-// name the datagram's source, each of which counts the drop as its own; a
-// datagram from a source no policy names has none.
-func (r *Receiver) drop(reason DropReason, src netip.Addr, detail string, policies ...string) {
+// counter never runs ahead of the outcomes. Each policy that names the
+// datagram's source counts the drop as its own; with holding, only those
+// with a user at that address satisfying it. unknown_source is the drop of a
+// datagram no policy names, and is no policy's.
+//
+// The policies are resolved now, inside the transaction and under the
+// registry's read lock, as the policies a trap is counted under are, and not
+// taken from the lookup that admitted the datagram: a policy released while
+// the datagram was being parsed does not count its drop, and one registered
+// since under the same name counts it only if it names the source.
+func (r *Receiver) drop(reason DropReason, src netip.Addr, detail string, holding func(V3User) bool) {
 	if !r.intake(func() {
-		r.tally.Account(func(a *Account) { a.Datagram(); a.Dropped(reason); a.DroppedFor(reason, policies...) })
+		if hook := r.beforeAccount.Load(); hook != nil {
+			(*hook)()
+		}
+		r.tally.Account(func(a *Account) {
+			a.Datagram()
+			a.Dropped(reason)
+			if reason == DropUnknownSource {
+				return
+			}
+			r.reg.VisitClaims(src, holding, func(policy string, _ map[string]string) { a.DroppedFor(reason, policy) })
+		})
 	}) {
 		return
 	}
