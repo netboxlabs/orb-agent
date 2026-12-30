@@ -1,0 +1,20 @@
+<response status="success">
+  <result>
+    <enabled>yes</enabled>
+    <group>
+      <mode>Active-Passive</mode>
+      <local-info>
+        <mode>Active-Passive</mode>
+        <state>passive</state>
+        <mgmt-ip>203.0.113.130/28</mgmt-ip>
+      </local-info>
+      <peer-info>
+        <conn-status>up</conn-status>
+        <mode>Active-Passive</mode>
+        <state>active</state>
+        <mgmt-ip>203.0.113.131</mgmt-ip>
+      </peer-info>
+      <running-sync>synchronized</running-sync>
+    </group>
+  </result>
+</response>

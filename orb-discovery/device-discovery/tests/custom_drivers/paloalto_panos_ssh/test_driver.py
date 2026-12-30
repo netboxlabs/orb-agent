@@ -25,26 +25,26 @@ def test_driver_exposes_get_modules():
     assert callable(PANOSSHDriver.get_modules)
 
 
-def _run_both_panos_drivers(scenario: str):
+def _run_both_panos_drivers(scenario: str, method: str = "get_modules"):
     """Run XML and SSH drivers against the same scenario; return their envelopes."""
     from custom_napalm.paloalto_panos import PANOSDriver
     from tests.custom_drivers.mock_device import FakeXmlDevice
 
     xml_mock = (
-        Path(__file__).parents[1] / "paloalto_panos" / "mock_data" / "test_get_modules" / scenario
+        Path(__file__).parents[1] / "paloalto_panos" / "mock_data" / f"test_{method}" / scenario
     )
     xml_drv = object.__new__(PANOSDriver)
     xml_drv.hostname = xml_drv.username = xml_drv.password = "test"
     xml_drv.timeout = 60
     xml_drv.device = FakeXmlDevice(xml_mock)
-    xml_envelope = xml_drv.get_modules()
+    xml_envelope = getattr(xml_drv, method)()
 
-    ssh_mock = Path(__file__).parent / "mock_data" / "test_get_modules" / scenario
+    ssh_mock = Path(__file__).parent / "mock_data" / f"test_{method}" / scenario
     ssh_drv = object.__new__(PANOSSHDriver)
     ssh_drv.hostname = ssh_drv.username = ssh_drv.password = "test"
     ssh_drv.timeout = 60
     ssh_drv.device = FakeCLIDevice(ssh_mock)
-    ssh_envelope = ssh_drv.get_modules()
+    ssh_envelope = getattr(ssh_drv, method)()
 
     return xml_envelope, ssh_envelope
 
@@ -468,3 +468,10 @@ def test_ha_logging(caplog, pair, messages):
     caplog.set_level("INFO")
     _ssh_driver("test_get_interfaces_ip", pair).get_interfaces_ip()
     assert [r.getMessage() for r in caplog.records] == messages
+
+
+@pytest.mark.parametrize("pair", ["ha_active", "ha_passive", "ha_off"])
+def test_get_interfaces_ip_parity(pair):
+    """Both transports send the same addresses for the same unit."""
+    xml, ssh = _run_both_panos_drivers(pair, "get_interfaces_ip")
+    assert xml == ssh

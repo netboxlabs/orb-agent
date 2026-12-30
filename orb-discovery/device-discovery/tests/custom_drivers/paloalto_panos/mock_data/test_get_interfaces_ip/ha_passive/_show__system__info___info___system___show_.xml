@@ -1,0 +1,11 @@
+<response status="success">
+  <result>
+    <system>
+      <hostname>fw-a</hostname>
+      <ip-address>203.0.113.130</ip-address>
+      <netmask>255.255.255.240</netmask>
+      <mac-address>02:00:00:00:01:00</mac-address>
+      <ipv6-address>unknown</ipv6-address>
+    </system>
+  </result>
+</response>

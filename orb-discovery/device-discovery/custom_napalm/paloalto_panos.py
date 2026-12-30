@@ -34,6 +34,7 @@ from custom_napalm._modules import (
 from custom_napalm._modules import (
     to_payload as _modules_to_payload,
 )
+from custom_napalm._panos import HaState, holds_back_shared_addresses, is_own_address
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +85,12 @@ def _extract_ip_info(parsed_intf_dict: dict) -> dict:
 
 # Management-plane values that are not real addresses.
 _PANOS_MGMT_SKIP = {"", "unknown", "n/a", "0.0.0.0"}
+
+
+def _child(parent: dict, key: str) -> dict:
+    """Return the parsed element *key* of *parent*, or {} when it holds no elements."""
+    child = parent.get(key)
+    return child if isinstance(child, dict) else {}
 
 
 def _netmask_to_prefix(netmask: str) -> int | None:
@@ -519,6 +526,21 @@ class PANOSDriver(_napalm_base.NetworkDriver):
             return {}
         return system or {}
 
+    def _ha_state(self) -> HaState:
+        """Return the unit's HA state; a failed command never fails the run."""
+        try:
+            self.device.op(cmd="<show><high-availability><state></state></high-availability></show>")
+            parsed = xmltodict.parse(self.device.xml_root())
+        except Exception as e:
+            return HaState(enabled=None, error=str(e) or type(e).__name__)
+        result = _child(_child(parsed, "response"), "result")
+        enabled = {"yes": True, "no": False}.get(result.get("enabled"))
+        if not enabled:
+            return HaState(enabled=enabled)
+        group = _child(result, "group")
+        state = _child(group, "local-info").get("state")
+        return HaState(True, str(group.get("mode") or ""), str(state or ""))
+
     # ------------------------------------------------------------------
     # NAPALM getters
     # ------------------------------------------------------------------
@@ -635,7 +657,10 @@ class PANOSDriver(_napalm_base.NetworkDriver):
         ip_interfaces = {}
         if entry:
             interface_info = entry if isinstance(entry, list) else [entry]
+            standby = holds_back_shared_addresses(self._ha_state(), "paloalto_panos")
             for intf_dict in interface_info:
+                if standby and not is_own_address(str(intf_dict.get("fwd") or ""), str(intf_dict.get("vsys") or "")):
+                    continue
                 ip_info = _extract_ip_info(intf_dict)
                 if ip_info:
                     ip_interfaces.update(ip_info)
