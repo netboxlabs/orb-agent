@@ -16,3 +16,5 @@
     link/ether 00:00:5e:00:53:02 brd ff:ff:ff:ff:ff:ff
 9: server1: <NO-CARRIER,BROADCAST,MULTICAST,MASTER,UP> mtu 9216 qdisc noqueue state DOWN mode DEFAULT group default qlen 1000
     link/ether 00:00:5e:00:53:05 brd ff:ff:ff:ff:ff:ff
+10: server2: <BROADCAST,NOARP,MASTER> mtu 9216 qdisc noop state DOWN mode DEFAULT group default qlen 1000
+    link/ether 00:00:5e:00:53:06 brd ff:ff:ff:ff:ff:ff

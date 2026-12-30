@@ -147,10 +147,11 @@ When no user patterns are configured (or none match), the system automatically a
 - `eth*`, `ens*`, `enp*`, `swp*` → `1000base-t`
 
 **LAG Interfaces:**
-- `Port-channel*`, `Po*` → `lag` (Cisco)
-- `Bundle-Ether*` → `lag` (Cisco IOS-XR)
-- A whole name of `Port-Channel`, `PortChannel`, `LAG`, `LAGG`, `Trk`, `Bond`, `Eth-Trunk`, `AggregatePort`, `Link Aggregate` or `Link-Aggregation`, in any letter case, and a number, with or without a space or hyphen between them → `lag`: `Port-Channel1`, `Port-channel 1`, `lag10`, `lag 1/1`, `bond0`
-- A whole name of `Bridge-Aggregation`, `Route-Aggregation`, `po`, `ch`, `sa`, `Ag` or `BUNDLE-` and a number → `lag`: `Bridge-Aggregation1`, `ch1`
+These patterns match the whole name, so a layer on top of a LAG, such as `ae1-mpls`, is not typed `lag`.
+
+- `Port-Channel`, `PortChannel`, `LAG`, `LAGG`, `Trk`, `Bond`, `Eth-Trunk`, `AggregatePort`, `Link Aggregate` or `Link-Aggregation`, in any letter case, and a number, with or without a space or hyphen between them → `lag`: `Port-Channel1`, `Port-channel 1`, `lag10`, `lag 1/1`, `bond0`
+- `Po`, `po`, `ae`, `Bundle-Ether`, `BUNDLE-`, `Bridge-Aggregation`, `Route-Aggregation`, `ch`, `sa` or `Ag`, and a number → `lag`: `Po1`, `ae0`, `Bundle-Ether100`, `Bridge-Aggregation1`
+- `Port-channel` or `Po`, a number and a letter → `lag`: `Port-channel1A`, `Po1A`
 
 > **A LAG that has a cable in NetBox.** NetBox refuses the type `lag` for an interface with a cable. Earlier releases gave some aggregates, such as `bond0`, another type. If you connected a cable to one, delete that cable, or keep the other type with a pattern in [`interface_patterns`](#user-defined-interface-patterns). Until then NetBox refuses the aggregate, and with it its subinterfaces, its IP addresses and, where the agent sends [LAG membership](./README.md#lag-membership), its member ports. If the agent polls the device at one of those addresses, NetBox refuses changes to the device itself too, such as a new platform. Everything else is still updated.
 

@@ -1246,6 +1246,8 @@ def test_translate_interface_software_interface_is_virtual_despite_speed(
         "Port-Channel1",
         "PortChannel0001",
         "Port-channel 1",
+        "Port-channel1A",  # the second aggregate LACP adds on Cisco IOS
+        "Po1A",
         "lag10",
         "LAG1",
         "lag-12",
@@ -1254,7 +1256,7 @@ def test_translate_interface_software_interface_is_virtual_despite_speed(
         "Trk1",
         "bond0",
         "Eth-Trunk1",
-        "Bridge-Aggregation1",
+        "Bridge-Aggregation10",
         "Route-Aggregation1",
         "AggregatePort 1",
         "Link Aggregate 1",
@@ -1280,10 +1282,20 @@ def test_translate_interface_lag_name_is_lag_despite_speed(if_name, sample_devic
     [
         "25-Trk1",  # port 25, a member of Trk1
         "Eth-Trunk1-mpls",
-        "Port-Channel1.100",
+        "Port-channel1-mpls",
+        "ae1-mpls",
+        "Bundle-Ether1-mpls",
+        "Port-Channel1.100",  # a subinterface, when the device doesn't list the aggregate
+        "Port-channel1.100",
+        "ae1.100",
+        "Bundle-Ether1.100",
         "bond0-backup",
         "uplink-lag1",
+        "uplink-Po1",
+        "uplink-ae1",
+        "uplink-Bundle-Ether1",
         "po1-uplink",
+        "Po1-uplink",
         "epo1",
         "CH1",  # only "ch1" is known as a LAG's name
         "peerlink",  # a bond's name on Cumulus Linux, where the driver gives the type
