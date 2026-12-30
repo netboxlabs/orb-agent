@@ -440,6 +440,79 @@ func TestPlaceLocalPortsByTheNameOfAnInterfaceWithoutACable(t *testing.T) {
 	}
 }
 
+// A port ID can be the whole of one interface's name and fit another's as a short form, as
+// "Ethernet5" fits that of a management port "eth5" and "Port5" that of a LAG "Po5". The
+// port is the first one then, whichever of its two names it is.
+func TestPlaceLocalPortsByAWholeNameBeforeAShortOne(t *testing.T) {
+	for name, tt := range map[string]struct {
+		interfaces map[int]WalkedInterface
+		ids        map[int]string
+		want       map[int]int
+	}{
+		"the ifName": {
+			map[int]WalkedInterface{5: {Name: "Ethernet5", Descr: "etp1"}, 6: named("eth5")},
+			map[int]string{5: "Ethernet5"},
+			map[int]int{5: 5, 9: 9},
+		},
+		"the ifDescr": {
+			map[int]WalkedInterface{5: {Name: "etp1", Descr: "Ethernet5"}, 6: named("eth5")},
+			map[int]string{5: "Ethernet5"},
+			map[int]int{5: 5, 9: 9},
+		},
+		"the short form is the whole name": {
+			map[int]WalkedInterface{5: named("Ethernet5"), 6: {Name: "eth5", Descr: "Management"}},
+			map[int]string{6: "eth5"},
+			map[int]int{6: 6, 9: 9},
+		},
+		"each of two": {
+			map[int]WalkedInterface{5: named("Ethernet5"), 6: named("eth5")},
+			map[int]string{5: "Ethernet5", 6: "ETH5"},
+			map[int]int{5: 5, 6: 6, 9: 9},
+		},
+		"beside a LAG": {
+			map[int]WalkedInterface{5: {Name: "Port5"}, 7: {Name: "Po5"}},
+			map[int]string{5: "Port5"},
+			map[int]int{5: 5, 9: 9},
+		},
+		"of two ports": {
+			map[int]WalkedInterface{5: {Name: "Ethernet5", Descr: "etp1"}, 6: named("eth5"), 8: {Name: "Ethernet5", Descr: "etp2"}},
+			map[int]string{5: "Ethernet5", 6: "eth5"},
+			map[int]int{6: 6, 9: 9},
+		},
+		"the ifName, another interface's ifDescr": {
+			map[int]WalkedInterface{5: {Name: "Ethernet5", Descr: "etp1"}, 6: {Name: "etp2", Descr: "Ethernet5"}, 8: {Descr: "Ethernet5"}},
+			map[int]string{5: "Ethernet5", 6: "etp2"},
+			map[int]int{5: 5, 6: 6, 9: 9},
+		},
+		"the ifDescr of two, and one has no ifName": {
+			map[int]WalkedInterface{5: {Descr: "Ethernet5"}, 6: {Name: "etp2", Descr: "Ethernet5"}},
+			map[int]string{5: "Ethernet5"},
+			map[int]int{5: 5, 9: 9},
+		},
+		"with a space around it": {
+			map[int]WalkedInterface{5: {Name: "Ethernet5", Descr: "etp1"}, 6: named("eth5")},
+			map[int]string{5: " Ethernet5 "},
+			map[int]int{5: 5, 9: 9},
+		},
+		"of none, and a short form of both names before one of a single name": {
+			map[int]WalkedInterface{5: named("Ethernet5"), 6: {Name: "Ether5", Descr: "Management"}},
+			map[int]string{5: "eth5"},
+			map[int]int{5: 5, 9: 9},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Port 9 has only the numbers of the others to go by.
+			tt.interfaces[9] = named("Ethernet9")
+			d := SNMPData{Interfaces: tt.interfaces, LocPorts: map[int]ID{9: {Subtype: PortSubtypeLocal, Value: "uplink"}}}
+			for n, id := range tt.ids {
+				d.LocPorts[n] = ID{Subtype: PortSubtypeInterfaceName, Value: id}
+			}
+			mapped := []LocalInterface{sentPort(5), sentPort(6), {IfIndex: 7, Type: "lag", Sent: true}, sentPort(8), sentPort(9)}
+			assert.Equal(t, tt.want, PlaceLocalPorts(d, mapped, false))
+		})
+	}
+}
+
 // Some devices give their ports names with a dot, which read as those of
 // sub-interfaces. No cable can end there, but none may end on another port instead.
 func TestPlaceLocalPortsWithADotInTheirNames(t *testing.T) {

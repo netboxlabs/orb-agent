@@ -37,6 +37,36 @@ func PortNamesMatch(a, b string) bool {
 	return strings.HasPrefix(al, bl) || strings.HasPrefix(bl, al)
 }
 
+// nameFit says how well the names of an interface fit the text that names one, 0 when
+// none does. One that is the text goes before one that only matches it (see
+// PortNamesMatch), and the ifName, which LLDP agents give as the port ID, before any
+// other. Of two alike, the one with no name that does not match goes first.
+func nameFit(text, ifName string, names ...string) int {
+	fit, all := 0, 1
+	for _, name := range names {
+		switch {
+		case strings.TrimSpace(name) == "":
+		case !PortNamesMatch(name, text):
+			all = 0
+		case !sameName(name, text):
+			fit = max(fit, 1)
+		case !sameName(ifName, text):
+			fit = 3
+		default:
+			fit = 5
+		}
+	}
+	if fit == 0 {
+		return 0
+	}
+	return fit + all
+}
+
+// sameName reports whether two names are equal, ignoring ASCII case and the space around them.
+func sameName(a, b string) bool {
+	return equalFoldASCII(strings.TrimSpace(a), strings.TrimSpace(b))
+}
+
 // nameKey is what an index files a port name under: what follows its leading
 // letters, without the space around the name and with A to Z as a to z. Two
 // names PortNamesMatch calls the same have the same key. A name with nothing

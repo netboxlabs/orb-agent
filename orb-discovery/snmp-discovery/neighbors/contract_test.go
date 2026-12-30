@@ -47,6 +47,7 @@ type contractInterface struct {
 	Device    string      `json:"device"`
 	Name      string      `json:"name"`
 	AltNames  []string    `json:"alt_names"`
+	IfName    string      `json:"if_name"` // one of the names above, "" when the backend does not know which
 	Type      string      `json:"type"`
 	MAC       string      `json:"mac"`
 	Parent    string      `json:"parent"`
@@ -138,6 +139,7 @@ func (r contractRecord) toRecord(t *testing.T) neighbors.Record {
 			Device:    i.Device,
 			Name:      i.Name,
 			AltNames:  i.AltNames,
+			IfName:    i.IfName,
 			Type:      i.Type,
 			MAC:       i.MAC,
 			Parent:    i.Parent,

@@ -1940,6 +1940,47 @@ func TestPortsKnownByTheirMACGetACable(t *testing.T) {
 	assert.InDelta(t, 0, lines[0]["one_end"], 0, "both ends report the link")
 }
 
+// linksOfBoth reads the lab's two devices and gives the links sent then, each once.
+func linksOfBoth(l *cableLab) [][2]string {
+	l.t.Helper()
+	l.read(0)
+	l.read(1)
+	l.pause()
+	var links [][2]string
+	for _, c := range cablesIn(l.client.recorded()...) {
+		if ends := endNames(l.t, c); !slices.Contains(links, ends) {
+			links = append(links, ends)
+		}
+	}
+	return links
+}
+
+// An ifDescr can be text someone typed, such as the name of the port at the other end of
+// the cable, and so be another port's ifName. A port ID that is both means the ifName.
+func TestAPortIDIsAnIfNameBeforeAnIfDescr(t *testing.T) {
+	const ifDescr = ".1.3.6.1.2.1.2.2.1.2."
+	typed := func(hears ...lldpHeard) map[string]snmp.PDU {
+		rows := swB(lldpPort{ifIndex: 5, name: "port5"}, lldpPort{ifIndex: 24, name: "port24", hears: hears})
+		rows[ifDescr+"5"] = snmp.PDU{Type: gosnmp.OctetString, Value: "port24"}
+		rows[ifDescr+"24"] = snmp.PDU{Type: gosnmp.OctetString, Value: "uplink"}
+		return rows
+	}
+	noOwnIDs := typed()
+	maps.DeleteFunc(noOwnIDs, func(oid string, _ snmp.PDU) bool { return strings.HasPrefix(oid, oidLLDPLocal+"7.") })
+	for name, rows := range map[string]map[string]snmp.PDU{
+		"both ends hear the link":                typed(heard("sw-a", chassisA, "Ethernet1")),
+		"one end hears it":                       typed(),
+		"and the other gives no port of its own": noOwnIDs,
+	} {
+		t.Run(name, func(t *testing.T) {
+			lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{
+				hostA: swA(ethernet1(heard("sw-b", chassisB, "port24"))), hostB: rows,
+			})
+			assert.Equal(t, [][2]string{{"sw-a/Ethernet1", "sw-b/uplink"}}, linksOfBoth(lab))
+		})
+	}
+}
+
 // A read that does not complete takes its record out of the store, so a later
 // read of the other end sends no cable to it.
 func TestRecordRemovedWhenRunDoesNotComplete(t *testing.T) {
@@ -2724,9 +2765,9 @@ func stackRead() (entities []diode.Entity, read *neighborRead, want neighbors.Re
 		ChassisID: chassis(chassisA),
 		LLDPRead:  true,
 		Interfaces: []neighbors.Interface{
-			{Device: "tag:A1", Name: "Ethernet1", AltNames: []string{"port 1"}, Type: "1000base-t", MAC: "00005e005311", PortID: portName("Ethernet1"), Payload: mapping.CableEnd(eth1)},
-			{Device: "tag:A2", Name: "Ethernet2", Type: "1000base-t", MAC: "00005e005312", Payload: mapping.CableEnd(eth2)},
-			{Device: "tag:A2", Name: "Ethernet2.10", Type: "virtual", Parent: "Ethernet2"},
+			{Device: "tag:A1", Name: "Ethernet1", AltNames: []string{"port 1"}, IfName: "Ethernet1", Type: "1000base-t", MAC: "00005e005311", PortID: portName("Ethernet1"), Payload: mapping.CableEnd(eth1)},
+			{Device: "tag:A2", Name: "Ethernet2", IfName: "Ethernet2", Type: "1000base-t", MAC: "00005e005312", Payload: mapping.CableEnd(eth2)},
+			{Device: "tag:A2", Name: "Ethernet2.10", IfName: "Ethernet2.10", Type: "virtual", Parent: "Ethernet2"},
 		},
 		Neighbors: []neighbors.Neighbor{
 			{LocalPort: "Ethernet1", LocalDevice: "tag:A1", ChassisID: chassis(chassisB), SystemName: "sw-b", PortID: portName("Ethernet7"), PortDesc: "uplink"},

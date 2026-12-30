@@ -66,6 +66,9 @@ func lookupRecord(rng *rand.Rand) *Record {
 		for range rng.IntN(3) {
 			f.AltNames = append(f.AltNames, oneOf(rng, lookupNames...))
 		}
+		if rng.IntN(3) > 0 {
+			f.IfName = oneOf(rng, append([]string{f.Name}, f.AltNames...)...)
+		}
 		if rng.IntN(3) == 0 {
 			f.Parent = oneOf(rng, lookupNames...)
 		}
@@ -110,16 +113,21 @@ func scanToPort(rec *Record, i int) hit {
 }
 
 func scanNameGroup(rec *Record, text string, ports bool, on map[string]bool) []int {
+	is := func(name string) bool { return equalFoldASCII(strings.TrimSpace(name), text) }
+	fits := func(name string) bool { return PortNamesMatch(name, text) }
+	some := func(f Interface, test func(string) bool) bool {
+		return test(f.Name) || slices.ContainsFunc(f.AltNames, test)
+	}
+	all := func(f Interface) bool {
+		return !some(f, func(n string) bool { return strings.TrimSpace(n) != "" && !fits(n) })
+	}
 	tests := [...]func(Interface) bool{
-		func(f Interface) bool { return equalFoldASCII(strings.TrimSpace(f.Name), text) },
-		func(f Interface) bool {
-			return PortNamesMatch(f.Name, text) &&
-				!slices.ContainsFunc(f.AltNames, func(n string) bool { return !PortNamesMatch(n, text) })
-		},
-		func(f Interface) bool {
-			return PortNamesMatch(f.Name, text) ||
-				slices.ContainsFunc(f.AltNames, func(n string) bool { return PortNamesMatch(n, text) })
-		},
+		func(f Interface) bool { return is(f.IfName) && all(f) },
+		func(f Interface) bool { return is(f.IfName) },
+		func(f Interface) bool { return some(f, is) && all(f) },
+		func(f Interface) bool { return some(f, is) },
+		func(f Interface) bool { return some(f, fits) && all(f) },
+		func(f Interface) bool { return some(f, fits) },
 	}
 	for _, test := range tests {
 		if found := scanWhere(rec, func(f Interface) bool {

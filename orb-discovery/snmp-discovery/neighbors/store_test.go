@@ -1178,17 +1178,18 @@ func TestPutWorkGrowsWithTheRows(t *testing.T) {
 		},
 		{
 			// Half the ports of both devices give one generic text as a name,
-			// and sixty others each a longer run of its letters, which names
-			// the first half and that port. The rows on the first half give the
-			// sixty longer texts in turn as their descriptions: sixty sets of
-			// half the far ports, each read over and over. Their finds name
-			// about 30 times the far device's interfaces, so a bound on kept
-			// finds below that makes the Put start over again and again.
+			// and sixty others each a longer run of its letters. The rows on
+			// the first half give sixty texts in turn as their descriptions,
+			// each between the generic one and one of the longer ones, so that
+			// it fits the first half and that port: sixty sets of half the far
+			// ports, each read over and over. Their finds name about 30 times
+			// the far device's interfaces, so a bound on kept finds below that
+			// makes the Put start over again and again.
 			name: "rows whose descriptions cycle through sixty texts each naming half the far ports",
 			put: func(rows int) func() Result {
 				const generic, cycle = "Ethernet Interface", 60
-				longer := func(i int) string {
-					return "Ethernet" + string([]byte{'a' + byte(i/26), 'a' + byte(i%26)}) + " Interface"
+				longer := func(i int, more string) string {
+					return "Ethernet" + string([]byte{'a' + byte(i/26), 'a' + byte(i%26)}) + more + " Interface"
 				}
 				device := func(name, other string) Record {
 					rec := Record{Names: []string{name}, ChassisID: chassisOf(name), LLDPRead: true}
@@ -1198,9 +1199,9 @@ func TestPutWorkGrowsWithTheRows(t *testing.T) {
 						alt, desc := fmt.Sprintf("Other%d", i), ""
 						switch {
 						case i <= rows/2:
-							alt, desc = generic, longer((i-1)%cycle)
+							alt, desc = generic, longer((i-1)%cycle, "")
 						case i <= rows/2+cycle:
-							alt = longer(i - rows/2 - 1)
+							alt = longer(i-rows/2-1, "x")
 						}
 						rec.Interfaces = append(rec.Interfaces, Interface{Device: name, Name: p, AltNames: []string{alt}, Type: "1000base-t", PortID: number})
 						rec.Neighbors = append(rec.Neighbors, Neighbor{
@@ -2112,51 +2113,53 @@ func caseVariant(text string, i int) string {
 	return string(b)
 }
 
-// heapKept reports how much more heap is in use after f than before it, once
-// the garbage is collected.
+// heapInUse returns the bytes of the heap in use once the garbage is collected,
+// which takes a second collection for what a sync.Pool held.
+func heapInUse() uint64 {
+	var ms runtime.MemStats
+	runtime.GC()
+	runtime.GC()
+	runtime.ReadMemStats(&ms)
+	return ms.HeapAlloc
+}
+
+// heapKept reports how much more heap is in use after f than before it.
 func heapKept(f func()) uint64 {
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
+	before := heapInUse()
 	f()
-	runtime.GC()
-	runtime.ReadMemStats(&after)
-	return after.HeapAlloc - min(after.HeapAlloc, before.HeapAlloc)
+	after := heapInUse()
+	return after - min(after, before)
 }
 
 // Texts that name many different sets of ports, each of them large, keep finds
 // that grow with the far device, not with the texts times their sets: half of
 // its ports give one generic name, and each port of the other half a longer
-// letter run of it, so each of those texts names the first half and its own
-// port. On a device four times the size, the most the finds keep at once grows
-// about four times; keeping every find would make it sixteen.
+// letter run of it. Each text is between the two, so it names the first half and
+// one more port. On a device four times the size, the most the finds keep at
+// once grows about four times; keeping every find would make it sixteen.
 func TestDescriptionsNamingManyPortSetsKeepFindsBoundedByTheRecord(t *testing.T) {
 	const generic = "Ethernet Interface"
-	own := func(i int) string {
-		return "Ethernet" + string([]byte{byte('a' + i/676%26), byte('a' + i/26%26), byte('a' + i%26)}) + " Interface"
-	}
-	heap := func() uint64 {
-		var ms runtime.MemStats
-		runtime.GC()
-		runtime.ReadMemStats(&ms)
-		return ms.HeapAlloc
+	longer := func(i int, more string) string {
+		return "Ethernet" + string([]byte{byte('a' + i/676%26), byte('a' + i/26%26), byte('a' + i%26)}) + more + " Interface"
 	}
 	mostKept := func(ports int) uint64 {
 		rec := &Record{Names: []string{"sw-b"}, ChassisID: chassisOf("sw-b"), LLDPRead: true}
 		for i := range ports {
 			alt := generic
 			if i >= ports/2 {
-				alt = own(i)
+				alt = longer(i, "x")
 			}
 			rec.Interfaces = append(rec.Interfaces, Interface{Device: "dev-b", Name: fmt.Sprintf("Ethernet%d", i+1), AltNames: []string{alt}, Type: "1000base-t"})
 		}
 		m := newMatcher(NewStore(noParent, Options{}))
 		require.False(t, m.namesOther(rec, generic, 0))
-		before := heap()
+		before := heapInUse()
 		var most uint64
 		for i := ports / 2; i < ports; i++ {
-			require.False(t, m.namesOther(rec, own(i), i), "%q names its own port among the others", own(i))
-			now := heap()
+			for _, named := range []int{0, i} {
+				require.False(t, m.namesOther(rec, longer(i, ""), named), "%q names port %d among the others", longer(i, ""), named)
+			}
+			now := heapInUse()
 			most = max(most, now-min(now, before))
 		}
 		runtime.KeepAlive(m)

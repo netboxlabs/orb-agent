@@ -199,29 +199,23 @@ func placeByName(n int, id ID, d SNMPData, walked walkedIndex, finds portFinds, 
 // isOwnName says whether value is the whole name of the interface, with a letter or a dot in it.
 // A port's label can match another interface's name: "1" that of VLAN 1's, "Port1" Po1.
 func isOwnName(value string, w WalkedInterface) bool {
-	whole := func(name string) bool { return equalFoldASCII(strings.TrimSpace(value), strings.TrimSpace(name)) }
-	return (whole(w.Name) || whole(w.Descr)) && strings.ContainsFunc(value, func(r rune) bool { return r == '.' || unicode.IsLetter(r) })
+	return (sameName(w.Name, value) || sameName(w.Descr, value)) && strings.ContainsFunc(value, func(r rune) bool { return r == '.' || unicode.IsLetter(r) })
 }
 
-// findByName picks among the walked interfaces whose ifDescr and ifName both
-// match the name or, when there are none, those whose one of them does.
+// findByName picks among the walked interfaces whose ifDescr and ifName fit the name best.
 func findByName(value string, d SNMPData, walked walkedIndex) pick {
-	var both, one pick
+	best, found := 1, pick{}
 	for _, ifIndex := range walked.byName[nameKey(value)] {
 		w := d.Interfaces[ifIndex]
-		descr := PortNamesMatch(value, w.Descr)
-		name := PortNamesMatch(value, w.Name)
-		switch {
-		case descr && name:
-			both.add(ifIndex)
-		case descr || name:
-			one.add(ifIndex)
+		fit := nameFit(value, w.Name, w.Descr, w.Name)
+		if fit > best {
+			best, found = fit, pick{}
+		}
+		if fit == best {
+			found.add(ifIndex)
 		}
 	}
-	if both.count > 0 {
-		return both
-	}
-	return one
+	return found
 }
 
 // placeByMAC is step 2. It reports whether the port ID settled the number.

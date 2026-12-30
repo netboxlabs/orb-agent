@@ -7,6 +7,7 @@ type Interface struct {
 	Device    string   // identity of the NetBox device this interface belongs to
 	Name      string   // the name this read sends
 	AltNames  []string // other names the device gives it
+	IfName    string   // the one of its names that is its ifName, "" when not known
 	Type      string   // NetBox interface type
 	MAC       string   // 12 lower-case hex digits; "" when none, and all zeros is none
 	Parent    string   // name of its parent interface on the same Device, "" when none

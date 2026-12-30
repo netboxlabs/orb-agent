@@ -1326,31 +1326,24 @@ func (m *matcher) nameGroups(rec *Record, text string, on map[string]bool) []int
 	return nil
 }
 
-// nameGroup returns the first group of interfaces that is not empty, among the
-// ports or among the others: those named text exactly, those all of whose
-// names match it by the port name rule, and those one of whose names does.
-// Each has a name with the same nameKey as text.
+// nameGroup returns the interfaces a text names, among the ports or among the others:
+// those whose names fit it best. Each has a name with the same nameKey as text.
 func (m *matcher) nameGroup(rec *Record, text string, ports bool, on map[string]bool) []int {
-	tests := [...]func(Interface) bool{
-		func(f Interface) bool { return equalFoldASCII(strings.TrimSpace(f.Name), text) },
-		func(f Interface) bool {
-			return PortNamesMatch(f.Name, text) &&
-				!slices.ContainsFunc(f.AltNames, func(n string) bool { return !PortNamesMatch(n, text) })
-		},
-		func(f Interface) bool {
-			return PortNamesMatch(f.Name, text) ||
-				slices.ContainsFunc(f.AltNames, func(n string) bool { return PortNamesMatch(n, text) })
-		},
-	}
-	byKey := []ifLookup{{kind: ifNameKey, text: nameKey(text)}}
-	for _, test := range tests {
-		if found := m.interfaces(rec, byKey, func(f Interface) bool {
-			return CanCable(f.Type) == ports && (on == nil || on[f.Device]) && test(f)
-		}); len(found) > 0 {
-			return found
+	var found []int
+	best := 1
+	for _, i := range m.interfaces(rec, []ifLookup{{kind: ifNameKey, text: nameKey(text)}}, func(f Interface) bool {
+		return CanCable(f.Type) == ports && (on == nil || on[f.Device])
+	}) {
+		f := rec.Interfaces[i]
+		fit := nameFit(text, f.IfName, append([]string{f.Name}, f.AltNames...)...)
+		if fit > best {
+			best, found = fit, nil
+		}
+		if fit == best {
+			found = append(found, i)
 		}
 	}
-	return nil
+	return found
 }
 
 // byPortID finds the port a port ID leads to in one record.
@@ -1939,9 +1932,14 @@ func (m *matcher) isName(rec *Record, pid ID, idx int) bool {
 // which leads up to found, where an interface that names a parent counts even
 // when it leads up to no port and one that names none (a LAG) only when it is
 // a port; the port found is a lane of; or a lane the record lacks of one of
-// its ports. A description is free text: it is read no further up.
+// its ports. A name of found itself names nothing else, whatever else has it.
+// A description is free text: it is read no further up.
 func (m *matcher) namesOther(rec *Record, text string, found int) bool {
 	text = strings.TrimSpace(text)
+	f := rec.Interfaces[found]
+	if sameName(f.Name, text) || slices.ContainsFunc(f.AltNames, func(name string) bool { return sameName(name, text) }) {
+		return false
+	}
 	named := m.descFind(rec, text)
 	if len(named.ports) > 0 {
 		return !named.ports[portOf(rec, found)]
@@ -1949,7 +1947,7 @@ func (m *matcher) namesOther(rec *Record, text string, found int) bool {
 	if named.unit {
 		return true
 	}
-	if m.isLaneOf(rec.Interfaces[found].Name, text) {
+	if m.isLaneOf(f.Name, text) {
 		return true
 	}
 	parent := m.s.parentName(text)

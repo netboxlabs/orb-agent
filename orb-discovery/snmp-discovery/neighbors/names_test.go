@@ -1,6 +1,7 @@
 package neighbors
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -59,6 +60,36 @@ func TestPortNamesMatch(t *testing.T) {
 		assert.Equal(t, tt.want, PortNamesMatch(tt.a, tt.b), "%q %q", tt.a, tt.b)
 		assert.Equal(t, tt.want, PortNamesMatch(tt.b, tt.a), "%q %q", tt.b, tt.a)
 	}
+}
+
+// A port ID that names several interfaces is the ifName of one first, then another whole
+// name of one, then a short form. A name that does not match counts against an interface,
+// and one it does not have does not.
+func TestNameFitRanksInterfaces(t *testing.T) {
+	type names struct {
+		ifName string
+		others []string
+	}
+	groups := [][]names{ // the best first
+		{{"Ethernet5", []string{"Ethernet5"}}, {" ETHERNET5", []string{"Eth5"}}, {"Ethernet5", []string{""}}, {"Ethernet5", nil}},
+		{{"Ethernet5", []string{"etp1"}}, {"Ethernet5", []string{"Eth5", "etp1"}}},
+		{{"Eth5", []string{"Ethernet5"}}, {"", []string{"ethernet5 "}}, {"", []string{"Ethernet5", "Eth5"}}},
+		{{"etp1", []string{"Ethernet5"}}, {"", []string{"Ethernet5", "etp1"}}},
+		{{"Eth5", []string{"eth5"}}, {"", []string{"Eth5"}}, {"E5", nil}},
+		{{"Eth5", []string{"etp1"}}, {"etp1", []string{"Eth5"}}},
+		{{"etp1", []string{"etp2"}}, {"", []string{""}}, {"", nil}},
+	}
+	above := math.MaxInt
+	for at, group := range groups {
+		best := nameFit("Ethernet5", group[0].ifName, append(group[0].others, group[0].ifName)...)
+		assert.Less(t, best, above, "group %d", at)
+		for _, n := range group {
+			assert.Equal(t, best, nameFit("Ethernet5", n.ifName, append(n.others, n.ifName)...), "%q", n)
+			assert.Equal(t, best, nameFit(" eTHERNET5 ", n.ifName, append([]string{n.ifName}, n.others...)...), "%q the other way round", n)
+		}
+		above = best
+	}
+	assert.Zero(t, above, "names that do not match")
 }
 
 // Two names the port name rule calls the same have the same nameKey, which

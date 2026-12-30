@@ -623,7 +623,7 @@ func recordInterface(iface *diode.Interface, walked neighbors.WalkedInterface, u
 		return f, false
 	}
 
-	f = neighbors.Interface{Device: key, Name: iface.GetName(), Type: iface.GetType(), MAC: walked.MAC}
+	f = neighbors.Interface{Device: key, Name: iface.GetName(), IfName: walked.Name, Type: iface.GetType(), MAC: walked.MAC}
 	// Any interface without a name goes by this one, so it is no port of the
 	// device a cable could stay on.
 	f.HearsOnly = f.Name == mapping.DefaultInterfaceName
