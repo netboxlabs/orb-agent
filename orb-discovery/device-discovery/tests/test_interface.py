@@ -678,6 +678,9 @@ def test_build_interface_entities_subinterface_of_excluded_parent_is_virtual(sam
 
     def build(defaults):
         entities = build_interface_entities(sample_diode_device, interfaces, interfaces_ip, defaults)
+        address = next(e.ip_address for e in entities if e.HasField("ip_address"))
+        assert address.assigned_object_interface.name == "eth1.100"
+        assert address.assigned_object_interface.type == "virtual"
         return {e.interface.name: e.interface for e in entities if e.HasField("interface")}
 
     sent = build(Defaults(interface_patterns=patterns))
@@ -696,14 +699,18 @@ def test_build_interface_entities_subinterface_of_excluded_parent_is_virtual(sam
 def test_build_interface_entities_port_name_is_no_subinterface_of_an_excluded_interface(sample_diode_device):
     """A port keeps its type when its name points to no interface, or is that of a lane of an excluded port."""
     info = {"is_enabled": True, "mtu": 1500, "speed": 1000, "mac_address": "", "description": ""}
-    interfaces = dict.fromkeys(("", "1.1", "2", "3", "4.1", "1/1/49", "1/1/49:1"), info)
+    interfaces = dict.fromkeys(("", "1.1", "2", "2.", "3", "4.1", "1/1/49", "1/1/49:1"), info)
     # 4 is known only from its IP address, so 4.1 is no subinterface with or without the exclusion.
-    interfaces_ip = {"4": {"ipv4": {"192.0.2.1": {"prefix_length": 24}}, "ipv6": {}}}
+    # Nor is a name that ends in a dot.
+    interfaces_ip = {
+        "4": {"ipv4": {"192.0.2.1": {"prefix_length": 24}}, "ipv6": {}},
+        "1/1/49.": {"ipv4": {"198.51.100.1": {"prefix_length": 24}}, "ipv6": {}},
+    }
     defaults = Defaults(interface_exclude_patterns=["^$", "^1$", "^2$", "^4$", "^1/1/49$"])
     entities = build_interface_entities(sample_diode_device, interfaces, interfaces_ip, defaults)
 
     sent = {e.interface.name: e.interface.type for e in entities if e.HasField("interface")}
-    assert sent == dict.fromkeys(("1.1", "3", "4.1", "1/1/49:1"), "1000base-t")
+    assert sent == {**dict.fromkeys(("1.1", "2.", "3", "4.1", "1/1/49:1"), "1000base-t"), "1/1/49.": "other"}
 
 
 def test_build_interface_entities_invalid_exclude_pattern_skipped(sample_diode_device):

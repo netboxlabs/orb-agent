@@ -88,7 +88,7 @@ defaults:
 - Patterns are **case-sensitive** regular expressions matched against the full interface name
 - A pattern matches anywhere in the name — use `^` to anchor to the start (e.g. `^tap` matches `tap0` but not `mytap0`)
 - When an interface is excluded, **all IP addresses assigned to it are also suppressed**
-- Its subinterfaces are still sent without a parent, as `virtual` if their name has a dot (`bond0.100`). To leave them out as well, use a pattern that matches their names too (`^bond0(\.|$)` rather than `^bond0$`)
+- Its subinterfaces are still sent, without a parent. Those with a dot in the name (`bond0.100`) are `virtual` if the device lists the excluded interface itself, not just an IP address on it. A name with only a colon (`1/1/49:1`) is typed like a port. To leave subinterfaces out as well, use a pattern that matches their names too (`^bond0(\.|$)` rather than `^bond0$`)
 - The `override_defaults` field on a device replaces the global list wholesale (same behaviour as `interface_patterns`)
 
 ### Per-Device Override
