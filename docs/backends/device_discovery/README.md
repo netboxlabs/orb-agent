@@ -725,6 +725,8 @@ The tables below show which fields are populated automatically from the device v
 
 Set `options.emit_ip_addresses: false` to send no IP addresses.
 
+Two firewalls in an active/passive pair hold the same data-plane addresses, and NetBox keeps one record per address. On drivers that read the pair's state (`paloalto_panos`, `paloalto_panos_ssh`), only the active unit sends them; the other unit sends its management and HA-link addresses. After a failover they move to the new active unit on its next run. If the state cannot be read, every address is sent and a warning is logged.
+
 IPv6 link-local addresses (`fe80::/10`, judged on the address whatever its mask) are not sent by default. A link-local address is only unique on its own link: the same address can sit on several interfaces of one device, or on many devices. Diode matches an IP address by its address and VRF, so every interface reporting it would point at one NetBox IP address. IPv4 link-local addresses (`169.254.0.0/16`) are still sent.
 
 Set `emit_ipv6_link_local_addresses: true` to send them anyway:
