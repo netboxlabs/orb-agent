@@ -542,7 +542,7 @@ class PANOSDriver(_napalm_base.NetworkDriver):
             return HaState(enabled=enabled)
         group = _child(result, "group")
         state = _child(group, "local-info").get("state")
-        return HaState(True, str(group.get("mode") or ""), str(state or ""))
+        return HaState(True, str(group.get("mode") or ""), state if isinstance(state, str) else "")
 
     # ------------------------------------------------------------------
     # NAPALM getters
@@ -654,7 +654,7 @@ class PANOSDriver(_napalm_base.NetworkDriver):
         entries = self._ifnet_entries()
         ip_interfaces = {}
         if entries:
-            standby = holds_back_shared_addresses(self._ha_state(), "paloalto_panos")
+            standby = holds_back_shared_addresses(self._ha_state(), f"paloalto_panos: {self.hostname}")
             for intf_dict in entries:
                 if standby and not is_own_address(str(intf_dict.get("fwd") or ""), str(intf_dict.get("vsys") or "")):
                     continue

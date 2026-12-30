@@ -109,6 +109,18 @@
         <id>259</id>
         <addr/>
       </entry>
+      <entry>
+        <name>ethernet1/4</name>
+        <zone/>
+        <fwd>vr:Main Router</fwd>
+        <vsys>0</vsys>
+        <dyn-addr/>
+        <addr6/>
+        <tag>0</tag>
+        <ip>203.0.113.33/28</ip>
+        <id>19</id>
+        <addr/>
+      </entry>
     </ifnet>
   </result>
 </response>

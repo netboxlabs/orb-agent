@@ -240,6 +240,7 @@ class _RecordingXmlDevice(FakeXmlDevice):
 def _xml_driver(scenario, replies=None):
     """Return an API driver on a get_interfaces_ip scenario, without opening a session."""
     driver = object.__new__(PANOSDriver)
+    driver.hostname = "fw-a"
     driver.device = _RecordingXmlDevice(Path(__file__).parent / "mock_data" / "test_get_interfaces_ip" / scenario, replies)
     return driver
 
@@ -261,6 +262,11 @@ def _ha_reply(result):
             "<peer-info><state>active</state></peer-info></group>",
             HaState(True, "Active-Passive", ""),
         ),
+        (
+            "<enabled>yes</enabled><group><mode>Active-Passive</mode>"
+            '<local-info><state since="today">active</state></local-info></group>',
+            HaState(True, "Active-Passive", ""),
+        ),
         ("<enabled>yes</enabled>", HaState(True, "", "")),
         ("", HaState(enabled=None)),
         ("HA is not supported", HaState(enabled=None)),
@@ -276,10 +282,13 @@ def test_ha_state(result, expected):
 @pytest.mark.parametrize(
     ("reply", "warning"),
     [
-        (pan.xapi.PanXapiError("Not authorized"), "paloalto_panos: could not read the HA state: Not authorized; sending every address"),
-        (TimeoutError(), "paloalto_panos: could not read the HA state: TimeoutError; sending every address"),
-        ("<response", "paloalto_panos: could not read the HA state: unclosed token: line 1, column 0; sending every address"),
-        (_ha_reply(""), "paloalto_panos: could not read the HA state; sending every address"),
+        (
+            pan.xapi.PanXapiError("Not authorized"),
+            "paloalto_panos: fw-a: could not read the HA state: Not authorized; sending every address",
+        ),
+        (TimeoutError(), "paloalto_panos: fw-a: could not read the HA state: TimeoutError; sending every address"),
+        ("<response", "paloalto_panos: fw-a: could not read the HA state: unclosed token: line 1, column 0; sending every address"),
+        (_ha_reply(""), "paloalto_panos: fw-a: could not read the HA state; sending every address"),
     ],
 )
 def test_an_unknown_ha_state_keeps_every_address(caplog, reply, warning):
@@ -296,7 +305,7 @@ def test_an_unknown_ha_state_keeps_every_address(caplog, reply, warning):
         ("ha_active", []),
         (
             "ha_passive",
-            ["paloalto_panos: this unit is passive in an active/passive pair; sending only its management and HA-link addresses"],
+            ["paloalto_panos: fw-a: this unit is passive in an active/passive pair; sending only its management and HA-link addresses"],
         ),
     ],
 )

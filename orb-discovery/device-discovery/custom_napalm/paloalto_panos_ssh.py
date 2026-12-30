@@ -385,7 +385,7 @@ class _LogicalInterface:
     vsys: str
     forwarding: str  # "vr:<name>", "logical-router:<name>" or "ha", else ""
     tag: str
-    addresses: list[str] = field(default_factory=list)  # IPv4, as "address/length"
+    addresses: list[str] = field(default_factory=list)  # IPv4 and IPv6, as "address/length"
 
 
 def _is_number(value: str) -> bool:
@@ -399,10 +399,10 @@ def _split_last(value: str) -> tuple[str, str]:
     return (parts[0] if len(parts) == 2 else "", parts[-1] if parts else "")
 
 
-def _is_ipv4_interface(value: str) -> bool:
-    """Return True if *value* is an IPv4 address with a prefix length."""
+def _is_ip_interface(value: str) -> bool:
+    """Return True if *value* is an IP address with a prefix length."""
     try:
-        ipaddress.IPv4Interface(value)
+        ipaddress.ip_interface(value)
     except ValueError:
         return False
     return "/" in value
@@ -434,7 +434,7 @@ def _parse_logical_row(line: str) -> _LogicalInterface | None:
         vsys=vsys,
         forwarding=forwarding[1] if forwarding else "",
         tag=last,
-        addresses=[address] if _is_ipv4_interface(address) else [],
+        addresses=[address] if _is_ip_interface(address) else [],
     )
 
 
@@ -447,7 +447,7 @@ def _parse_logical_interfaces(text: str) -> tuple[list[_LogicalInterface], int |
         if not line.strip():
             continue
         if more := _LOGICAL_MORE_RE.match(line):
-            if current and _is_ipv4_interface(more[1]):
+            if current and _is_ip_interface(more[1]):
                 current.addresses.append(more[1])
             continue
         # Anything else ends the row above, so an address below a row that
@@ -528,9 +528,9 @@ class PANOSSHDriver(_napalm_base.NetworkDriver):
             rows, count = _parse_logical_interfaces(self.device.send_command("show interface logical"))
             if count is not None and len(rows) < count:
                 logger.warning(
-                    "paloalto_panos_ssh: read %d of the %d logical interfaces the firewall lists; "
+                    "paloalto_panos_ssh: %s: read %d of the %d logical interfaces the firewall lists; "
                     "the others are missing from this run",
-                    len(rows), count,
+                    self.hostname, len(rows), count,
                 )
             self._logical_rows = rows
         return self._logical_rows
@@ -667,9 +667,9 @@ class PANOSSHDriver(_napalm_base.NetworkDriver):
         # Logical interfaces (data-plane IPs)
         for row in self._logical_interfaces():
             for address in row.addresses:
-                ip, prefix = address.split("/")
-                interfaces_ip.setdefault(row.name, {}).setdefault("ipv4", {})[ip] = {
-                    "prefix_length": int(prefix)
+                ip = ipaddress.ip_interface(address)
+                interfaces_ip.setdefault(row.name, {}).setdefault(f"ipv{ip.version}", {})[str(ip.ip)] = {
+                    "prefix_length": ip.network.prefixlen
                 }
 
         # Management interface — PAN-OS exposes the mgmt-plane IP via
@@ -696,7 +696,7 @@ class PANOSSHDriver(_napalm_base.NetworkDriver):
 
         # Asked last: after a timeout, the late reply would otherwise be read
         # as the output of the next command.
-        if holds_back_shared_addresses(self._ha_state(), "paloalto_panos_ssh"):
+        if holds_back_shared_addresses(self._ha_state(), f"paloalto_panos_ssh: {self.hostname}"):
             for row in self._logical_interfaces():
                 if not is_own_address(row.forwarding, row.vsys):
                     interfaces_ip.pop(row.name, None)

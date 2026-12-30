@@ -316,15 +316,15 @@ def test_parse_logical_interfaces_drops_an_address_after_an_unreadable_row():
     assert [(r.name, r.addresses) for r in rows] == [("ethernet1/1", ["192.0.2.1/28"])]
 
 
-def test_parse_logical_interfaces_reads_on_after_an_ipv6_line():
-    """An IPv6 address is not sent, and it does not end the interface's list."""
+def test_parse_logical_interfaces_reads_both_address_families():
+    """The lines below a row can mix IPv4 and IPv6."""
     text = (
         "ethernet1/1  16  1  trust  vr:default  0  192.0.2.1/28\n"
         "                                          2001:db8::1/64\n"
         "                                          192.0.2.9/28\n"
     )
     rows, _ = _parse_logical_interfaces(text)
-    assert [(r.name, r.addresses) for r in rows] == [("ethernet1/1", ["192.0.2.1/28", "192.0.2.9/28"])]
+    assert [(r.name, r.addresses) for r in rows] == [("ethernet1/1", ["192.0.2.1/28", "2001:db8::1/64", "192.0.2.9/28"])]
 
 
 def test_parse_logical_interfaces_keeps_the_row_of_an_impossible_address():
@@ -361,6 +361,7 @@ class _RecordingDevice(FakeCLIDevice):
 def _ssh_driver(method, scenario="names_with_spaces", replies=None):
     """Return an SSH driver on a mock scenario, without opening a session."""
     driver = object.__new__(PANOSSHDriver)
+    driver.hostname = "fw-a"
     driver.device = _RecordingDevice(Path(__file__).parent / "mock_data" / method / scenario, replies)
     return driver
 
@@ -388,7 +389,7 @@ def test_warns_once_when_rows_are_missing(caplog):
     """Rows the driver cannot read are reported once per run, not once per getter."""
     _run_logical_getters("total configured logical interfaces: 3\n" + _TWO_ROWS + "a row nobody can read\n")
     assert [w for w in _warnings(caplog) if "logical interfaces" in w] == [
-        "paloalto_panos_ssh: read 2 of the 3 logical interfaces the firewall lists; the others are missing from this run"
+        "paloalto_panos_ssh: fw-a: read 2 of the 3 logical interfaces the firewall lists; the others are missing from this run"
     ]
 
 
@@ -445,8 +446,8 @@ def test_ha_state_off_or_unreadable(text, expected):
 @pytest.mark.parametrize(
     ("reply", "warning"),
     [
-        (OSError("read\n timed out"), "paloalto_panos_ssh: could not read the HA state: read timed out; sending every address"),
-        ("Invalid syntax.\n", "paloalto_panos_ssh: could not read the HA state; sending every address"),
+        (OSError("read\n timed out"), "paloalto_panos_ssh: fw-a: could not read the HA state: read timed out; sending every address"),
+        ("Invalid syntax.\n", "paloalto_panos_ssh: fw-a: could not read the HA state; sending every address"),
     ],
 )
 def test_an_unknown_ha_state_keeps_every_address(caplog, reply, warning):
@@ -454,6 +455,21 @@ def test_an_unknown_ha_state_keeps_every_address(caplog, reply, warning):
     driver = _ssh_driver("test_get_interfaces_ip", "ha_passive", {_HA_COMMAND: reply})
     assert driver.get_interfaces_ip() == _ssh_driver("test_get_interfaces_ip", "ha_active").get_interfaces_ip()
     assert _warnings(caplog) == [warning]
+
+
+def test_get_interfaces_ip_sends_each_address_under_its_family():
+    """An interface can have an IPv6 address first, or no IPv4 address at all."""
+    logical = (
+        "ethernet1/1      16   1  trust  vr:default  0    192.0.2.1/28\n"
+        "                                                 2001:db8::1/64\n"
+        "ethernet1/2      17   1  trust  vr:default  0    2001:db8:0:1::1/64\n"
+    )
+    ips = _ssh_driver("test_get_interfaces_ip", "ha_off", {"show interface logical": logical}).get_interfaces_ip()
+    assert ips["ethernet1/1"] == {
+        "ipv4": {"192.0.2.1": {"prefix_length": 28}},
+        "ipv6": {"2001:db8::1": {"prefix_length": 64}},
+    }
+    assert ips["ethernet1/2"] == {"ipv6": {"2001:db8:0:1::1": {"prefix_length": 64}}}
 
 
 def test_the_ha_state_is_asked_last():
@@ -470,7 +486,7 @@ def test_the_ha_state_is_asked_last():
         ("ha_active", []),
         (
             "ha_passive",
-            ["paloalto_panos_ssh: this unit is passive in an active/passive pair; sending only its management and HA-link addresses"],
+            ["paloalto_panos_ssh: fw-a: this unit is passive in an active/passive pair; sending only its management and HA-link addresses"],
         ),
     ],
 )

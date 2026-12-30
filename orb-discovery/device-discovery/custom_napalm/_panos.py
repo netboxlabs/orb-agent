@@ -56,16 +56,16 @@ def is_own_address(forwarding: str, vsys: str) -> bool:
     return forwarding == "ha" or (vsys == "0" and not forwarding.startswith(ROUTER_PREFIXES))
 
 
-def holds_back_shared_addresses(ha: HaState, driver: str) -> bool:
-    """Return is_standby() as a yes or no, logging what the run needs to know."""
+def holds_back_shared_addresses(ha: HaState, unit: str) -> bool:
+    """Return is_standby() as a yes or no, logging what the run needs to know about *unit*."""
     standby = is_standby(ha)
     if standby is None:
         reason = f": {' '.join(ha.error.split())}" if ha.error else ""
-        logger.warning("%s: could not read the HA state%s; sending every address", driver, reason)
+        logger.warning("%s: could not read the HA state%s; sending every address", unit, reason)
     elif standby:
         logger.info(
             "%s: this unit is %s in an active/passive pair; sending only its management and HA-link addresses",
-            driver, ha.local_state,
+            unit, ha.local_state,
         )
     return bool(standby)
 

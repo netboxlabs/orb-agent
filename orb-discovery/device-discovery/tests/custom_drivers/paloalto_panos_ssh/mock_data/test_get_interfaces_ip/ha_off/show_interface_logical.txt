@@ -1,4 +1,4 @@
-total configured logical interfaces: 9
+total configured logical interfaces: 10
 
 name                id    vsys zone             forwarding               tag    address
 ------------------- ----- ---- ---------------- ------------------------ ------ ------------------
@@ -12,3 +12,4 @@ loopback            3     1                     N/A                      0      
 loopback.1          258   1    trust            vr:Main Router           0      203.0.113.1/32
 vlan                1     1                     N/A                      0      N/A
 vlan.10             259   1    trust            vr:Main Router           0      203.0.113.17/28
+ethernet1/4         19    0                     vr:Main Router           0      203.0.113.33/28
