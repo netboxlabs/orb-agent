@@ -1288,7 +1288,7 @@ func TestReadNeighborsPanicIsOneWarning(t *testing.T) {
 	logs := &lockedBuffer{}
 	r := &Runner{}
 	// An address entity the read cannot follow.
-	read := r.readNeighbors(jsonLogger(logs), nil, nil, false, "", []diode.Entity{(*diode.IPAddress)(nil)}, nil)
+	read := r.readNeighbors(jsonLogger(logs), nil, nil, false, "", []diode.Entity{(*diode.IPAddress)(nil)}, nil, nil)
 	assert.Nil(t, read)
 	records := recordsWithMessage(t, logs, neighborReadFailed)
 	require.Len(t, records, 1)
@@ -1308,7 +1308,7 @@ func TestReadNeighborsNeedsTheNeighborWalk(t *testing.T) {
 		oidLLDPRemote + "6.0.1.1": {Value: "5"},
 		oidLLDPRemote + "7.0.1.1": {Value: "Ethernet7"},
 	}
-	read := (&Runner{}).readNeighbors(slog.New(slog.DiscardHandler), oids, nil, false, "", nil, nil)
+	read := (&Runner{}).readNeighbors(slog.New(slog.DiscardHandler), oids, nil, false, "", nil, nil, nil)
 	require.NotNil(t, read)
 	assert.False(t, read.lldpRead)
 }
@@ -1333,7 +1333,7 @@ func readOfRows(logs *lockedBuffer, rows int) ([]diode.Entity, *neighborRead) {
 		lldp[oidLLDPRemote+"9.0.1."+strconv.Itoa(i+1)] = mapping.Value{Value: fmt.Sprintf("sw-%05d", i)}
 	}
 	entities := []diode.Entity{dev, eth1}
-	read := (&Runner{}).readNeighbors(jsonLogger(logs), oids, lldp, true, "", entities, map[*diode.Interface]int{eth1: 1})
+	read := (&Runner{}).readNeighbors(jsonLogger(logs), oids, lldp, true, "", entities, map[*diode.Interface]int{eth1: 1}, nil)
 	return entities, read
 }
 
@@ -1938,6 +1938,100 @@ func TestPortsKnownByTheirMACGetACable(t *testing.T) {
 	lines := recordsWithMessage(t, lab.logs, cablesLine)
 	require.Len(t, lines, 1)
 	assert.InDelta(t, 0, lines[0]["one_end"], 0, "both ends report the link")
+}
+
+// LLDP runs on Ethernet. An interface with another ifType can be sent as "other", which is a
+// type for ports too, and share a port's name or MAC. It is no end of a cable, and says
+// nothing about the port, unless a pattern of the policy gives it a type.
+func TestAnInterfaceLLDPCannotRunOnTakesNoCable(t *testing.T) {
+	const ifDescr, ifType = ".1.3.6.1.2.1.2.2.1.2.", ".1.3.6.1.2.1.2.2.1.3."
+	toA := heard("sw-a", chassisA, "Ethernet1")
+	add := func(rows map[string]snmp.PDU, ifIndex, typ int, descr string) map[string]snmp.PDU {
+		n := strconv.Itoa(ifIndex)
+		rows[ifDescr+n] = snmp.PDU{Type: gosnmp.OctetString, Value: descr}
+		rows[ifType+n] = snmp.PDU{Type: gosnmp.Integer, Value: typ}
+		return rows
+	}
+	// The ifDescr of a port's optical layer, an otnOtu, is the ifName of the port. Its own is empty.
+	layered := func(hears ...lldpHeard) map[string]snmp.PDU {
+		rows := add(swB(lldpPort{ifIndex: 7, name: "1/7", hears: hears}), 7, 6, "Ethernet Port 1/7")
+		rows[".1.3.6.1.2.1.31.1.1.1.1.107"] = snmp.PDU{Type: gosnmp.OctetString, Value: ""}
+		return add(rows, 107, 261, "1/7")
+	}
+	// LLDP counts the ports from 1. The ID of port 1 is the MAC of an IP interface, an
+	// ipForward, and that of port 2, Ethernet2, a MAC of no interface.
+	byMAC := func(mac string) lldpID { return lldpID{subtype: neighbors.PortSubtypeMAC, value: rawMAC(mac)} }
+	counted := add(swB(
+		lldpPort{ifIndex: 1, name: "rif1", mac: chassisB, portID: byMAC(chassisB)},
+		lldpPort{ifIndex: 2, name: "Ethernet1", portID: byMAC(macB7), hears: []lldpHeard{toA}},
+	), 3, 6, "Ethernet2")
+	add(counted, 1, 142, "rif1")
+	// The MACsec layer of a port has the port's MAC and a name that starts with the port's.
+	secured := add(swB(
+		lldpPort{ifIndex: 7, name: "GigabitEthernet1/0/7", mac: macB7, portID: byMAC(macB7), hears: []lldpHeard{toA}},
+		lldpPort{ifIndex: 107, name: "GigabitEthernet1/0/7--Controlled", mac: macB7},
+	), 107, 231, "GigabitEthernet1/0/7--Controlled")
+	delete(secured, oidLLDPLocal+"7.1.2.107")
+	delete(secured, oidLLDPLocal+"7.1.3.107")
+	// The ID of Ethernet7 is "7", which is the name of a layer.
+	labelled := add(swB(
+		lldpPort{ifIndex: 7, name: "Ethernet7", portID: lldpID{subtype: neighbors.PortSubtypeLocal, value: "7"}, hears: []lldpHeard{toA}},
+		lldpPort{ifIndex: 8, name: "Ethernet8"},
+	), 107, 261, "7")
+	management := func() map[string]snmp.PDU {
+		return add(swB(lldpPort{ifIndex: 7, name: "EMP", mac: macB7, hears: []lldpHeard{toA}}), 7, 1, "EMP")
+	}
+	for name, tc := range map[string]struct {
+		options, patterns string
+		rows              map[string]snmp.PDU
+		hears             lldpHeard // what sw-a's Ethernet1 hears
+		want              [][2]string
+	}{
+		"a layer with the port's name": {
+			rows: layered(toA), hears: heard("sw-b", chassisB, "1/7"), want: [][2]string{{"sw-a/Ethernet1", "sw-b/Ethernet Port 1/7"}},
+		},
+		"the same, heard by one end": {
+			rows: layered(), hears: heard("sw-b", chassisB, "1/7"), want: [][2]string{{"sw-a/Ethernet1", "sw-b/Ethernet Port 1/7"}},
+		},
+		"the same, named by ifName": {
+			options: "\n        interface_name_source: ifname",
+			rows:    layered(toA), hears: heard("sw-b", chassisB, "1/7"), want: [][2]string{{"sw-a/Ethernet1", "sw-b/1/7"}},
+		},
+		"an IP interface with the MAC of a port ID": {
+			rows: counted, hears: lldpHeard{chassis: lldpID{value: chassisB}, port: byMAC(macB7), sysName: "sw-b"},
+		},
+		"a layer with the port's MAC": {
+			rows: secured, hears: lldpHeard{chassis: lldpID{value: chassisB}, port: byMAC(macB7), sysName: "sw-b"},
+			want: [][2]string{{"sw-a/Ethernet1", "sw-b/GigabitEthernet1/0/7"}},
+		},
+		"a layer the policy leaves out, with a port's ID as its name": {
+			patterns: "\n        interface_exclude_patterns: ['^7$']",
+			rows:     labelled, hears: lldpHeard{chassis: lldpID{value: chassisB}, port: lldpID{subtype: neighbors.PortSubtypeLocal, value: "7"}, sysName: "sw-b"},
+			want: [][2]string{{"sw-a/Ethernet1", "sw-b/Ethernet7"}},
+		},
+		"a port of an unknown type": {
+			rows: management(), hears: heard("sw-b", chassisB, "EMP"),
+		},
+		"the same, with a pattern for its name": {
+			patterns: "\n        interface_patterns: [{match: ^EMP$, type: 1000base-t}]",
+			rows:     management(), hears: heard("sw-b", chassisB, "EMP"), want: [][2]string{{"sw-a/Ethernet1", "sw-b/EMP"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			policy := strings.Replace(cablePolicy(tc.options, bothTargets), "tags: [lab-cables]", "tags: [lab-cables]"+tc.patterns, 1)
+			lab := newCableLab(t, policy, map[string]map[string]snmp.PDU{hostA: swA(ethernet1(tc.hears)), hostB: tc.rows})
+			assert.Equal(t, tc.want, linksOfBoth(lab))
+		})
+	}
+}
+
+// Only an interface that could carry a cable is taken as virtual. The rules look at LAGs and
+// bridges too, so those keep their type.
+func TestCableTypeOfAnInterfaceLLDPCannotRunOn(t *testing.T) {
+	read := &neighborRead{notEthernet: map[int]bool{1: true, 2: true, 3: true}}
+	for ifIndex, types := range map[int][2]string{1: {"other", "virtual"}, 2: {"lag", "lag"}, 3: {"bridge", "bridge"}, 4: {"other", "other"}} {
+		assert.Equal(t, types[1], read.cableType(ifIndex, &diode.Interface{Type: &types[0]}), "interface %d", ifIndex)
+	}
 }
 
 // linksOfBoth reads the lab's two devices and gives the links sent then, each once.

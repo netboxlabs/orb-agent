@@ -360,6 +360,7 @@ type neighborRead struct {
 	numberIsIfIndex bool
 	stack           mapping.StackPlaces
 	namedOtherwise  map[int]bool             // by ifIndex (see mapping.NamedOtherwise)
+	notEthernet     map[int]bool             // by ifIndex (see mapping.ObjectIDMapper.NotEthernet)
 	ifIndexByIface  map[*diode.Interface]int // interfaces as mapped
 	ifIndexByIP     map[*diode.IPAddress]int // the interface each address entity is assigned to
 }
@@ -424,7 +425,7 @@ func (r *Runner) walkNeighbors(ctx context.Context, log *slog.Logger, host *snmp
 // readNeighbors builds what the cable step needs from the device's walk and,
 // when walked, its LLDP tables. A panic here is a device without cables, not
 // a failed crawl.
-func (r *Runner) readNeighbors(log *slog.Logger, oids, lldp mapping.ObjectIDValueMap, walked bool, vendor string, entities []diode.Entity, ifIndexByIface map[*diode.Interface]int) (read *neighborRead) {
+func (r *Runner) readNeighbors(log *slog.Logger, oids, lldp mapping.ObjectIDValueMap, walked bool, vendor string, entities []diode.Entity, ifIndexByIface map[*diode.Interface]int, notEthernet map[int]bool) (read *neighborRead) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			p := &panicError{value: recovered, stack: debug.Stack()}
@@ -464,6 +465,7 @@ func (r *Runner) readNeighbors(log *slog.Logger, oids, lldp mapping.ObjectIDValu
 		numberIsIfIndex: portNumberIsIfIndex(vendor),
 		stack:           mapping.StackPlacesFrom(entities, oids, ifIndexByIface),
 		namedOtherwise:  mapping.NamedOtherwise(oids, r.config.Options.InterfaceNameSourceMode()),
+		notEthernet:     notEthernet,
 		ifIndexByIface:  ifIndexByIface,
 		ifIndexByIP:     ifIndexByIP,
 	}
@@ -533,6 +535,15 @@ func sentInterfaces(entities []diode.Entity, read *neighborRead) map[int]*diode.
 	return sent
 }
 
+// cableType is the type the cable rules take an interface for: the one it is sent
+// with, or "virtual" for one that could carry a cable but that LLDP does not run on.
+func (r *neighborRead) cableType(ifIndex int, iface *diode.Interface) string {
+	if r.notEthernet[ifIndex] && neighbors.CanCable(iface.GetType()) {
+		return "virtual"
+	}
+	return iface.GetType()
+}
+
 // buildNeighborRecord turns the entities of one read and what the crawl
 // collected into a record. ok is false when no interface of the read can be referenced.
 func buildNeighborRecord(entities []diode.Entity, read *neighborRead) (rec neighbors.Record, ok bool) {
@@ -549,11 +560,11 @@ func buildNeighborRecord(entities []diode.Entity, read *neighborRead) (rec neigh
 		// may name.
 		mapped := make([]neighbors.LocalInterface, 0, len(read.ifIndexByIface))
 		for _, ifIndex := range ifIndexes {
-			mapped = append(mapped, neighbors.LocalInterface{IfIndex: ifIndex, Type: sent[ifIndex].GetType(), Sent: true})
+			mapped = append(mapped, neighbors.LocalInterface{IfIndex: ifIndex, Type: read.cableType(ifIndex, sent[ifIndex]), Sent: true})
 		}
 		for iface, ifIndex := range read.ifIndexByIface {
 			if _, isSent := sent[ifIndex]; !isSent {
-				mapped = append(mapped, neighbors.LocalInterface{IfIndex: ifIndex, Type: iface.GetType()})
+				mapped = append(mapped, neighbors.LocalInterface{IfIndex: ifIndex, Type: read.cableType(ifIndex, iface)})
 			}
 		}
 		placed = neighbors.PlaceLocalPorts(read.data, mapped, read.numberIsIfIndex)
@@ -565,7 +576,7 @@ func buildNeighborRecord(entities []diode.Entity, read *neighborRead) (rec neigh
 	unnamed := read.data.SysName == ""
 	at := map[int]int{} // ifIndex -> its place in rec.Interfaces
 	for _, ifIndex := range ifIndexes {
-		f, keep := recordInterface(sent[ifIndex], read.data.Interfaces[ifIndex], unnamed)
+		f, keep := recordInterface(sent[ifIndex], read.cableType(ifIndex, sent[ifIndex]), read.data.Interfaces[ifIndex], unnamed)
 		if !keep {
 			continue
 		}
@@ -607,10 +618,10 @@ func buildNeighborRecord(entities []diode.Entity, read *neighborRead) (rec neigh
 	return rec, true
 }
 
-// recordInterface describes a sent interface to the store. keep is false for
-// one the store cannot reference.
-func recordInterface(iface *diode.Interface, walked neighbors.WalkedInterface, unnamedDevice bool) (f neighbors.Interface, keep bool) {
-	if iface.GetName() == "" || iface.GetType() == "" {
+// recordInterface describes a sent interface to the store, typ being its type to the
+// cable rules. keep is false for one the store cannot reference.
+func recordInterface(iface *diode.Interface, typ string, walked neighbors.WalkedInterface, unnamedDevice bool) (f neighbors.Interface, keep bool) {
+	if iface.GetName() == "" || typ == "" {
 		return f, false
 	}
 	// A device that gave no sysName was named from a template, which two
@@ -623,7 +634,7 @@ func recordInterface(iface *diode.Interface, walked neighbors.WalkedInterface, u
 		return f, false
 	}
 
-	f = neighbors.Interface{Device: key, Name: iface.GetName(), IfName: walked.Name, Type: iface.GetType(), MAC: walked.MAC}
+	f = neighbors.Interface{Device: key, Name: iface.GetName(), IfName: walked.Name, Type: typ, MAC: walked.MAC}
 	// Any interface without a name goes by this one, so it is no port of the
 	// device a cable could stay on.
 	f.HearsOnly = f.Name == mapping.DefaultInterfaceName

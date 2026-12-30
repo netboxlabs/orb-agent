@@ -84,6 +84,10 @@ type EntityRegistry struct {
 	// rateTypes holds the interfaces typed by the Ethernet rate, with that
 	// type; see resolveInterfaceType.
 	rateTypes map[*diode.Interface]string
+
+	// notEthernet holds the ifIndexes of the interfaces that nothing shows to
+	// be Ethernet ports; see ObjectIDMapper.NotEthernet.
+	notEthernet map[ObjectIDIndex]struct{}
 }
 
 // NewEntityRegistry creates a new EntityRegistry
@@ -137,6 +141,15 @@ func (r *EntityRegistry) recordRateType(iface *diode.Interface, typ string) {
 		r.rateTypes = make(map[*diode.Interface]string)
 	}
 	r.rateTypes[iface] = typ
+}
+
+// markNotEthernet records the ifIndex of an interface that nothing shows to be
+// an Ethernet port.
+func (r *EntityRegistry) markNotEthernet(index ObjectIDIndex) {
+	if r.notEthernet == nil {
+		r.notEthernet = make(map[ObjectIDIndex]struct{})
+	}
+	r.notEthernet[index] = struct{}{}
 }
 
 // IsInterfaceVerified reports whether the given Interface was marked
@@ -465,6 +478,19 @@ func (m *ObjectIDMapper) SetContext(ctx context.Context) {
 // TypeTransceiverPorts.
 func (m *ObjectIDMapper) RateTypes() map[*diode.Interface]string {
 	return m.registry.rateTypes
+}
+
+// NotEthernet returns the ifIndexes of the interfaces, virtual ones aside, that are no
+// Ethernet ports by their ifType or by a pattern (see canBeEthernet). LLDP does not run
+// on them, though they can be sent with a type that ports have, such as "other".
+func (m *ObjectIDMapper) NotEthernet() map[int]bool {
+	out := make(map[int]bool, len(m.registry.notEthernet))
+	for index := range m.registry.notEthernet {
+		if ifIndex, err := strconv.Atoi(string(index)); err == nil {
+			out[ifIndex] = true
+		}
+	}
+	return out
 }
 
 // InterfacesByIfIndex returns a map keyed by *diode.Interface entity

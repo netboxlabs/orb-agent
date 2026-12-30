@@ -220,6 +220,26 @@ func isEthernetInterfaceType(ifType string) bool {
 		ifType == "233" // aviciOpticalEther
 }
 
+// ifTypeOther is IANAifType other(1), none of the types the device could give.
+const ifTypeOther = "1"
+
+// canBeEthernet reports whether an interface is an Ethernet port by its ifType or by a
+// pattern: one of the user's, or a built-in one where the ifType says nothing. Those read
+// how a name starts, and the layers of a port can be named after the port.
+func (m *InterfaceMapper) canBeEthernet(name, ifType string) bool {
+	if isEthernetInterfaceType(ifType) {
+		return true
+	}
+	if m.patternMatcher == nil {
+		return false
+	}
+	patterns := m.patternMatcher.userPatterns(m.userPatternCount)
+	if ifType == ifTypeOther {
+		patterns = m.patternMatcher.compiledPatterns
+	}
+	return m.patternMatcher.findBestMatch(name, patterns) != ""
+}
+
 // ethernetTypeForMbps returns the NetBox type for an Ethernet port running at
 // speedMbps, or "" when the rate says nothing (10 Mbps or less, or above the
 // fastest type).

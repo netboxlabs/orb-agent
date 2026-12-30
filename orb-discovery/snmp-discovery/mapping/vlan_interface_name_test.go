@@ -71,6 +71,8 @@ type vlanRun struct {
 	ifaces []*diode.Interface // top-level interfaces
 	ip     *diode.IPAddress
 	log    string
+
+	notEthernet map[int]bool
 }
 
 func mapVlanIfaces(t *testing.T, defaults config.Defaults, opts config.Options, ifaces []iface, ipOn int) vlanRun {
@@ -90,7 +92,9 @@ func mapVlanIfaces(t *testing.T, defaults config.Defaults, opts config.Options, 
 	cfg, err := mapping.NewConfig(vlanIfaceEntries(), logger, &FakeManufacturers{}, &FakeDeviceLookup{}, &defaults, opts)
 	require.NoError(t, err)
 	var run vlanRun
-	entities := mapping.NewObjectIDMapper(cfg, logger, &defaults, "").MapObjectIDsToEntity(objectIDs)
+	mapper := mapping.NewObjectIDMapper(cfg, logger, &defaults, "")
+	entities := mapper.MapObjectIDsToEntity(objectIDs)
+	run.notEthernet = mapper.NotEthernet()
 	mapping.ReportMergedInterfaces(entities, logger)
 	for _, e := range entities {
 		switch v := e.(type) {
