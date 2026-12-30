@@ -664,6 +664,48 @@ def test_build_interface_entities_excludes_ip_only_interface(sample_diode_device
     assert not any(e.HasField("ip_address") for e in entities)
 
 
+def test_build_interface_entities_subinterface_of_excluded_parent_is_virtual(sample_diode_device):
+    """A subinterface is virtual whether or not the policy excludes the interface it runs on."""
+    parents = ["GigabitEthernet0/0", "Port-channel1", "bond0", "eth1", "eth2.7"]
+    info = {"is_enabled": True, "mtu": 1500, "speed": 1000, "mac_address": "", "description": ""}
+    # eth1.100 is known only from its IP address.
+    interfaces = {name: info for parent in parents for name in (parent, f"{parent}.100") if name != "eth1.100"}
+    interfaces["bond0.100"] = {**info, "type": "bridge"}
+    interfaces_ip = {
+        "eth1.100": {"ipv4": {"192.0.2.1": {"prefix_length": 24}}, "ipv6": {}},
+    }
+    patterns = [InterfacePattern(match=r"^eth2\.7\.100$", type="1000base-t")]
+
+    def build(defaults):
+        entities = build_interface_entities(sample_diode_device, interfaces, interfaces_ip, defaults)
+        return {e.interface.name: e.interface for e in entities if e.HasField("interface")}
+
+    sent = build(Defaults(interface_patterns=patterns))
+    for parent in parents:
+        assert sent[f"{parent}.100"].type == "virtual"
+        assert sent[f"{parent}.100"].parent.name == parent
+
+    excluded = [f"^{parent}$" for parent in parents]
+    sent = build(Defaults(interface_patterns=patterns, interface_exclude_patterns=excluded))
+    assert sorted(sent) == sorted(f"{parent}.100" for parent in parents)
+    for name, interface in sent.items():
+        assert interface.type == "virtual", name
+        assert not interface.HasField("parent"), name
+
+
+def test_build_interface_entities_port_name_is_no_subinterface_of_an_excluded_interface(sample_diode_device):
+    """A port keeps its type when its name points to no interface, or is that of a lane of an excluded port."""
+    info = {"is_enabled": True, "mtu": 1500, "speed": 1000, "mac_address": "", "description": ""}
+    interfaces = dict.fromkeys(("", "1.1", "2", "3", "4.1", "1/1/49", "1/1/49:1"), info)
+    # 4 is known only from its IP address, so 4.1 is no subinterface with or without the exclusion.
+    interfaces_ip = {"4": {"ipv4": {"192.0.2.1": {"prefix_length": 24}}, "ipv6": {}}}
+    defaults = Defaults(interface_exclude_patterns=["^$", "^1$", "^2$", "^4$", "^1/1/49$"])
+    entities = build_interface_entities(sample_diode_device, interfaces, interfaces_ip, defaults)
+
+    sent = {e.interface.name: e.interface.type for e in entities if e.HasField("interface")}
+    assert sent == dict.fromkeys(("1.1", "3", "4.1", "1/1/49:1"), "1000base-t")
+
+
 def test_build_interface_entities_invalid_exclude_pattern_skipped(sample_diode_device):
     """Invalid regex patterns are skipped with a warning; valid ones still apply."""
     interfaces = {
