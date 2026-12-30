@@ -107,13 +107,13 @@ func TranslateF5RouteDomains(
 			logger.Debug("f5: skipping duplicate self IP", "address", address, "route_domain", routeDomain)
 			continue
 		}
-		seen[key] = true
 
 		iface, excluded := f5SelfIPInterface(ifacesByName[row.vlan], inRun)
 		if excluded {
 			logger.Debug("f5: skipping self IP on an excluded interface", "address", address, "vlan", row.vlan)
 			continue
 		}
+		seen[key] = true
 		if iface == nil {
 			logger.Debug("f5: no single sent interface is named like the self IP's VLAN; leaving it unassigned",
 				"address", address, "vlan", row.vlan)

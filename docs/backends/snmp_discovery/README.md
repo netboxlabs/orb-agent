@@ -644,7 +644,7 @@ A tier that exposes VRF names but no membership (split-arc agents) merges member
 - The same address in two route domains is sent as two addresses, one in each VRF.
 - Floating self IPs are not sent: both units of an HA pair report them. Nor is a self IP whose floating flag the device did not return.
 - Route domain 0 addresses still come from the standard tables, as before.
-- SNMP reports the route domain number but not its name, so the same number on two unrelated BIG-IP systems lands in the same VRF.
+- SNMP reports the route domain number but not its name, so the VRF is named after the number. The units of an HA pair share it, and so do unrelated BIG-IP systems that use the same number. If those systems also use the same address in that route domain, NetBox keeps one record for it, which moves to whichever device was read last. To avoid that, put them in separate policies and enable `discover_vrfs` for only one of them; route domain self IPs of the others are then not sent.
 - Virtual addresses (VIPs) are not discovered.
 
 

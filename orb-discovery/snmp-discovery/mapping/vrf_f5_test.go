@@ -320,6 +320,29 @@ func TestTranslateF5RouteDomains_ExcludedInterfaceDropsItsSelfIPs(t *testing.T) 
 	assert.Equal(t, "rd10", *vrfs[0].Name)
 }
 
+// A row left out with its excluded interface does not count as sent, so another
+// row with the same address still is, whichever of the two is read first.
+func TestTranslateF5RouteDomains_ExcludedRowDoesNotHideItsDuplicate(t *testing.T) {
+	oids := joinOids(
+		ifRows(testIfName, map[int]string{10: "/Common/vlan_a", 11: "/Common/vlan_b"}),
+		f5Row("/PartA/self_a", f5TypeIPv4z, zoned("192.0.2.10", 10), v4mask(24), false, "/Common/vlan_a"),
+		f5Row("/PartA/self_b", f5TypeIPv4z, zoned("192.0.2.10", 10), v4mask(24), false, "/Common/vlan_b"),
+	)
+	for excludedIdx, sentName := range map[int]string{10: "if11", 11: "if10"} {
+		t.Run("sent on "+sentName, func(t *testing.T) {
+			byIface, byIdx := f5Interfaces(10, 11)
+			inRun := func(iface *diode.Interface) (bool, bool) {
+				excluded := iface == byIdx[excludedIdx]
+				return !excluded, excluded
+			}
+			entities, vrfByIP := TranslateF5RouteDomains(oids, byIface, inRun, nil, slog.Default())
+			ips, _ := f5View(t, entities, vrfByIP)
+
+			assert.Equal(t, []f5IPView{{"192.0.2.10/24", "rd10", sentName}}, ips)
+		})
+	}
+}
+
 func TestTranslateF5RouteDomains_InterfaceLeftOutLeavesSelfIPUnassigned(t *testing.T) {
 	oids := joinOids(
 		ifRows(testIfName, map[int]string{10: "/Common/vlan_a"}),
