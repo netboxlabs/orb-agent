@@ -2,11 +2,16 @@ package collector
 
 import "sync"
 
-// The reasons the exporter refuses an observation, counted on
-// gnmi.updates_dropped_total.
+// The reasons an update produces no series, counted for its policy on
+// gnmi.updates_dropped_total (dropReasons). The first two are the
+// collector's: a path no profile metric claims, and a value the metric's
+// type cannot take. The last two are the exporter's, refusing an
+// observation.
 const (
-	dropSeriesLimit    = "series_limit"
-	dropSchemaConflict = "schema_conflict"
+	dropUnmatchedPath      = "unmatched_path"
+	dropUnconvertibleValue = "unconvertible_value"
+	dropSeriesLimit        = "series_limit"
+	dropSchemaConflict     = "schema_conflict"
 )
 
 // The instrument kinds a profile metric becomes.

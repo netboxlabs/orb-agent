@@ -35,10 +35,11 @@ func upPoints(t *testing.T, reader *sdkmetric.ManualReader, policy string) []exp
 	return exportedByPolicy(t, reader, upSeries)[policy]
 }
 
-// exportedAll runs one collection and indexes every gauge point of it by
-// metric name, then by the orb.policy.name of the scope it was exported under.
-// A poll's points leave once, so what one collection carried of two metrics
-// has to be read from that one collection.
+// exportedAll runs one collection and indexes every point of it by metric
+// name, then by the orb.policy.name of the scope it was exported under: a
+// gauge's, and those of the counters the backend writes about a policy
+// (metrics.ExportsFailedName). A poll's points leave once, so what one
+// collection carried of two metrics has to be read from that one collection.
 func exportedAll(t *testing.T, reader *sdkmetric.ManualReader) map[string]map[string][]exportedPoint {
 	t.Helper()
 	var rm metricdata.ResourceMetrics
@@ -48,9 +49,18 @@ func exportedAll(t *testing.T, reader *sdkmetric.ManualReader) map[string]map[st
 		policy, ok := sm.Scope.Attributes.Value(attribute.Key(metrics.PolicyNameAttribute))
 		require.True(t, ok, "scope %q exported without an orb.policy.name", sm.Scope.Name)
 		for _, m := range sm.Metrics {
-			g, ok := m.Data.(metricdata.Gauge[int64])
-			require.True(t, ok, "%s must be an int64 gauge", m.Name)
-			for _, dp := range g.DataPoints {
+			var points []metricdata.DataPoint[int64]
+			switch data := m.Data.(type) {
+			case metricdata.Gauge[int64]:
+				points = data.DataPoints
+			case metricdata.Sum[int64]:
+				require.Equal(t, metrics.ExportsFailedName, m.Name, "the one counter the collector writes")
+				require.True(t, data.IsMonotonic, "%s must be a counter", m.Name)
+				points = data.DataPoints
+			default:
+				require.Failf(t, "an unexpected kind of metric", "%s is a %T", m.Name, m.Data)
+			}
+			for _, dp := range points {
 				attrs := map[string]string{}
 				for _, kv := range dp.Attributes.ToSlice() {
 					attrs[string(kv.Key)] = kv.Value.String()
@@ -63,6 +73,16 @@ func exportedAll(t *testing.T, reader *sdkmetric.ManualReader) map[string]map[st
 		}
 	}
 	return out
+}
+
+// exportedValues is exportedAll without the counter the collector writes
+// about a policy at every collection: what a collection carried of the
+// policies' polls. With nothing left to carry, it is empty.
+func exportedValues(t *testing.T, reader *sdkmetric.ManualReader) map[string]map[string][]exportedPoint {
+	t.Helper()
+	all := exportedAll(t, reader)
+	delete(all, metrics.ExportsFailedName)
+	return all
 }
 
 // pollFailing polls target for policy once, the device failing the request
@@ -376,7 +396,7 @@ func TestTargetUp_APollIsExportedByOneCollectionNotEvery(t *testing.T) {
 		assert.Empty(t, c.upPending, "poll %d: nothing is kept of a point that left", poll)
 		c.upMu.Unlock()
 		for tick := 1; tick < 60/defaultTick; tick++ {
-			assert.Empty(t, exportedAll(t, reader), "poll %d, collection %d: the point already left, and the policy exports nothing", poll, tick+1)
+			assert.Empty(t, exportedValues(t, reader), "poll %d, collection %d: the point already left, and the policy exports none of the poll's values", poll, tick+1)
 		}
 	}
 }

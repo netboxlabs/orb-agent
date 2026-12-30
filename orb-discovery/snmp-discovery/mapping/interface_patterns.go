@@ -36,6 +36,10 @@ var DefaultInterfacePatterns = []config.InterfacePattern{
 	{Match: `^(Port-channel|port-channel|Po)\d+`, Type: "lag"},
 	{Match: `^ae\d+`, Type: "lag"},           // Juniper
 	{Match: `^Bundle-Ether\d+`, Type: "lag"}, // Cisco IOS-XR
+	// These match whole names only: a layer stacked on a LAG starts with the
+	// LAG's name too ("Eth-Trunk1-mpls").
+	{Match: `^(?i:port-?channel|lagg?|trk|bond|eth-trunk|aggregateport|link[ -]aggregat(e|ion))[ -]?\d+(/\d+)?$`, Type: "lag"},
+	{Match: `^((po|ch|sa|Ag|BUNDLE-)\d+|peerlink)$`, Type: "lag"},
 
 	// Loopback Interfaces (Virtual)
 	{Match: `^Loopback\d+`, Type: "virtual"}, // Cisco/Arista

@@ -38,14 +38,20 @@ values, rather than the previous ones again; it exports its target's
 `snmp.target_up`, which says the poll failed (see
 [Whether a target answers](#whether-a-target-answers)). A check that finds no
 policy's values to
-send, only the process's own counters (trap datagrams and drops, UTF-8
-repairs, failed exports), sends an export at most once a minute; the counters
+send, only the backend's own counters (trap datagrams and drops, UTF-8
+repairs, and each policy's `snmp.exports_failed` and `snmp.traps_dropped`),
+sends an export at most once a minute; the counters
 are cumulative, so the next export carries their totals, and the export made
 at shutdown is sent whatever it carries, so they leave with their final
 totals. Trap counts are not polled and keep being exported at every check
 while a policy holds them. A poll whose export still fails after the OTLP
 exporter's own retries is not sent again by a later one; `snmp.exports_failed`
-counts such exports, and leaves with the next export that gets through. When
+counts such exports for each policy whose values they carried, under that
+policy's scope, and leaves with the next export that gets through. A policy
+has the series from the moment it starts, at 0 while none of its exports
+failed, so the first failure shows as an increase. That holds for a policy
+that only receives traps too: it is never polled, and the exports that carry
+its trap counts can fail all the same. When
 the agent's OTLP bridge has no room for an export, it asks the exporter to
 send it again after 5 seconds, which the exporter does once within its 10
 second export timeout.
@@ -220,6 +226,7 @@ failed since its first poll has a series too.
 | Series | Type | Attributes | Value |
 |:-------|:-----|:-----------|:------|
 | `snmp.target_up` | gauge | `device_ip`, `device_port`, `netbox_id` and `snmp_context` when the target has them, the target's [`attributes`](#attributes), and `reason` when the value is 0 | 1 when the target's last poll collected from it, 0 when it failed |
+| `snmp.target_last_success_timestamp_seconds` | gauge | The same, without `reason` | When the target's last poll that collected from it ended, as a Unix time in seconds. A poll that fails writes it again as it was. |
 
 It carries the attributes every series of the target carries, apart from the
 profile's tags: those are read from the device, and a device that does not
@@ -235,6 +242,21 @@ and never the error's text, since every value of an attribute is a series:
 
 The text of each failing target's error is in the policy's `last_error`; see
 [A policy's status](#a-policys-status).
+
+`snmp.target_last_success_timestamp_seconds` says since when a target has
+been failing. Every poll writes it beside `snmp.target_up`: a poll that
+collects sets it to the time that poll ended, and a poll that fails writes it
+again with the time it had, so the series does not go quiet while the target
+fails. It carries no `reason`, so a target is one series whatever its polls
+do, and `time() - snmp_target_last_success_timestamp_seconds` is how long ago
+the target last collected.
+
+- A target that has not collected since its policy started has none: one that
+  has never answered, and one no profile matches.
+- The time is kept by the running policy. A policy that is edited or applied
+  again, or a backend that restarts, starts without it and writes the gauge
+  again from the target's next poll that collects. What was already exported
+  stays downstream.
 
 - The point leaves once per poll, by the first export after it, as the poll's
   values do. A poll ended by its policy being removed or edited writes none.
@@ -256,11 +278,15 @@ The text of each failing target's error is in the policy's `last_error`; see
   [Receiving traps](#receiving-traps)), past which the SDK would fold the
   rest into one `otel.metric.overflow` point that names no target. A policy
   with more targets than that sends the rest with the exports that follow,
-  and a target polled again before its point left sends the newer one.
+  and a target polled again before its point left sends the newer one. A
+  target's last success leaves with its `snmp.target_up` point.
 - A policy with no `metrics_interval` only receives traps: it polls nothing
   and has no `snmp.target_up`.
-- The name is the backend's own. A profile symbol that would export as
-  `snmp.target_up` is skipped, with the warning the backend logs for a symbol
+- The names are the backend's own. A profile symbol that would export as
+  `snmp.target_up` or `snmp.target_last_success_timestamp_seconds`, or as
+  one of the counters the backend writes about a policy,
+  `snmp.exports_failed` and `snmp.traps_dropped`, is
+  skipped, with the warning the backend logs for a symbol
   it cannot collect, and a policy attribute named `reason` is refused; see
   [Attributes](#attributes).
 
@@ -351,6 +377,24 @@ A trap is counted, not stored. Three metrics describe what arrived:
   clocks are learned per sending address, credential and engine, in memory,
   and relearned after a restart, so a device can only ever poison the clock
   its own credential is judged by.
+  The counter is written in three places:
+  - Under each policy's scope, for the datagrams from the policy's own
+    devices: every reason but `unknown_source`, each written from 0 as soon
+    as the policy receives traps, so the first drop shows as an increase. A
+    datagram from a device two policies name counts once for each, and
+    `series_limit` counts for each policy that had no room for the trap,
+    whether or not another policy counted it. `v3_not_in_time_window` is
+    the exception: the datagram was authenticated, so it counts only for
+    the policies holding the credential that verified it, as a trap would.
+  - Once for the process, in the scope that names no policy, with every
+    reason: one drop per datagram, which is what adds up with
+    `snmp.traps_datagrams` below.
+  - As `orb_agent_snmp_traps_dropped_total{reason="unknown_source"}`, also
+    from 0, for a datagram from a source no policy names. No policy's scope
+    can carry it, so the agent sends it as one of its own series, beside
+    `orb_agent_up`: its OTLP bridge moves a series with the `orb_agent_`
+    prefix, from a backend's scope that names no policy, under the agent's
+    own resource (`service.name` `orb-agent`).
 - `snmp.traps_datagrams` counts every datagram read from any socket. Every
   datagram read ends as one drop or as one trap, and it is counted together
   with that outcome, so `traps_datagrams` equals `traps_dropped` plus the

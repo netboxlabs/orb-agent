@@ -1,6 +1,8 @@
 package metrics
 
 import (
+	"sync"
+
 	"go.opentelemetry.io/otel/metric"
 	noopmetric "go.opentelemetry.io/otel/metric/noop"
 )
@@ -13,32 +15,115 @@ var noopMeter = noopmetric.NewMeterProvider().Meter("gnmi-telemetry-noop")
 // lists them all, so an instrument added here is reserved by the same edit
 // that registers it.
 //
-// TargetUp is exported because the collector registers that gauge itself, over
-// its own target loops, and names it from here rather than from a literal of
-// its own.
+// TargetUp and TargetLastSuccess are exported because the collector registers
+// those gauges itself, over its own target loops, and names them from here
+// rather than from literals of its own. So are the five counters after them,
+// which the collector registers on each policy's meter (policyCounters).
 const (
 	targetsActive = "targets_active"
 	// TargetUp is the name, without the prefix, of the gauge the collector
 	// registers for a target's liveness.
-	TargetUp         = "target_up"
-	reconnects       = "subscription_reconnects_total"
-	notifications    = "notifications_total"
-	updatesDropped   = "updates_dropped_total"
-	modeFallbacks    = "mode_fallback_total"
-	profileFallbacks = "profile_fallback_total"
-	exportsFailed    = "exports_failed_total"
+	TargetUp = "target_up"
+	// TargetLastSuccess is the name, without the prefix, of the gauge the
+	// collector registers for when a target last collected, in Unix seconds.
+	// The name carries the unit, as a timestamp's does downstream, so it reads
+	// the same whether or not the receiver adds unit suffixes.
+	TargetLastSuccess = "target_last_success_timestamp_seconds"
+	notifications     = "notifications_total"
+	// Reconnects counts, for a policy, the times a target of its was dialled
+	// again after an attempt of its own ended.
+	Reconnects = "subscription_reconnects_total"
+	// UpdatesDropped counts, for a policy, the updates that produced no
+	// series, by reason.
+	UpdatesDropped = "updates_dropped_total"
+	// ModeFallbacks counts, for a policy, the steps its targets took down the
+	// delivery-mode ladder.
+	ModeFallbacks = "mode_fallback_total"
+	// ProfileFallbacks counts, for a policy, the attempts of its targets that
+	// matched no overlay and used the _base profile.
+	ProfileFallbacks = "profile_fallback_total"
+	// ExportsFailed counts, for a policy, the exports carrying its values
+	// that still failed after the OTLP exporter's own retries. Each update is
+	// sent once, so the updates such an export carried are lost, and this is
+	// where that shows: the count leaves with the next export that gets
+	// through. An export that carried several policies counts for each of
+	// them.
+	ExportsFailed = "exports_failed_total"
 )
+
+// policyCounters are the counters about the backend itself that a policy's
+// scope carries, as the exporter writes them. The collector registers them
+// on the policy's meter, from 0, so they are filed with the policy's other
+// series. They are cumulative and written at every collection, so a scope
+// that holds only them carries none of an update's values: such an export
+// waits for the idle bound like one of the process's own series, and a
+// failed one lost nothing of the policy's.
+var policyCounters = map[string]struct{}{
+	prefixed(Reconnects):       {},
+	prefixed(UpdatesDropped):   {},
+	prefixed(ModeFallbacks):    {},
+	prefixed(ProfileFallbacks): {},
+	prefixed(ExportsFailed):    {},
+}
+
+// policyCount names one count: a counter of a policy's, and the reason for
+// the one counter that has reasons.
+type policyCount struct{ policy, name, reason string }
+
+// policyCounts is every policy's counts, from the process's start. A policy's
+// counts are kept when the policy stops: a counter that began again at 0 for
+// a policy applied again under its name would read as a decrease. So they
+// grow with the distinct policy names ever seen, as the provider's own cache
+// of meters does (PolicyMeter).
+var policyCounts = struct {
+	sync.Mutex
+	n map[policyCount]int64
+}{n: map[policyCount]int64{}}
+
+// Count adds one to policyName's counter name, one of Reconnects,
+// ModeFallbacks, ProfileFallbacks and ExportsFailed.
+func Count(policyName, name string) {
+	policyCounts.Lock()
+	policyCounts.n[policyCount{policy: policyName, name: name}]++
+	policyCounts.Unlock()
+}
+
+// Counted is what Count has added up for policyName's counter name since the
+// process started: what the counter reports for the policy.
+func Counted(policyName, name string) int64 {
+	policyCounts.Lock()
+	defer policyCounts.Unlock()
+	return policyCounts.n[policyCount{policy: policyName, name: name}]
+}
+
+// CountDropped adds one update of policyName's that produced no series, for
+// reason. The reason is one of the collector's fixed set and never an
+// error's text: a label value is a series.
+func CountDropped(policyName, reason string) {
+	policyCounts.Lock()
+	policyCounts.n[policyCount{policy: policyName, name: UpdatesDropped, reason: reason}]++
+	policyCounts.Unlock()
+}
+
+// Dropped is what CountDropped has added up for policyName and reason since
+// the process started.
+func Dropped(policyName, reason string) int64 {
+	policyCounts.Lock()
+	defer policyCounts.Unlock()
+	return policyCounts.n[policyCount{policy: policyName, name: UpdatesDropped, reason: reason}]
+}
 
 // healthNames is every health metric name, the list HealthNames hands out.
 var healthNames = []string{
 	targetsActive,
 	TargetUp,
-	reconnects,
+	TargetLastSuccess,
+	Reconnects,
 	notifications,
-	updatesDropped,
-	modeFallbacks,
-	profileFallbacks,
-	exportsFailed,
+	UpdatesDropped,
+	ModeFallbacks,
+	ProfileFallbacks,
+	ExportsFailed,
 }
 
 // HealthNames returns the metric names the backend owns for its own health,
@@ -75,35 +160,7 @@ func GetTargetsActive() metric.Int64UpDownCounter {
 	return upDown(prefixed(targetsActive), "Number of active gNMI targets")
 }
 
-// GetReconnects counts stream reconnects.
-func GetReconnects() metric.Int64Counter {
-	return counter(prefixed(reconnects), "Total gNMI subscription reconnects")
-}
-
 // GetNotifications counts notifications received.
 func GetNotifications() metric.Int64Counter {
 	return counter(prefixed(notifications), "Total gNMI notifications received")
-}
-
-// GetUpdatesDropped counts updates that produced no series, by reason.
-func GetUpdatesDropped() metric.Int64Counter {
-	return counter(prefixed(updatesDropped), "Total gNMI updates dropped before export, by reason")
-}
-
-// GetModeFallbacks counts delivery-mode downgrades.
-func GetModeFallbacks() metric.Int64Counter {
-	return counter(prefixed(modeFallbacks), "Total delivery-mode fallbacks")
-}
-
-// GetExportsFailed counts the exports that still failed after the OTLP
-// exporter's own retries. Each update is sent once, so the updates such an
-// export carried are lost, and this is where that shows: the count leaves with
-// the next export that gets through.
-func GetExportsFailed() metric.Int64Counter {
-	return counter(prefixed(exportsFailed), "Exports that failed after the OTLP exporter's retries, so the updates they carried were lost")
-}
-
-// GetProfileFallbacks counts targets that used the _base profile.
-func GetProfileFallbacks() metric.Int64Counter {
-	return counter(prefixed(profileFallbacks), "Times the _base profile was used")
 }

@@ -274,10 +274,14 @@ func PolicyMeter(policyName string) metric.Meter {
 		metric.WithInstrumentationAttributes(attribute.String(PolicyNameAttribute, policyName)))
 }
 
-// ResetMeter resets the provider and meter to nil for testing purposes.
+// ResetMeter resets the provider and meter to nil, and every policy's count
+// of failed exports to none, for testing purposes.
 func ResetMeter() {
 	provider = nil
 	meter = nil
+	exportsFailed.Lock()
+	clear(exportsFailed.byPolicy)
+	exportsFailed.Unlock()
 }
 
 // SetMeterProviderForTest installs a provider without an exporter, for tests

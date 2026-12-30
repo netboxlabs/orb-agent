@@ -1183,7 +1183,7 @@ func TestTranslateAsStack_Idempotent_ThroughFullMapperPipeline(t *testing.T) {
 	build := func() ObjectIDValueMap {
 		oids := fixtureCisco3850TwoMemberStack()
 		// Patch sysName and sysObjectID (from the base fixture) to use
-		// IdentifierSize=1 so they group under index "0" (device bucket).
+		// IdentifierSize=1, as the walker does.
 		for k, v := range oids {
 			switch k {
 			case ".1.3.6.1.2.1.1.5.0", ".1.3.6.1.2.1.1.2.0":

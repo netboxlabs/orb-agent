@@ -18,9 +18,11 @@ import (
 	"github.com/netboxlabs/orb-agent/orb-telemetry/snmp-telemetry/traps"
 )
 
-// spyCollector records the policy names it was told to forget.
+// spyCollector records the policy names it was told to register and to
+// forget.
 type spyCollector struct {
 	mu        sync.Mutex
+	started   []string
 	forgot    []string
 	dials     []collector.DialOptions
 	trapNames map[string]string
@@ -48,6 +50,18 @@ func (s *spyCollector) dialed() []collector.DialOptions {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]collector.DialOptions(nil), s.dials...)
+}
+
+func (s *spyCollector) RegisterPolicy(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.started = append(s.started, name)
+}
+
+func (s *spyCollector) registered() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.started...)
 }
 
 func (s *spyCollector) forgotten() []string {
@@ -237,6 +251,8 @@ func (f *failingCollector) ProfileAttribute(string) (name, profile string, ok bo
 
 func (f *failingCollector) ForgetPolicy(string) {}
 
+func (f *failingCollector) RegisterPolicy(string) {}
+
 // TestRunMetrics_SameEndpointTwiceKeepsErrorsApart covers a policy that names
 // one host and port twice. Keying the error set by host and port alone let a
 // healthy entry clear the failing one's error, so the policy reported itself
@@ -374,6 +390,8 @@ func (s *stallingCollector) TrapNames() map[string]string { return nil }
 func (s *stallingCollector) ProfileAttribute(string) (name, profile string, ok bool) {
 	return "", "", false
 }
+
+func (s *stallingCollector) RegisterPolicy(string) {}
 
 func (s *stallingCollector) ForgetPolicy(name string) {
 	s.mu.Lock()

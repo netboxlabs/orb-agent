@@ -148,6 +148,11 @@ func (s *metricsServer) Export(ctx context.Context, req *collectormetrics.Export
 		s.bridge.logger.Debug("dropped pktvisor resources scopes no policy owns", "scopes", n)
 	}
 	enrichMetricsWithPolicy(req, repo, s.bridge.logger)
+	if repo != nil {
+		// What a backend sends about the agent as a whole, the agent sends
+		// as its own.
+		claimAgentSeries(req)
+	}
 
 	if err := s.bridge.publishMetrics(ctx, req, isIngestRequest(resources)); err != nil {
 		return nil, err

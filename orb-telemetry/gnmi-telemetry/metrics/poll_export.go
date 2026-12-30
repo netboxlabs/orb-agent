@@ -14,20 +14,20 @@ import (
 // series is sent.
 const IdleExportInterval = time.Minute
 
-// pollExporter sends an export that carries a policy's series as it comes,
-// and one carrying only the process's own series (the health counters: drops,
-// reconnects, fallbacks, notifications, active targets) at most once per
-// IdleExportInterval.
+// pollExporter sends an export that carries a policy's values as it comes,
+// and one carrying only the backend's own counters (the process's
+// notifications and active targets, and each policy's drops, reconnects,
+// fallbacks and failed exports) at most once per IdleExportInterval.
 //
 // The collector exports each update once, by the first collection after it,
 // and a value the device streams on change, and target_up, once per
 // metrics_interval while they hold, so the collections between those carry
-// none of a policy's series. Sending them anyway would still be one export,
+// none of a policy's values. Sending them anyway would still be one export,
 // and one message to the broker, per otel_export_period, which is most of what
-// exporting once per update saves. The process's series are cumulative sums,
-// so an export skipped here loses nothing: the next one carries the totals.
-// They leave with every export that carries a policy's series, and the idle
-// bound keeps them current while none is due.
+// exporting once per update saves. The backend's own counters are cumulative
+// sums, so an export skipped here loses nothing: the next one carries the
+// totals. They leave with every export that carries a policy's values, and
+// the idle bound keeps them current while none is due.
 type pollExporter struct {
 	sdkmetric.Exporter
 
@@ -45,17 +45,18 @@ func newPollExporter(next sdkmetric.Exporter) *pollExporter {
 	return &pollExporter{Exporter: next, now: time.Now}
 }
 
-// Export hands rm on when it carries a policy's series, when no export has
+// Export hands rm on when it carries a policy's values, when no export has
 // been sent for IdleExportInterval, or after sendAll, and otherwise drops it.
-// An export that fails is counted in gnmi.exports_failed_total; one the
-// receiver took in part, an OTLP partial success, is not.
+// An export that fails is counted in gnmi.exports_failed_total for each
+// policy whose values it carried; one the receiver took in part, an OTLP
+// partial success, is not.
 func (e *pollExporter) Export(ctx context.Context, rm *metricdata.ResourceMetrics) error {
 	if !e.sends(rm) {
 		return nil
 	}
 	err := e.Exporter.Export(ctx, rm)
 	if err != nil && !onlyPartialSuccess(err) {
-		GetExportsFailed().Add(ctx, 1)
+		noteExportFailed(rm)
 	}
 	return err
 }
@@ -109,11 +110,43 @@ func (e *pollExporter) sends(rm *metricdata.ResourceMetrics) bool {
 	return true
 }
 
-// carriesPolicySeries reports whether rm holds a scope of a policy's. The SDK
-// leaves out a scope with no datapoint, so one that is there has data.
+// carriesPolicySeries reports whether rm holds a policy's values: a scope
+// of a policy's with a series beside the backend's own counters about it
+// (carriesValues).
 func carriesPolicySeries(rm *metricdata.ResourceMetrics) bool {
 	for _, sm := range rm.ScopeMetrics {
-		if _, ok := sm.Scope.Attributes.Value(PolicyNameAttribute); ok && len(sm.Metrics) > 0 {
+		if _, ok := policyOf(sm); ok && carriesValues(sm) {
+			return true
+		}
+	}
+	return false
+}
+
+// noteExportFailed counts a failed export of rm for each policy whose
+// values it carried.
+func noteExportFailed(rm *metricdata.ResourceMetrics) {
+	for _, sm := range rm.ScopeMetrics {
+		if policy, ok := policyOf(sm); ok && carriesValues(sm) {
+			Count(policy, ExportsFailed)
+		}
+	}
+}
+
+// policyOf is the policy sm's scope names, when it names one.
+func policyOf(sm metricdata.ScopeMetrics) (string, bool) {
+	v, ok := sm.Scope.Attributes.Value(PolicyNameAttribute)
+	if !ok {
+		return "", false
+	}
+	return v.AsString(), true
+}
+
+// carriesValues reports whether sm holds a series that is not one of the
+// backend's own counters about the policy (policyCounters). The SDK leaves
+// out an instrument with no datapoint, so one that is there has data.
+func carriesValues(sm metricdata.ScopeMetrics) bool {
+	for _, m := range sm.Metrics {
+		if _, own := policyCounters[m.Name]; !own {
 			return true
 		}
 	}

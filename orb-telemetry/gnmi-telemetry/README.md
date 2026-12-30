@@ -159,7 +159,8 @@ withdraws only the series of the subtrees that streamed: a pruned path restates
 nothing because it was never subscribed.
 
 A device that refuses that request is not abandoned. The delivery mode walks a
-ladder, and each step down counts one `gnmi.mode_fallback_total`:
+ladder, and each step down counts one `gnmi.mode_fallback_total` for the
+target's policy:
 
 1. The profile's own modes, with `on_change` paths streaming on change.
 2. Every path as SAMPLE at `metrics_interval`, which is where a device that
@@ -522,13 +523,15 @@ logs a warning naming both periods. A leaf the device streams on change is
 sent again once per `metrics_interval` while its value holds, because the
 device sends nothing until it changes and the series would otherwise go quiet
 downstream; `gnmi.target_up` is sent when it changes and otherwise once per
-`metrics_interval` too. A check that finds none of a policy's series to send,
-only the process's health counters, sends an export at most once a minute; the
+`metrics_interval` too, and `gnmi.target_last_success_timestamp_seconds` with
+it. A check that finds none of a policy's values to send,
+only the backend's own counters (the process's, and each policy's counters
+about its own collection), sends an export at most once a minute; the
 counters are cumulative, so the next export carries their totals, and the
 export made at shutdown is sent whatever it carries, so they leave with their
 final totals. An update whose export still fails after the OTLP exporter's own
 retries is not sent again by a later one; `gnmi.exports_failed_total` counts
-such exports. When the agent's OTLP bridge has no room for an export, it asks
+such exports for each policy whose values they carried. When the agent's OTLP bridge has no room for an export, it asks
 the exporter to send it again after 5 seconds, which the exporter does once
 within its 10 second export timeout. The device timestamp is not
 exported, because the SDK stamps an observation at collection time.
@@ -577,23 +580,37 @@ draws on the same allowance. Series are the product of the devices the
 policies name and the path keys their profiles promote, so policies over a
 wide prefix whose devices each have hundreds of interfaces are what approach
 it. An update refused by that bound is
-counted, not exported. `gnmi.target_up` draws on the same allowance, one series
-per target, so a target refused a slot keeps collecting and its up point alone
-stands down until a slot frees.
+counted for its policy, not exported. `gnmi.target_up` and
+`gnmi.target_last_success_timestamp_seconds` draw on the same allowance, one
+series each per target, so a target refused a slot keeps collecting and those
+two points alone stand down until a slot frees.
 
-Eight metrics describe the backend itself rather than a device:
+Nine metrics describe the backend itself rather than a device. Two are the
+process's, written under a scope that names no policy. The other seven are a
+policy's, written under its scope with the policy's other series:
 
 | Metric | Kind | Attributes | Meaning |
 | --- | --- | --- | --- |
-| `gnmi.targets_active` | up-down counter | none | Targets with a running loop, across every policy. |
+| `gnmi.targets_active` | up-down counter | none (the process's scope) | Targets with a running loop, across every policy. |
+| `gnmi.notifications_total` | counter | none (the process's scope) | Notifications received from any target. |
 | `gnmi.target_up` | gauge | `device_ip`, `mode`, `netbox_id` when the target has one, the target's `attributes`, and `reason` when the value is 0 and an attempt has failed (under the policy's scope) | 1 while the target has a live stream or poll, 0 while it is reconnecting. `mode` is the rung it settled on. |
-| `gnmi.subscription_reconnects_total` | counter | none | Reconnects after a stream ended or failed. Backoff runs from one second to a thirty second cap, and resets after an attempt that served: one that delivered data, or one whose stream answered the sync response closing its initial dump, which is all a subscription over an empty subtree ever carries. |
-| `gnmi.notifications_total` | counter | none | Notifications received from any target. |
-| `gnmi.updates_dropped_total` | counter | `reason` | Updates that produced no series: `unmatched_path` for a path no profile metric claims, `unconvertible_value` for a value the metric's type cannot take, `series_limit` for one refused by the cardinality bound, `schema_conflict` for one whose metric name is already exported with another kind or unit. |
-| `gnmi.mode_fallback_total` | counter | none | Delivery-mode downgrades, one per step down the ladder. |
-| `gnmi.profile_fallback_total` | counter | none | Dial attempts whose NOS or vendor matched no overlay and used `_base`. One target counts once per attempt, so a device that reconnects counts again. |
-| `gnmi.exports_failed_total` | counter | none | Exports that still failed after the OTLP exporter's own retries. The updates they carried are not sent again, so this is where their loss shows; the count leaves with the next export that gets through. An export the receiver took in part (an OTLP partial success) is not counted. |
+| `gnmi.target_last_success_timestamp_seconds` | gauge | `device_ip`, `netbox_id` when the target has one, and the target's `attributes` (under the policy's scope) | When the target last collected, as a Unix time in seconds: the time of the export while its stream or poll is live and has answered, and the time the stream or poll ended once the target is down. |
+| `gnmi.subscription_reconnects_total` | counter | none (under the policy's scope) | Reconnects of the policy's targets after a stream ended or failed. Backoff runs from one second to a thirty second cap, and resets after an attempt that served: one that delivered data, or one whose stream answered the sync response closing its initial dump, which is all a subscription over an empty subtree ever carries. |
+| `gnmi.updates_dropped_total` | counter | `reason` (under the policy's scope) | Updates of the policy's targets that produced no series: `unmatched_path` for a path no profile metric claims, `unconvertible_value` for a value the metric's type cannot take, `series_limit` for one refused by the cardinality bound, `schema_conflict` for one whose metric name is already exported with another kind or unit. A `gnmi.target_up` point refused by the cardinality bound counts as `series_limit` too, once for the target. |
+| `gnmi.mode_fallback_total` | counter | none (under the policy's scope) | Delivery-mode downgrades of the policy's targets, one per step down the ladder. |
+| `gnmi.profile_fallback_total` | counter | none (under the policy's scope) | Dial attempts of the policy's targets whose NOS or vendor matched no overlay and used `_base`. One target counts once per attempt, so a device that reconnects counts again. |
+| `gnmi.exports_failed_total` | counter | none (under the policy's scope) | Exports carrying the policy's values that still failed after the OTLP exporter's own retries. The updates they carried are not sent again, so this is where their loss shows; the count leaves with the next export that gets through. An export that carried several policies counts for each of them, and one the receiver took in part (an OTLP partial success) is not counted. |
 
+The five counters under a policy's scope are written from the policy's first
+collection, at 0 while there is nothing to count, so an alert on an increase
+has a series to start from. `gnmi.updates_dropped_total` is one series for
+each of its four `reason` values, which are a fixed set and never an error's
+text. The counts are kept by policy name for as long as the backend runs: a
+policy stopped and applied again under its name goes on from the count it
+had, and its counters are not written while it is stopped. They draw nothing
+from the cardinality bound.
+
+On `gnmi.target_up`,
 `reason` says why the target's last attempt failed, never with the error's
 text: a label value is a series, and an error's text is unbounded. It is one
 of three values, and a 0 before the target's first attempt has ended carries
@@ -608,6 +625,21 @@ there is no reason for a device no profile matches, as SNMP has.
 
 The agent's status API (`/api/v1/status`) carries the same `reason` beside
 the target's `last_error`.
+
+`gnmi.target_last_success_timestamp_seconds` says since when a target has
+been down. It is sent with `gnmi.target_up`: while the target is collecting
+it follows the clock, and once the target is down it holds the time the
+stream or poll ended, for as long as the target stays down. It carries
+neither `mode` nor `reason`, so a target is one series whatever becomes of
+it, and `time() - gnmi_target_last_success_timestamp_seconds` is how long ago
+the target last collected.
+
+- A stream or poll the target accepted counts once it has answered: with a
+  notification, or with the sync response that closes its initial dump.
+- A target that has not collected since its policy started has none.
+- The time is kept by the running policy. A policy that is edited or applied
+  again, or a backend that restarts, starts without it and sends the gauge
+  again once the target collects. What was already exported stays downstream.
 
 `unmatched_path` is expected in small numbers: a subscription is to a subtree,
 so a device that serves more leaves under it than the profile names counts one
@@ -682,7 +714,8 @@ subscriptions:
   instrument name longer than 255 and the exported name carries the `gnmi.`
   prefix. It must be unique within the resolved profile, and may not be
   one of the health metric names the backend registers for itself
-  (`targets_active`, `target_up`, `subscription_reconnects_total`,
+  (`targets_active`, `target_up`, `target_last_success_timestamp_seconds`,
+  `subscription_reconnects_total`,
   `notifications_total`, `updates_dropped_total`, `mode_fallback_total`,
   `profile_fallback_total`, `exports_failed_total`), because the backend
   exports each of those itself.

@@ -4214,8 +4214,8 @@ func TestDeviceMapper_Map_DynamicModelRefResolvedFromWalked(t *testing.T) {
 		sourceOID: ".1.3.6.1.2.1.1.1.0",
 	}, logger)
 
-	// The group for ifIndex "0" (all MIB-II system group scalars) contains
-	// both the sysObjectID PDU and the sysDescr PDU; the mapper must
+	// The device's row (all MIB-II system group scalars) contains both the
+	// sysObjectID PDU and the sysDescr PDU; the mapper must
 	// pass the walked map through to GetDeviceModel so the dynamic ref
 	// resolves.
 	values := map[mapping.ObjectIDIndex]*mapping.ObjectIDValue{
@@ -4434,10 +4434,9 @@ func TestIPAddressMapper_RowPointer_IfIndexMismatch_FallsBackToHostRoute(t *test
 }
 
 // TestIPAddressMapper_AssignedObject_IfIndexZero_LeavesUnassigned
-// covers the InterfaceIndexOrZero=0 case: per RFC 4293,
-// ipAddressIfIndex=0 means the address is not bound to any
-// interface. The mapper must NOT fabricate a placeholder Interface
-// for ifIndex 0.
+// covers ipAddressIfIndex=0, which is taken for an address that is not
+// bound to any interface. The mapper must NOT fabricate a placeholder
+// Interface for ifIndex 0.
 func TestIPAddressMapper_AssignedObject_IfIndexZero_LeavesUnassigned(t *testing.T) {
 	logger := slog.Default()
 	registry := mapping.NewEntityRegistry(logger)
@@ -4473,7 +4472,7 @@ func TestIPAddressMapper_AssignedObject_IfIndexZero_LeavesUnassigned(t *testing.
 	ip := got.(*diode.IPAddress)
 	assert.Equal(t, "10.0.0.1/24", *ip.Address)
 	assert.Nil(t, ip.AssignedObject,
-		"ipAddressIfIndex=0 (InterfaceIndexOrZero) must not produce a placeholder Interface")
+		"ipAddressIfIndex=0 must not produce a placeholder Interface")
 }
 
 // TestIPAddressMapper_RowPointer_HostBitsNotZeroed_FallsBackToHostRoute

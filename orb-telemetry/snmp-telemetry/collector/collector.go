@@ -343,8 +343,15 @@ type MetricsCollector struct {
 	// left and no collection has observed yet (see noteTargetUp). It is kept
 	// apart from deviceStore, under a lock of its own: a device whose poll
 	// failed is forgotten there, and its point here is how that poll shows.
+	//
+	// upLast is, per policy, when each target's last poll that collected
+	// ended, in Unix seconds (see targetLastSuccessName): what a failed poll's
+	// point carries on. It is kept until the policy is forgotten. now is the
+	// clock it is read from.
 	upMu      sync.Mutex
 	upPending map[string]map[deviceKey]upPoint
+	upLast    map[string]map[deviceKey]int64
+	now       func() time.Time
 
 	// Profiles already checked for conversions the collector cannot apply.
 	reviewMu         sync.Mutex
@@ -384,6 +391,8 @@ func NewMetricsCollector(clientFactory snmp.ClientFactory, matcher *profiles.Mat
 		policyDevices:    make(map[string]map[deviceKey]struct{}),
 		unexported:       make(map[deviceKey]map[string]struct{}),
 		upPending:        make(map[string]map[deviceKey]upPoint),
+		upLast:           make(map[string]map[deviceKey]int64),
+		now:              time.Now,
 		instruments:      make(map[instrumentKey]metric.Int64ObservableGauge),
 		registrations:    make(map[string][]metric.Registration),
 		reviewedProfiles: make(map[string]struct{}),
@@ -584,6 +593,7 @@ func (c *MetricsCollector) Close() {
 
 	c.upMu.Lock()
 	c.upPending = make(map[string]map[deviceKey]upPoint)
+	c.upLast = make(map[string]map[deviceKey]int64)
 	c.upMu.Unlock()
 
 	c.pollMu.Lock()
@@ -633,6 +643,7 @@ func (c *MetricsCollector) ForgetPolicy(policyName string) {
 
 	c.upMu.Lock()
 	delete(c.upPending, policyName)
+	delete(c.upLast, policyName)
 	c.upMu.Unlock()
 
 	c.pollMu.Lock()
@@ -1341,12 +1352,13 @@ func unusableSymbolReason(sym *profiles.Symbol) string {
 		return fmt.Sprintf("declares a poll_time_sec of %d seconds, past the bound of %d",
 			sym.PollTimeSec, config.MaxDurationSeconds)
 	}
-	if sym.MetricName() == targetUpName {
-		// The collector registers that gauge itself, on every policy's scope.
-		// A profile's would be a second instrument of the name beside it,
-		// with the device's values in the series that says whether the
-		// device answers.
-		return "would export as " + targetUpName + ", which the collector writes itself"
+	switch name := sym.MetricName(); name {
+	case targetUpName, targetLastSuccessName, metrics.ExportsFailedName, metrics.TrapsDroppedName:
+		// The backend registers those instruments itself, on every policy's
+		// scope. A profile's would be a second instrument of the name beside
+		// it, with the device's values in the series that says whether the
+		// device answers, or since when, or what the backend lost.
+		return "would export as " + name + ", which the collector writes itself"
 	}
 	return ""
 }

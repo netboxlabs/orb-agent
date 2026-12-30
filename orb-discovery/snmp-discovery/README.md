@@ -225,16 +225,15 @@ policies:
 
 ### Interface Type Pattern Matching
 
-SNMP discovery supports flexible interface type detection through a six-tier priority system that intelligently combines SNMP protocol data with pattern matching:
+SNMP discovery supports flexible interface type detection through a five-tier priority system that intelligently combines SNMP protocol data with pattern matching:
 
 #### Priority System
 
 0. **Subinterface detection** (highest priority - structural) - Automatic detection of logical interfaces
 1. **User-defined patterns** - Your custom pattern rules
-2. **SNMP ifType mapping** - Protocol-specific intelligence from SNMP data
-3. **Built-in patterns** - 46 vendor-agnostic patterns included by default
-4. **Speed-based detection** - Automatic detection for Ethernet interfaces based on speed
-5. **Default fallback** - Configured `if_type` or "other"
+2. **LAG names, speed and SNMP ifType** - What the device reports, with speed-based detection for Ethernet interfaces
+3. **Built-in patterns** - Vendor-agnostic patterns included by default
+4. **Default fallback** - Configured `if_type` or "other"
 
 This priority order ensures that structural relationships (subinterfaces) are always detected first, followed by user intent, while still leveraging SNMP protocol data and providing intelligent fallbacks.
 
@@ -276,7 +275,7 @@ The following vendor patterns are included automatically and cover 80-90% of com
 - `ae*`, `lo*` (Aggregated Ethernet, Loopback)
 
 **Cross-Vendor:**
-- LAG: `Port-channel*`, `Bundle-Ether*`, `ae*`
+- LAG: `Port-channel*`, `Po*`, `Bundle-Ether*`, `ae*`, `bond*`, `lag*`, `Trk*`, `Eth-Trunk*`
 - Virtual: `Loopback*`, `Vlan*`, `Tunnel*`, `irb`
 - Management: `Management*`, `mgmt*`, `fxp*`, `em*`
 
@@ -319,13 +318,13 @@ defaults:
 
 For each interface, the system evaluates in order:
 
-0. **Check for subinterface**: If the interface name contains `.` or `:` separators, classify as "virtual" immediately (see [Subinterface Detection](#subinterface-detection))
+0. **Check for subinterface**: If the interface name contains `.` or `:` separators and is not a port's own name, classify as "virtual" immediately (see [Subinterface Detection](#subinterface-detection))
 1. **Check user patterns**: If any user pattern matches, use that type immediately
 2. **Check SNMP ifType**: If SNMP reports a known interface type (e.g., LAG, virtual), use it
+   - If it reports Ethernet, `propVirtual` or an unknown type under a LAG name (`Port-channel1`, `bond0`), use "lag"
    - For Ethernet interfaces, if speed is available, use speed-based detection
 3. **Check built-in patterns**: Fall back to vendor patterns if no SNMP match
-4. **Use speed if Ethernet**: For unknown Ethernet types, infer from interface speed
-5. **Use default**: Fall back to `defaults.interface.if_type` or "other"
+4. **Use default**: Fall back to `defaults.interface.if_type` or "other"
 
 This ensures maximum flexibility while maintaining intelligent defaults.
 
@@ -338,6 +337,8 @@ SNMP discovery automatically detects and handles subinterfaces (also known as lo
 Subinterfaces are identified by the presence of specific separators in the interface name:
 - **Dot (`.`)** separator - Common for Cisco, Juniper, Arista, Nokia
 - **Colon (`:`)** separator - Legacy Juniper style
+
+Ports can have a dot in their names too (`1.1`, `port1.0.1`). They are typed as ports unless the interface the name points to is on the device; see [the interface documentation](../../docs/backends/snmp_discovery/interface.md#0-subinterface-detection-highest-priority---structural).
 
 When a subinterface is detected:
 1. **Type is set to "virtual"** - Regardless of SNMP ifType or speed
@@ -383,10 +384,9 @@ Subinterface detection operates at **Tier 0** (highest priority) in the interfac
 
 0. **Subinterface detection** ← Always evaluated first
 1. User-defined patterns
-2. SNMP ifType mapping
+2. LAG names, speed and SNMP ifType
 3. Built-in patterns
-4. Speed-based detection
-5. Default fallback
+4. Default fallback
 
 This means subinterfaces **always** receive the "virtual" type, even if:
 - SNMP reports a different ifType

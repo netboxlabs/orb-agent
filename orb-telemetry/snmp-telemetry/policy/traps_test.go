@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,8 +12,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/netboxlabs/orb-agent/orb-telemetry/snmp-telemetry/config"
+	"github.com/netboxlabs/orb-agent/orb-telemetry/snmp-telemetry/metrics"
 )
 
 func TestValidateTrapListen(t *testing.T) {
@@ -82,8 +87,9 @@ func TestValidatePolicy_TrapsAndInterval(t *testing.T) {
 }
 
 // A policy with no metrics_interval polls nothing: no scheduler, no job and no
-// collector call. It still expands its targets and acquires the socket with
-// them, and its stop still forgets a policy the collector never heard of.
+// poll. It still expands its targets and acquires the socket with them. Its
+// start still registers it with the collector, which writes its count of
+// failed exports, and its stop forgets it.
 func TestRunner_TrapOnlySchedulesNothing(t *testing.T) {
 	pool := newSpyPool()
 	spy := &spyCollector{}
@@ -94,13 +100,77 @@ func TestRunner_TrapOnlySchedulesNothing(t *testing.T) {
 	assert.Nil(t, r.scheduler, "a trap-only runner has no scheduler")
 	assert.Len(t, pool.devices["edge"], 2)
 
+	assert.Empty(t, spy.registered(), "nothing is registered before the policy starts")
 	assert.NotPanics(t, func() { assert.NoError(t, r.Start()) })
+	assert.Equal(t, []string{"edge"}, spy.registered(), "a policy that never polls is registered all the same")
 	time.Sleep(50 * time.Millisecond)
 	assert.Empty(t, spy.dialed(), "nothing was polled")
 
 	require.NoError(t, r.Stop())
 	assert.Equal(t, []string{"edge"}, pool.released)
-	assert.Equal(t, []string{"edge"}, spy.forgotten(), "the forget runs whatever the runner scheduled, and finds no state")
+	assert.Equal(t, []string{"edge"}, spy.forgotten(), "the forget runs whatever the runner scheduled")
+}
+
+// A policy that only receives traps has its count of failed exports from the
+// moment it starts, through the manager and the collector it builds: nothing
+// polls, so nothing else would register it, and the exports that carried its
+// trap counts and failed would be counted and never written. It stops with
+// the policy.
+func TestManager_ATrapOnlyPolicyHasItsCountOfFailedExports(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	metrics.SetMeterProviderForTest(provider)
+	t.Cleanup(func() {
+		metrics.ResetMeter()
+		_ = provider.Shutdown(context.Background())
+	})
+	failed := func() ([]int64, bool) {
+		var rm metricdata.ResourceMetrics
+		require.NoError(t, reader.Collect(context.Background(), &rm))
+		for _, sm := range rm.ScopeMetrics {
+			if policy, _ := sm.Scope.Attributes.Value(attribute.Key(metrics.PolicyNameAttribute)); policy.AsString() != "edge" {
+				continue
+			}
+			for _, m := range sm.Metrics {
+				if m.Name != metrics.ExportsFailedName {
+					continue
+				}
+				var values []int64
+				for _, pt := range m.Data.(metricdata.Sum[int64]).DataPoints {
+					values = append(values, pt.Value)
+				}
+				return values, true
+			}
+		}
+		return nil, false
+	}
+
+	m := NewManager(t.Context(), testLogger, Options{TrapPool: newSpyPool()})
+	policies, err := m.ParsePolicies([]byte(`
+policies:
+  edge:
+    scope:
+      authentication:
+        protocol_version: v2c
+        community: public
+      targets:
+        - host: 10.0.0.1
+      traps:
+        listen: "0.0.0.0:1162"
+`))
+	require.NoError(t, err)
+	_, written := failed()
+	require.False(t, written, "not before the policy starts")
+
+	require.NoError(t, m.StartPolicy("edge", policies["edge"]))
+	values, written := failed()
+	require.True(t, written, "a policy that never polls has the series all the same")
+	assert.Equal(t, []int64{0}, values)
+
+	require.NoError(t, m.StopPolicy("edge"))
+	_, written = failed()
+	assert.False(t, written, "and it stops with the policy")
+	require.NoError(t, m.Stop())
 }
 
 // The guard in NewRunner mirrors validatePolicy so a direct call cannot slip

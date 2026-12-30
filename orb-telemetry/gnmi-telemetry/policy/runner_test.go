@@ -10,10 +10,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/netboxlabs/orb-agent/orb-telemetry/gnmi-telemetry/collector"
 	"github.com/netboxlabs/orb-agent/orb-telemetry/gnmi-telemetry/config"
 	"github.com/netboxlabs/orb-agent/orb-telemetry/gnmi-telemetry/gnmi"
+	"github.com/netboxlabs/orb-agent/orb-telemetry/gnmi-telemetry/metrics"
+	"github.com/netboxlabs/orb-agent/orb-telemetry/gnmi-telemetry/profiles"
 )
 
 type spyCollector struct {
@@ -24,6 +29,8 @@ type spyCollector struct {
 	attrs   map[string]config.Attributes
 	forgot  []string
 }
+
+func (s *spyCollector) StartPolicy(string) {}
 
 func (s *spyCollector) CollectTarget(_ context.Context, t config.Target, o collector.Options) error {
 	s.mu.Lock()
@@ -123,6 +130,85 @@ func TestRunnerSweepsARangeBeforeSubscribing(t *testing.T) {
 	for _, h := range spy.hosts {
 		assert.NotContains(t, h, ":", "an expanded host carries no port")
 	}
+}
+
+func TestRunnerRegistersPolicyHealthWithoutAdmittedTargets(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	metrics.SetMeterProviderForTest(provider)
+	t.Cleanup(metrics.ResetMeter)
+
+	store, err := profiles.LoadProfiles("", quietLogger())
+	require.NoError(t, err)
+	dialer := newPerHostDialer(nil)
+	dialer.defaultCapsErr = dialingErr()
+	dialer.blockOn = make(chan struct{})
+	c := collector.New(dialer, store, quietLogger())
+	t.Cleanup(c.Close)
+	policy := config.Policy{
+		Config: config.PolicyConfig{MetricsInterval: intp(10)},
+		Scope:  config.Scope{Targets: []config.Target{{Host: "10.0.0.0/30"}}},
+	}
+	r, err := NewRunner(context.Background(), quietLogger(), "p", policy, c, dialer)
+	require.NoError(t, err)
+	var unblock sync.Once
+	stopped := false
+	t.Cleanup(func() {
+		unblock.Do(func() { close(dialer.blockOn) })
+		if !stopped {
+			_ = r.Stop()
+		}
+	})
+	r.Start()
+	require.Eventually(t, func() bool { return len(dialer.dialedHosts()) > 0 }, 3*time.Second, 5*time.Millisecond)
+
+	collect := func() map[string]metricdata.Metrics {
+		t.Helper()
+		var rm metricdata.ResourceMetrics
+		require.NoError(t, reader.Collect(context.Background(), &rm))
+		result := map[string]metricdata.Metrics{}
+		for _, scope := range rm.ScopeMetrics {
+			name, ok := scope.Scope.Attributes.Value(attribute.Key(metrics.PolicyNameAttribute))
+			if ok && name.AsString() == "p" {
+				for _, m := range scope.Metrics {
+					result[m.Name] = m
+				}
+			}
+		}
+		return result
+	}
+	checkBaseline := func() {
+		t.Helper()
+		got := collect()
+		for _, name := range []string{
+			"gnmi.subscription_reconnects_total", "gnmi.mode_fallback_total",
+			"gnmi.profile_fallback_total", "gnmi.exports_failed_total", "gnmi.updates_dropped_total",
+		} {
+			m, ok := got[name]
+			require.True(t, ok, "%s", name)
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			require.True(t, ok, "%s", name)
+			want := 1
+			if name == "gnmi.updates_dropped_total" {
+				want = 4
+			}
+			require.Len(t, sum.DataPoints, want, "%s", name)
+			for _, point := range sum.DataPoints {
+				assert.Zero(t, point.Value, "%s", name)
+			}
+		}
+	}
+	checkBaseline()
+	unblock.Do(func() { close(dialer.blockOn) })
+	require.Eventually(t, func() bool {
+		msg, _ := r.SweepError()
+		return msg != ""
+	}, 3*time.Second, 5*time.Millisecond)
+	assert.Empty(t, r.TargetStatuses())
+	checkBaseline()
+	require.NoError(t, r.Stop())
+	stopped = true
+	assert.Empty(t, collect())
 }
 
 func TestRunnerStopWaitsForTheSweep(t *testing.T) {

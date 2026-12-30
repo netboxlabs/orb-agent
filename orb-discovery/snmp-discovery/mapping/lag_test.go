@@ -14,6 +14,8 @@ import (
 	"github.com/netboxlabs/orb-agent/orb-discovery/snmp-discovery/config"
 )
 
+func noneExcluded(string) bool { return false }
+
 // lagIface builds a registry-shaped interface for the attach tests.
 func lagIface(name, typ string, dev *diode.Device) *diode.Interface {
 	return &diode.Interface{Name: strPtr(name), Type: strPtr(typ), Device: dev}
@@ -86,7 +88,7 @@ func TestLagMembershipRows_AttachedWinsAndZeroDropped(t *testing.T) {
 
 func TestAttachLagMembership_JunosUnitsNormalisedToPhysicalParent(t *testing.T) {
 	byIface, ifaces := fixtureJunosLagMembers()
-	n := AttachLagMembership(fixtureJunosLagOids(), byIface, slog.Default())
+	n := AttachLagMembership(fixtureJunosLagOids(), byIface, noneExcluded, slog.Default())
 
 	assert.Equal(t, 2, n, "three unit rows collapse to two physical relationships")
 	require.NotNil(t, ifaces["xe-0/0/24"].Lag)
@@ -113,7 +115,7 @@ func TestAttachLagMembership_PhysicalMemberUsedDirectly(t *testing.T) {
 		oidDot3adAggPortAttachedAggID + "1": {Value: "5001"},
 		oidDot3adAggPortAttachedAggID + "2": {Value: "5001"},
 	}, map[int]int{1: 6, 2: 6, 5001: 161})
-	assert.Equal(t, 2, AttachLagMembership(oids, byIface, slog.Default()))
+	assert.Equal(t, 2, AttachLagMembership(oids, byIface, noneExcluded, slog.Default()))
 	assert.Equal(t, "Port-channel1", *gi1.Lag.Name)
 	assert.Equal(t, "Port-channel1", *gi2.Lag.Name)
 }
@@ -136,7 +138,7 @@ func TestAttachLagMembership_ChannelizedLanesKeepTheirOwnMembership(t *testing.T
 		oidDot3adAggPortAttachedAggID + "112": {Value: "900"},
 	}, map[int]int{110: 6, 111: 6, 112: 6, 900: 161})
 
-	assert.Equal(t, 2, AttachLagMembership(oids, byIface, slog.Default()))
+	assert.Equal(t, 2, AttachLagMembership(oids, byIface, noneExcluded, slog.Default()))
 	require.NotNil(t, lane1.Lag)
 	assert.Equal(t, "lag1", *lane1.Lag.Name)
 	require.NotNil(t, lane2.Lag)
@@ -160,7 +162,7 @@ func TestAttachLagMembership_SkipsTargetThatCannotCarryALag(t *testing.T) {
 			oidDot3adAggPortAttachedAggID + "1": {Value: "9"},
 		}, map[int]int{9: 161})
 
-		assert.Equal(t, 0, AttachLagMembership(oids, byIface, slog.Default()), "type %s", typ)
+		assert.Equal(t, 0, AttachLagMembership(oids, byIface, noneExcluded, slog.Default()), "type %s", typ)
 		assert.Nil(t, member.Lag, "type %s must not receive a LAG parent", typ)
 		delete(byIface, member)
 	}
@@ -182,7 +184,7 @@ func TestAttachLagMembership_RefusesWhatItCannotResolve(t *testing.T) {
 		oidDot3adAggPortAttachedAggID + "77": {Value: "9"},  // member not walked
 		oidDot3adAggPortAttachedAggID + "4":  {Value: "42"}, // aggregate not walked
 	}, map[int]int{1: 6, 2: 53, 3: 24, 4: 53, 9: 161})
-	assert.Equal(t, 0, AttachLagMembership(oids, byIface, slog.Default()))
+	assert.Equal(t, 0, AttachLagMembership(oids, byIface, noneExcluded, slog.Default()))
 	for _, i := range []*diode.Interface{phys, orphanUnit, loop, notLag, ae1} {
 		assert.Nil(t, i.Lag, "%s must stay untouched", *i.Name)
 	}
@@ -200,7 +202,7 @@ func TestAttachLagMembership_ContradictoryUnitsLeaveLagUnset(t *testing.T) {
 		oidDot3adAggPortAttachedAggID + "10": {Value: "20"},
 		oidDot3adAggPortAttachedAggID + "11": {Value: "21"},
 	}, map[int]int{1: 6, 10: 53, 11: 53, 20: 161, 21: 161})
-	assert.Equal(t, 0, AttachLagMembership(oids, byIface, slog.Default()))
+	assert.Equal(t, 0, AttachLagMembership(oids, byIface, noneExcluded, slog.Default()))
 	assert.Nil(t, phys.Lag, "two units naming different aggregates is a contradiction, not a choice")
 }
 
@@ -216,45 +218,80 @@ func TestAttachLagMembership_AmbiguousParentNameSkipped(t *testing.T) {
 	byIface := map[*diode.Interface]int{a: 1, b: 2, unit: 3, ae: 9}
 	oids := lagIfTypes(ObjectIDValueMap{oidDot3adAggPortAttachedAggID + "3": {Value: "9"}},
 		map[int]int{1: 6, 2: 6, 3: 53, 9: 161})
-	assert.Equal(t, 0, AttachLagMembership(oids, byIface, slog.Default()))
+	assert.Equal(t, 0, AttachLagMembership(oids, byIface, noneExcluded, slog.Default()))
 	assert.Nil(t, a.Lag)
 	assert.Nil(t, b.Lag)
 }
 
 func TestAttachLagMembership_NoRowsIsNoOp(t *testing.T) {
 	byIface, ifaces := fixtureJunosLagMembers()
-	assert.Equal(t, 0, AttachLagMembership(ObjectIDValueMap{".1.3.6.1.2.1.1.5.0": {Value: "x"}}, byIface, slog.Default()))
+	assert.Equal(t, 0, AttachLagMembership(ObjectIDValueMap{".1.3.6.1.2.1.1.5.0": {Value: "x"}}, byIface, noneExcluded, slog.Default()))
 	for _, i := range ifaces {
 		assert.Nil(t, i.Lag)
 	}
 }
 
-// An aggregate reported with ifType 53 (propVirtual) under a LAG name is
-// typed lag without any user pattern, so its member is linked to it.
-func TestAttachLagMembership_PropVirtualPortChannel(t *testing.T) {
+// Members do not name an aggregate the user excludes.
+func TestAttachLagMembership_ExcludedAggregate(t *testing.T) {
+	for _, ifType := range []string{"6", "53", "161"} {
+		t.Run("ifType "+ifType, func(t *testing.T) {
+			logger := slog.Default()
+			mapper := NewObjectIDMapper(newTestMappingConfig(t, logger), logger,
+				&config.Defaults{InterfaceExcludePatterns: []string{`^po\d+$`}}, "10.0.0.1")
+			oids := ObjectIDValueMap{
+				".1.3.6.1.2.1.1.2.0":                {Value: ".1.3.6.1.4.1.8072.3.2.10", Type: ObjectIdentifier, IdentifierSize: 1},
+				".1.3.6.1.2.1.1.5.0":                {Value: "switch1", IdentifierSize: 1},
+				".1.3.6.1.2.1.2.2.1.2.1":            {Value: "1/1/1", IdentifierSize: 1},
+				".1.3.6.1.2.1.2.2.1.3.1":            {Value: "6", IdentifierSize: 1},
+				".1.3.6.1.2.1.2.2.1.2.10":           {Value: "po1", IdentifierSize: 1},
+				".1.3.6.1.2.1.2.2.1.3.10":           {Value: ifType, IdentifierSize: 1},
+				oidDot3adAggPortAttachedAggID + "1": {Value: "10", IdentifierSize: 1},
+			}
+			_ = mapper.MapObjectIDsToEntity(oids)
+			byIfIndex := mapper.InterfacesByIfIndex()
+			assert.Zero(t, AttachLagMembership(oids, byIfIndex, mapper.IsInterfaceExcluded, logger))
+			for iface := range byIfIndex {
+				assert.Nil(t, iface.Lag, *iface.Name)
+			}
+		})
+	}
+}
+
+// An aggregate reported with another ifType under a LAG name is typed lag
+// without any user pattern, so its member is linked to it. The member's own
+// name may have dots.
+func TestAttachLagMembership_AggregateTypedByItsName(t *testing.T) {
 	logger := slog.Default()
 	cfg := newTestMappingConfig(t, logger)
-	mapper := NewObjectIDMapper(cfg, logger, &config.Defaults{}, "10.0.0.1")
+	for _, tt := range []struct{ member, aggregate, ifType string }{
+		{"GigabitEthernet1/0/1", "Port-channel1", "53"},
+		{"GigabitEthernet1/0/1", "port-channel 1", "6"},
+		{"1", "Trk1", "54"},
+		{"port1.0.1", "po1", "1"},
+	} {
+		t.Run(tt.member+" in "+tt.aggregate, func(t *testing.T) {
+			mapper := NewObjectIDMapper(cfg, logger, &config.Defaults{}, "10.0.0.1")
+			oids := ObjectIDValueMap{
+				".1.3.6.1.2.1.1.2.0":                {Value: ".1.3.6.1.4.1.8072.3.2.10", Type: ObjectIdentifier, IdentifierSize: 1},
+				".1.3.6.1.2.1.1.5.0":                {Value: "switch1", IdentifierSize: 1},
+				".1.3.6.1.2.1.2.2.1.2.1":            {Value: tt.member, IdentifierSize: 1},
+				".1.3.6.1.2.1.2.2.1.3.1":            {Value: "6", IdentifierSize: 1},
+				".1.3.6.1.2.1.2.2.1.2.5001":         {Value: tt.aggregate, IdentifierSize: 1},
+				".1.3.6.1.2.1.2.2.1.3.5001":         {Value: tt.ifType, IdentifierSize: 1},
+				oidDot3adAggPortAttachedAggID + "1": {Value: "5001", IdentifierSize: 1},
+			}
+			ents := mapper.MapObjectIDsToEntity(oids)
+			byIfIndex := mapper.InterfacesByIfIndex()
+			_ = TranslateAsStack(ents, oids, byIfIndex, nil, "", ModelNotPinned, logger)
 
-	oids := ObjectIDValueMap{
-		".1.3.6.1.2.1.1.2.0":                {Value: ".1.3.6.1.4.1.8072.3.2.10", Type: ObjectIdentifier, IdentifierSize: 1},
-		".1.3.6.1.2.1.1.5.0":                {Value: "switch1", IdentifierSize: 1},
-		".1.3.6.1.2.1.2.2.1.2.1":            {Value: "GigabitEthernet1/0/1", IdentifierSize: 1},
-		".1.3.6.1.2.1.2.2.1.3.1":            {Value: "6", IdentifierSize: 1},
-		".1.3.6.1.2.1.2.2.1.2.5001":         {Value: "Port-channel1", IdentifierSize: 1},
-		".1.3.6.1.2.1.2.2.1.3.5001":         {Value: "53", IdentifierSize: 1},
-		oidDot3adAggPortAttachedAggID + "1": {Value: "5001", IdentifierSize: 1},
-	}
-	ents := mapper.MapObjectIDsToEntity(oids)
-	byIfIndex := mapper.InterfacesByIfIndex()
-	_ = TranslateAsStack(ents, oids, byIfIndex, nil, "", ModelNotPinned, logger)
-
-	require.Equal(t, 1, AttachLagMembership(oids, byIfIndex, logger))
-	for iface, idx := range byIfIndex {
-		if idx == 1 {
-			require.NotNil(t, iface.Lag)
-			assert.Equal(t, "Port-channel1", *iface.Lag.Name)
-		}
+			require.Equal(t, 1, AttachLagMembership(oids, byIfIndex, noneExcluded, logger))
+			for iface, idx := range byIfIndex {
+				if idx == 1 {
+					require.NotNil(t, iface.Lag)
+					assert.Equal(t, tt.aggregate, *iface.Lag.Name)
+				}
+			}
+		})
 	}
 }
 
@@ -304,7 +341,7 @@ func lagMembershipRowsDoNotDisplaceInterfaceRows(t *testing.T) {
 	assert.True(t, names["ae23"])
 
 	ents = TranslateAsStack(ents, oids, byIfIndex, nil, "", ModelNotPinned, logger)
-	require.Equal(t, 1, AttachLagMembership(oids, byIfIndex, logger))
+	require.Equal(t, 1, AttachLagMembership(oids, byIfIndex, noneExcluded, logger))
 	for iface, idx := range byIfIndex {
 		switch idx {
 		case 540:
