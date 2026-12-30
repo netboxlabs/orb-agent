@@ -1,8 +1,11 @@
 """Unit tests for custom_napalm.paloalto_panos_ssh.PANOSSHDriver."""
 
+import time
 from pathlib import Path
 
-from custom_napalm.paloalto_panos_ssh import PANOSSHDriver
+import pytest
+
+from custom_napalm.paloalto_panos_ssh import PANOSSHDriver, _parse_logical_interfaces
 from tests.custom_drivers.base_test import BaseDriverTest
 from tests.custom_drivers.mock_device import FakeCLIDevice
 
@@ -250,3 +253,77 @@ def test_usable_mgmt_ipv4_rejects_invalid_addresses():
     assert _usable_mgmt_ipv4("10.0.0.5", "255.0.255.0") is None       # non-contiguous netmask
     assert _usable_mgmt_ipv4("0.0.0.0", "255.255.255.0") is None      # junk address
     assert _usable_mgmt_ipv4("10.0.0.5", "255.255.255.0") == 24       # valid
+
+
+_LOGICAL = """\
+total configured logical interfaces: 10
+
+name                id    vsys zone             forwarding               tag    address
+------------------- ----- ---- ---------------- ------------------------ ------ ------------------
+ethernet1/1         16    1    trust            vr:Main Router           0      192.0.2.1/28
+ethernet1/1.10      256   1    Guest Wifi       vr:Main Router           10     192.0.2.17/28
+ethernet1/1.20      257   1    Zone 7           vr:default               20     192.0.2.33/28
+ethernet1/1.30      258   1    trust            vr:Router 7              30
+ethernet1/1.40      259   1    trust            vr:Router 7              40     dhcp
+ethernet1/2         17    1                     N/A                      0      N/A
+ethernet1/3         18    0                     ha                       0      198.51.100.1/30
+hsci                8     0                     N/A                      0      198.51.100.5/30
+ethernet1/4         19    1    edge             logical-router:Edge LR   0      203.0.113.1/29
+                                                                                203.0.113.9/29
+ethernet1/5         20    1    a-zone-name-of-thirty-one-chars vr:a-router-name-of-31-charactersx 0 203.0.113.17/29
+"""
+
+
+@pytest.mark.parametrize(
+    ("name", "vsys", "forwarding", "tag", "addresses"),
+    [
+        ("ethernet1/1", "1", "vr:Main Router", "0", ["192.0.2.1/28"]),
+        ("ethernet1/1.10", "1", "vr:Main Router", "10", ["192.0.2.17/28"]),
+        ("ethernet1/1.20", "1", "vr:default", "20", ["192.0.2.33/28"]),
+        ("ethernet1/1.30", "1", "vr:Router 7", "30", []),
+        ("ethernet1/1.40", "1", "vr:Router 7", "40", []),
+        ("ethernet1/2", "1", "", "0", []),
+        ("ethernet1/3", "0", "ha", "0", ["198.51.100.1/30"]),
+        ("hsci", "0", "", "0", ["198.51.100.5/30"]),
+        ("ethernet1/4", "1", "logical-router:Edge LR", "0", ["203.0.113.1/29", "203.0.113.9/29"]),
+        ("ethernet1/5", "1", "vr:a-router-name-of-31-charactersx", "0", ["203.0.113.17/29"]),
+    ],
+)
+def test_parse_logical_interfaces_reads_each_row(name, vsys, forwarding, tag, addresses):
+    """Names with spaces, digits or no room left in the column do not shift the other fields."""
+    rows = {row.name: row for row in _parse_logical_interfaces(_LOGICAL)[0]}
+    assert len(rows) == 10
+    row = rows[name]
+    assert (row.vsys, row.forwarding, row.tag, row.addresses) == (vsys, forwarding, tag, addresses)
+
+
+def test_parse_logical_interfaces_returns_the_firewalls_count():
+    """The count line is returned as is, or None when the output has none."""
+    assert _parse_logical_interfaces(_LOGICAL)[1] == 10
+    assert _parse_logical_interfaces("total 4 logical interfaces\n")[1] is None
+    assert _parse_logical_interfaces("") == ([], None)
+
+
+def test_parse_logical_interfaces_drops_an_address_after_an_unreadable_row():
+    """An address-only line belongs to the row above it, never to an earlier one."""
+    text = (
+        "ethernet1/1  16  1  trust  vr:default  0  192.0.2.1/28\n"
+        "a row nobody can read\n"
+        "                                          192.0.2.9/28\n"
+    )
+    rows, _ = _parse_logical_interfaces(text)
+    assert [(r.name, r.addresses) for r in rows] == [("ethernet1/1", ["192.0.2.1/28"])]
+
+
+def test_parse_logical_interfaces_keeps_the_row_of_an_impossible_address():
+    """The interface is real even when its address is not."""
+    rows, _ = _parse_logical_interfaces("ethernet1/1  16  1  trust  vr:default  0  999.0.2.1/28\n")
+    assert [(r.name, r.addresses) for r in rows] == [("ethernet1/1", [])]
+
+
+@pytest.mark.parametrize("filler", [" " * 20000, "1 " * 10000, "a 1 " * 5000])
+def test_parse_logical_interfaces_is_fast_on_a_long_line(filler):
+    """The time to read a line grows with its length, not with its square."""
+    start = time.perf_counter()
+    _parse_logical_interfaces(f"ethernet1/1 16 1 {filler}x y")
+    assert time.perf_counter() - start < 1

@@ -11,6 +11,7 @@ Uses ntc-templates 9.x for structured parsing.
 import ipaddress
 import logging
 import re
+from dataclasses import dataclass, field
 
 import napalm.base as _napalm_base
 from napalm.base import models
@@ -373,6 +374,95 @@ def _panos_ssh_vr_from_fwd(fwd: object) -> str:
         if fwd.startswith(prefix):
             return fwd[len(prefix):].strip()
     return ""
+
+
+# Further addresses of an interface are printed alone on the lines below its row.
+_LOGICAL_MORE_RE = re.compile(r"^\s+(\d+\.\d+\.\d+\.\d+/\d+)\s*$")
+_LOGICAL_FWD_RE = re.compile(r"(?:^|\s)((?:vr|logical-router):.*|ha)$")
+_LOGICAL_COUNT_RE = re.compile(r"^total configured logical interfaces:\s*(\d+)")
+
+
+@dataclass
+class _LogicalInterface:
+    """One interface of "show interface logical"."""
+
+    name: str
+    vsys: str
+    forwarding: str  # "vr:<name>", "logical-router:<name>" or "ha", else ""
+    tag: str
+    addresses: list[str] = field(default_factory=list)  # IPv4, as "address/length"
+
+
+def _is_number(value: str) -> bool:
+    """Return True if *value* holds ASCII digits only."""
+    return value.isascii() and value.isdigit()
+
+
+def _split_last(value: str) -> tuple[str, str]:
+    """Split off the last word: ("a b", "c") for "a b c"."""
+    parts = value.rsplit(None, 1)
+    return (parts[0] if len(parts) == 2 else "", parts[-1] if parts else "")
+
+
+def _is_ipv4_interface(value: str) -> bool:
+    """Return True if *value* is an IPv4 address with a prefix length."""
+    try:
+        ipaddress.IPv4Interface(value)
+    except ValueError:
+        return False
+    return "/" in value
+
+
+def _parse_logical_row(line: str) -> _LogicalInterface | None:
+    """
+    Return the interface on one row of "show interface logical", or None.
+
+    The columns are name, id, vsys, zone, forwarding, tag and address. Zone and
+    router names may hold spaces and overrun their column, so the row is read
+    from both ends and what is left is zone and forwarding.
+    """
+    parts = line.rstrip().split(None, 3)
+    if line[:1].isspace() or len(parts) < 4 or not (_is_number(parts[1]) and _is_number(parts[2])):
+        return None
+    name, _, vsys, rest = parts
+    middle, last = _split_last(rest)
+    # A number at the end is the tag of a row with a blank address.
+    address = ""
+    if not _is_number(last):
+        address = last
+        middle, last = _split_last(middle)
+        if not _is_number(last):
+            return None
+    forwarding = _LOGICAL_FWD_RE.search(middle)
+    return _LogicalInterface(
+        name=name,
+        vsys=vsys,
+        forwarding=forwarding[1] if forwarding else "",
+        tag=last,
+        addresses=[address] if _is_ipv4_interface(address) else [],
+    )
+
+
+def _parse_logical_interfaces(text: str) -> tuple[list[_LogicalInterface], int | None]:
+    """Return the interfaces of "show interface logical" and how many the firewall says it has."""
+    rows: list[_LogicalInterface] = []
+    count: int | None = None
+    current: _LogicalInterface | None = None
+    for line in text.expandtabs().splitlines():
+        if not line.strip():
+            continue
+        if more := _LOGICAL_MORE_RE.match(line):
+            if current and _is_ipv4_interface(more[1]):
+                current.addresses.append(more[1])
+            continue
+        # Anything else ends the row above, so an address below a row that
+        # could not be read is dropped, not given to an earlier interface.
+        current = None
+        if total := _LOGICAL_COUNT_RE.match(line):
+            count = int(total[1])
+        elif current := _parse_logical_row(line):
+            rows.append(current)
+    return rows, count
 
 
 class PANOSSHDriver(_napalm_base.NetworkDriver):
