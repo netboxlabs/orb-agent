@@ -149,6 +149,7 @@ func lldpAgent(name, chassisMAC string, ports ...lldpPort) map[string]snmp.PDU {
 			rows[oidLLDPRemote+"5."+index] = snmp.PDU{Type: gosnmp.OctetString, Value: chassisVal}
 			rows[oidLLDPRemote+"6."+index] = snmp.PDU{Type: gosnmp.Integer, Value: portSub}
 			rows[oidLLDPRemote+"7."+index] = snmp.PDU{Type: gosnmp.OctetString, Value: portVal}
+			rows[oidLLDPRemote+"8."+index] = snmp.PDU{Type: gosnmp.OctetString, Value: ""} // no description
 			if h.sysName != "" {
 				rows[oidLLDPRemote+"9."+index] = snmp.PDU{Type: gosnmp.OctetString, Value: h.sysName}
 			}
@@ -1243,7 +1244,8 @@ func TestQueryTargetStoppedDuringNeighborWalk(t *testing.T) {
 	}
 }
 
-// A device that answers the LLDP walk with nothing has not been read.
+// A device that answers the LLDP walk with nothing has not been read, and is
+// asked nothing twice.
 func TestQueryTargetEmptyLLDPIsNotRead(t *testing.T) {
 	w := &scriptedWalker{rowWalker: rowWalker{rows: lldpAgent("sw-a", "", lldpPort{ifIndex: 1, name: "Ethernet1"})}}
 	r, _ := newNeighborRunner(t, neighborPolicy, w)
@@ -1253,6 +1255,13 @@ func TestQueryTargetEmptyLLDPIsNotRead(t *testing.T) {
 	requireDevice(t, entities, "sw-a")
 	require.NotNil(t, read)
 	assert.False(t, read.lldpRead)
+	asked := map[string]int{}
+	for _, oid := range w.walked() {
+		asked[oid]++
+	}
+	for _, column := range lldpColumns() {
+		assert.Equal(t, 1, asked[column], column)
+	}
 }
 
 func TestQueryTargetVendorNumbering(t *testing.T) {
@@ -3979,6 +3988,277 @@ func TestAPortNumberIsNotPlacedByTablesReadInPart(t *testing.T) {
 				lab.pause()
 				assert.Empty(t, cablesIn(lab.client.recorded()...), state)
 			}
+		})
+	}
+}
+
+// shortTableWalker ends tables early, as a process does that leaves the agent for
+// a moment: read i of a table gives its first short[table][i] rows, and the reads
+// after those give them all.
+type shortTableWalker struct {
+	scriptedWalker
+	short map[string][]int
+	reads map[string]int // by table
+}
+
+// newShortTableWalker serves rows, less what short leaves out.
+func newShortTableWalker(rows map[string]snmp.PDU, short map[string][]int) *shortTableWalker {
+	return &shortTableWalker{scriptedWalker: scriptedWalker{rowWalker: rowWalker{rows: rows}}, short: short, reads: map[string]int{}}
+}
+
+func (w *shortTableWalker) dial(string, uint16, int, time.Duration, *config.Authentication, *slog.Logger) (snmp.Walker, error) {
+	return w, nil
+}
+
+func (w *shortTableWalker) Walk(ctx context.Context, oid string, identifierSize int) (map[string]snmp.PDU, error) {
+	rows, err := w.scriptedWalker.Walk(ctx, oid, identifierSize)
+	if snmp.MaxRows(ctx, oid) == 1 { // whether the MIB is there still
+		return rows, err
+	}
+	read := w.reads[oid]
+	if w.reads[oid]++; read < len(w.short[oid]) {
+		for i, name := range slices.SortedFunc(maps.Keys(rows), neighbors.CompareIndex) {
+			if i >= w.short[oid][read] {
+				delete(rows, name)
+			}
+		}
+	}
+	return rows, err
+}
+
+// lldpColumns are the objects of the neighbor pass but the sysName, in the order
+// it reads them.
+func lldpColumns() []string { return slices.Concat(neighbors.LLDPTables()...) }
+
+// absences are the ways one absence of the LLDP process can cut the neighbor pass
+// of a device with rows: it leaves in a column, after any of its rows, and is back
+// for a later one. One that takes every row is left out: the device is then like
+// one without LLDP.
+func absences(rows map[string]snmp.PDU) []map[string][]int {
+	columns := lldpColumns()
+	has := make([]int, len(columns)) // rows by column
+	for i, column := range columns {
+		for oid := range rows {
+			if strings.HasPrefix(oid, column+".") {
+				has[i]++
+			}
+		}
+	}
+	total := func(of []int) (n int) {
+		for _, rows := range of {
+			n += rows
+		}
+		return n
+	}
+	var all []map[string][]int
+	for from, column := range columns {
+		for keep := range max(has[from], 1) {
+			for back := from + 1; back <= len(columns); back++ {
+				if total(has[:from])+keep+total(has[back:]) == 0 {
+					continue
+				}
+				short := map[string][]int{column: {keep}}
+				for _, away := range columns[from+1 : back] {
+					short[away] = []int{0}
+				}
+				all = append(all, short)
+			}
+		}
+	}
+	return all
+}
+
+// A process that leaves the agent for a moment, while the neighbor pass reads,
+// costs a device rows without any error: the end of one column, or of one and all
+// of those after it until the process is back. What they say can be all that keeps
+// a cable off another port, or off another device. Wherever it leaves and comes
+// back, the cables of that run are those of a whole read.
+func TestAnAbsenceOfTheLLDPProcessMovesNoCable(t *testing.T) {
+	const hostC = "192.0.2.3"
+	silent := lldpAgent("sw-b", chassisB, lldpPort{ifIndex: 1, name: "Ethernet1", mac: macB7})
+	// The port numbered 3 is Ethernet13, which its ID says.
+	renumbered := swA(lldpPort{ifIndex: 1, name: "Ethernet1"}, lldpPort{ifIndex: 2, name: "Ethernet2"},
+		lldpPort{ifIndex: 3, name: "Ethernet3", portID: lldpID{value: "Ethernet13"}, hears: []lldpHeard{heard("sw-b", chassisB, "Ethernet1")}}, lldpPort{ifIndex: 13, name: "Ethernet13"})
+	delete(renumbered, oidLLDPLocal+"7.1.2.13")
+	delete(renumbered, oidLLDPLocal+"7.1.3.13")
+	// Ethernet3 hears a device with sw-b's chassis ID and a name of its own.
+	clone := swA(lldpPort{ifIndex: 1, name: "Ethernet1", hears: []lldpHeard{heard("sw-x", "00:00:5e:00:53:e1", "Ethernet1")}}, lldpPort{ifIndex: 2, name: "Ethernet2", hears: []lldpHeard{heard("sw-y", "00:00:5e:00:53:e2", "Ethernet1")}},
+		lldpPort{ifIndex: 3, name: "Ethernet3", hears: []lldpHeard{heard("sw-c", chassisB, "Ethernet1")}})
+	// Ethernet1 hears sw-x, and sw-b still says that it hears Ethernet1.
+	moved := swA(lldpPort{ifIndex: 1, name: "Ethernet1", hears: []lldpHeard{heard("sw-x", "00:00:5e:00:53:e1", "Ethernet1")}})
+	hearsA := lldpAgent("sw-b", chassisB, lldpPort{ifIndex: 1, name: "Ethernet1", mac: macB7, hears: []lldpHeard{heard("sw-a", chassisA, "Ethernet1")}})
+	// sw-a and sw-c give one chassis ID, and sw-b hears it without a name.
+	nameless := lldpAgent("sw-b", chassisB, lldpPort{ifIndex: 1, name: "Ethernet1", mac: macB7, hears: []lldpHeard{heard("", chassisA, "Ethernet1")}})
+
+	for name, tc := range map[string]struct {
+		rows   map[string]snmp.PDU
+		others map[string]map[string]snmp.PDU
+		want   [][2]string
+	}{
+		"a port numbered as another is":      {renumbered, map[string]map[string]snmp.PDU{hostB: silent}, [][2]string{{"sw-a/Ethernet13", "sw-b/Ethernet1"}}},
+		"a neighbor with another's ID":       {clone, map[string]map[string]snmp.PDU{hostB: silent}, nil},
+		"a port that hears another neighbor": {moved, map[string]map[string]snmp.PDU{hostB: hearsA}, nil},
+		"a chassis ID another device has": {
+			swA(lldpPort{ifIndex: 1, name: "Ethernet1", mac: "00:00:5e:00:53:11"}),
+			map[string]map[string]snmp.PDU{hostB: nameless, hostC: lldpAgent("sw-c", chassisA, lldpPort{ifIndex: 1, name: "Ethernet1", mac: "00:00:5e:00:53:31"})},
+			nil,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			targets := "\n        - host: " + hostA
+			for _, host := range slices.Sorted(maps.Keys(tc.others)) {
+				targets += "\n        - host: " + host
+			}
+			ways := absences(tc.rows)
+			require.Greater(t, len(ways), 40)
+			for _, short := range append(ways, nil) {
+				lab := newCableLabLogging(t, cablePolicy("", targets), tc.others, slog.New(slog.DiscardHandler))
+				lab.agents.set(hostA, newShortTableWalker(tc.rows, short))
+				for i := range 1 + len(tc.others) {
+					lab.read(i)
+				}
+				lab.pause()
+				var got [][2]string
+				for _, cable := range cablesIn(lab.client.recorded()...) {
+					if ends := endNames(t, cable); !slices.Contains(got, ends) {
+						got = append(got, ends)
+					}
+				}
+				require.Equal(t, tc.want, got, "rows of the first read: %v", short)
+			}
+		})
+	}
+}
+
+// A column that lacks the last row of its LLDP table is read again, once. The
+// device is taken at its word when it ends there again, and the rows it gives now
+// are the ones the first read missed.
+func TestAnLLDPColumnThatEndsEarlyIsReadAgain(t *testing.T) {
+	var ports []lldpPort
+	for n := 9; n <= 11; n++ {
+		name := fmt.Sprintf("Ethernet%d", n)
+		ports = append(ports, lldpPort{ifIndex: n, name: name, hears: []lldpHeard{heard("sw-b", chassisB, name)}})
+	}
+	rows := swA(ports...)
+	for n := 9; n <= 11; n++ {
+		rows[fmt.Sprintf("%s8.0.%d.1", oidLLDPRemote, n)] = snmp.PDU{Type: gosnmp.OctetString, Value: fmt.Sprintf("port %d", n)}
+	}
+	query := func(t *testing.T, w *shortTableWalker) (*neighborRead, *lockedBuffer) {
+		logs := &lockedBuffer{}
+		r, _ := newPolicyRunner(t, neighborPolicy, w.dial, &recordingClient{}, jsonLogger(logs))
+		logs.Reset()
+		entities, read, err := queryNeighbors(t, r)
+		require.NoError(t, err)
+		requireDevice(t, entities, "sw-a")
+		require.NotNil(t, read, "the device's ports are known")
+		return read, logs
+	}
+	whole, _ := query(t, newShortTableWalker(rows, nil))
+	require.True(t, whole.lldpRead)
+
+	tables := neighbors.LLDPTables()
+	require.Len(t, tables, 3)
+	chassis, local, remote := tables[0], tables[1], tables[2]
+	all := lldpColumns()
+	require.Len(t, all, 10)
+	type reads struct {
+		short  map[string][]int
+		twice  []string // the columns read twice
+		failed string   // the one whose second read settles nothing
+		less   bool     // the read lacks rows of the device
+	}
+	cases := map[string]reads{
+		"every column ends as it should":                              {},
+		"the ports' first column in part and the other without a row": {short: map[string][]int{local[0]: {1}, local[1]: {0}}, twice: local},
+		"no row of the ports":                                         {short: map[string][]int{local[0]: {0}, local[1]: {0}}, twice: local},
+		"no row of the neighbors":                                     {short: map[string][]int{remote[0]: {0}, remote[1]: {0}, remote[2]: {0}, remote[3]: {0}, remote[4]: {0}, remote[5]: {0}}, twice: remote},
+		"no chassis ID":                                               {short: map[string][]int{chassis[0]: {0}, chassis[1]: {0}}, twice: chassis},
+		"no chassis ID each time":                                     {short: map[string][]int{chassis[0]: {0, 0}, chassis[1]: {0, 0}}, twice: chassis[:1], less: true},
+	}
+	for _, column := range all {
+		cases[column+" without a row, once"] = reads{short: map[string][]int{column: {0}}, twice: []string{column}}
+		cases[column+" without a row each time"] = reads{short: map[string][]int{column: {0, 0}}, twice: []string{column}, less: true}
+	}
+	for _, column := range slices.Concat(local, remote) {
+		cases[column+" in part, once"] = reads{short: map[string][]int{column: {2}}, twice: []string{column}}
+		cases[column+" in part each time"] = reads{short: map[string][]int{column: {2, 2}}, twice: []string{column}, less: true}
+		cases[column+" in part, and less the second time"] = reads{short: map[string][]int{column: {2, 1}}, twice: []string{column}, failed: column}
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := newShortTableWalker(rows, tc.short)
+			read, logs := query(t, w)
+			for _, column := range all {
+				want := 1
+				if slices.Contains(tc.twice, column) {
+					want = 2
+				}
+				assert.Equal(t, want, w.reads[column], column)
+			}
+			records := recordsWithMessage(t, logs, neighborWalkFailed)
+			assert.Equal(t, tc.failed == "", read.lldpRead)
+			if tc.failed != "" {
+				require.Len(t, records, 1)
+				assert.Equal(t, "a second read of "+tc.failed+" gave other rows", records[0]["error"])
+				return
+			}
+			assert.Empty(t, records)
+			if tc.less {
+				assert.NotEqual(t, whole.data, read.data)
+			} else {
+				assert.Equal(t, whole.data, read.data)
+			}
+		})
+	}
+}
+
+// A device that hears no neighbor is asked for one twice, and for no other column.
+func TestADeviceWithoutNeighborsIsAskedForThemOnceMore(t *testing.T) {
+	w := newShortTableWalker(lldpAgent("sw-a", chassisA, lldpPort{ifIndex: 1, name: "Ethernet1"}), nil)
+	r, _ := newPolicyRunner(t, neighborPolicy, w.dial, &recordingClient{}, slog.New(slog.DiscardHandler))
+	_, read, err := queryNeighbors(t, r)
+	require.NoError(t, err)
+	require.True(t, read.lldpRead)
+	for _, column := range lldpColumns() {
+		want := 1
+		if column == neighbors.LLDPTables()[2][0] {
+			want = 2
+		}
+		assert.Equal(t, want, w.reads[column], column)
+	}
+}
+
+// Some agents give their neighbor rows a new time mark, which is part of the
+// index, whenever they fill the table. When one does during the pass, the columns
+// read before it lack the last row, and the second read has it.
+func TestNeighborsWithANewTimeMarkKeepTheirCables(t *testing.T) {
+	marked := func(rows map[string]snmp.PDU, mark string) map[string]snmp.PDU {
+		out := map[string]snmp.PDU{}
+		for oid, pdu := range rows {
+			if rest, isRow := strings.CutPrefix(oid, oidLLDPRemote); isRow {
+				column, index, _ := strings.Cut(rest, ".0.")
+				oid = oidLLDPRemote + column + "." + mark + "." + index
+			}
+			out[oid] = pdu
+		}
+		return out
+	}
+	rows := swA(lldpPort{ifIndex: 1, name: "Ethernet1", hears: []lldpHeard{heard("sw-b", chassisB, "Ethernet1")}}, lldpPort{ifIndex: 2, name: "Ethernet2", hears: []lldpHeard{heard("sw-b", chassisB, "Ethernet2")}})
+	swB := lldpAgent("sw-b", chassisB, lldpPort{ifIndex: 1, name: "Ethernet1", mac: macB7}, lldpPort{ifIndex: 2, name: "Ethernet2", mac: "00:00:5e:00:53:28"})
+	for _, column := range neighbors.LLDPTables()[2][1:] {
+		t.Run(column, func(t *testing.T) {
+			lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{hostA: nil, hostB: swB})
+			w := &scriptedWalker{rowWalker: rowWalker{rows: marked(rows, "100")}}
+			w.script = map[string]walkScript{column: {before: func() { w.rows = marked(rows, "200") }}}
+			lab.agents.set(hostA, w)
+			lab.read(0)
+			lab.read(1)
+			lab.pause()
+			got := map[[2]string]bool{}
+			for _, cable := range cablesIn(lab.client.recorded()...) {
+				got[endNames(t, cable)] = true
+			}
+			assert.Equal(t, map[[2]string]bool{{"sw-a/Ethernet1", "sw-b/Ethernet1"}: true, {"sw-a/Ethernet2", "sw-b/Ethernet2"}: true}, got)
 		})
 	}
 }

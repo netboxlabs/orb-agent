@@ -202,6 +202,44 @@ func (t tableInDoubt) settledBy(again map[string]string) bool {
 	return reached && t.last != ""
 }
 
+// shortColumns gives the columns of the neighbor pass that lack the last row of
+// their table and are not among again, those read twice. Each is a walk of its
+// own, which ends early, and without an error, when the process that serves LLDP
+// leaves the agent. What a column no longer says can be all that keeps a cable off
+// a port, such as the port's own ID or the neighbor's name. Of a table without a
+// row only the first column is given, since a device may hear no neighbor, and of
+// a device without any row none.
+func shortColumns(lldp mapping.ObjectIDValueMap, again map[string]bool) []tableInDoubt {
+	var doubt []tableInDoubt
+	answered := false
+	for _, columns := range neighbors.LLDPTables() {
+		rows, last := map[string]map[string]string{}, "0" // no row comes before it
+		empty := true
+		for _, column := range columns {
+			rows[column] = rowsOf(lldp, column)
+			for index := range rows[column] {
+				empty = false
+				if neighbors.CompareIndex(index, last) > 0 {
+					last = index
+				}
+			}
+		}
+		answered = answered || !empty
+		if empty {
+			columns = columns[:1]
+		}
+		for _, column := range columns {
+			if _, reached := rows[column][last]; !reached && !again[column] {
+				doubt = append(doubt, tableInDoubt{oid: column, rows: rows[column], last: last})
+			}
+		}
+	}
+	if !answered {
+		return nil
+	}
+	return doubt
+}
+
 // rowsOf gives the values of one table by row.
 func rowsOf(oids mapping.ObjectIDValueMap, table string) map[string]string {
 	rows := map[string]string{}
@@ -332,14 +370,32 @@ type neighborRead struct {
 // sizes sizes gives. ok is false when the tables could not be read whole or
 // another device answered. err is set only when the policy stopped.
 //
-// The bridge port table tells which numbers of LLDP ports are no ifIndex, and no
-// other table tells its last row. So it is read again too, but only when a port
-// is placed by its not having one: most devices' port IDs name their interfaces.
+// A column that ends before the others of its table is read again, once. That can
+// show that one read whole before had ended early too, as when the process that
+// serves LLDP left in a table's first column and was back after its last. So is
+// the bridge port table, whose last row no other table tells, when a row it lost
+// could move a neighbor (see neighbors.NeedsBasePorts): on most devices none
+// could, since their port IDs name their interfaces.
 func (r *Runner) walkNeighbors(ctx context.Context, log *slog.Logger, host *snmp.Host, sizes map[string]int, oids mapping.ObjectIDValueMap, vendor string) (values mapping.ObjectIDValueMap, ok bool, err error) {
 	res, err := r.walkAside(ctx, log, func(ctx context.Context) (mapping.ObjectIDValueMap, error) {
-		lldp, err := host.WalkComplete(snmp.WithMaxRows(ctx, neighbors.MaxRemoteRows+1, neighbors.RemoteTable), neighbors.LLDPObjectIDs())
-		if err != nil || portNumberIsIfIndex(vendor) || !neighbors.NeedsBasePorts(neighbors.ParseSNMP(oidValues(oids, lldp))) {
-			return lldp, err
+		ctx = snmp.WithMaxRows(ctx, neighbors.MaxRemoteRows+1, neighbors.RemoteTable)
+		lldp, err := host.WalkComplete(ctx, neighbors.LLDPObjectIDs())
+		if err != nil {
+			return nil, err
+		}
+		again := map[string]bool{}
+		for doubt := shortColumns(lldp, again); len(doubt) > 0; doubt = shortColumns(lldp, again) {
+			missed, err := readAgain(ctx, host, neighbors.LLDPObjectIDs(), doubt)
+			if err != nil {
+				return nil, err
+			}
+			maps.Copy(lldp, missed)
+			for _, column := range doubt {
+				again[column.oid] = true
+			}
+		}
+		if portNumberIsIfIndex(vendor) || !neighbors.NeedsBasePorts(neighbors.ParseSNMP(oidValues(oids, lldp))) {
+			return lldp, nil
 		}
 		_, err = readAgain(ctx, host, sizes, bridgePorts.firstInDoubt(oids))
 		return lldp, err

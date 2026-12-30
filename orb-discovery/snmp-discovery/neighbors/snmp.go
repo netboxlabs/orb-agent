@@ -25,18 +25,26 @@ const (
 	maxValueOctets = 255
 )
 
+// LLDPTables gives the objects of LLDP-MIB that the neighbor pass reads, by the
+// table whose rows they share: the device's own chassis ID, its ports
+// (lldpLocPortTable) and its neighbors (lldpRemTable).
+func LLDPTables() [][]string {
+	const own, remote = "." + lldpLocalPrefix, "." + lldpRemotePrefix
+	return [][]string{
+		{own + "1", own + "2"},
+		{own + "7.1.2", own + "7.1.3"},
+		{remote + "4", remote + "5", remote + "6", remote + "7", remote + "8", remote + "9"},
+	}
+}
+
 // LLDPObjectIDs are the objects of the neighbor pass, with the size of each
 // index. sysName says which device answered: the pass reads it last.
 func LLDPObjectIDs() map[string]int {
-	ids := map[string]int{
-		".1.0.8802.1.1.2.1.3.1":     1,
-		".1.0.8802.1.1.2.1.3.2":     1,
-		".1.0.8802.1.1.2.1.3.7.1.2": 1,
-		".1.0.8802.1.1.2.1.3.7.1.3": 1,
-		"." + oidSysName:            1,
-	}
-	for col := 4; col <= 9; col++ {
-		ids["."+lldpRemotePrefix+strconv.Itoa(col)] = 3
+	ids := map[string]int{"." + oidSysName: 1}
+	for i, table := range LLDPTables() {
+		for _, column := range table {
+			ids[column] = []int{1, 1, 3}[i]
+		}
 	}
 	return ids
 }

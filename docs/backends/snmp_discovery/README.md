@@ -626,7 +626,7 @@ With `discover_cables: true` the backend reads LLDP-MIB from each target and sen
 
 A discovered cable is a link LLDP reports between two ports. By default one end's report can be enough; with `cables_require_both_ends: true` both ends must report it. Patch panels, media converters and unmanaged switches between them cannot be seen, so the cables are a first picture of the network for a NetBox that has no cabling yet, not a survey of it.
 
-Reading neighbors is one more SNMP session per device on each run, and that pass is given at most half of the time the crawl has left. Before it, the tables a port is known by are read again when they may have been cut short, each in a session of its own (see [Walking the device](#walking-the-device)), also in at most half of the time left.
+Reading neighbors is one more SNMP session per device on each run, and a short one for each column that has to be read again. The whole pass is given at most half of the time the crawl has left. Before it, the tables a port is known by are read again when they may have been cut short, each in a session of its own (see [Walking the device](#walking-the-device)), also in at most half of the time left.
 
 **What it needs.**
 
@@ -648,7 +648,7 @@ The cables go out when the policy's reads pause, with no scan or crawl of the po
 
 **How far to trust it.** LLDP is not authenticated, and a cable is as good as what the devices report:
 
-- With the default, a cable can stand on what one device says it heard: one moved or unplugged after that device was read can be sent where it was, and a device that gives another device's MAC, with that device's name or with none, such as a clone of a virtual appliance, can be taken for it. `cables_require_both_ends: true` is the stricter setting, since a link then needs both ends' reports.
+- With the default, a cable can stand on what one device says it heard: one moved or unplugged after that device was read can be sent where it was, and a device that gives another device's MAC, with that device's name or with none, such as a clone of a virtual appliance, can be taken for it. For the first minute or so after a device or its LLDP process starts, a port that leads to several devices through an unmanaged switch may have heard only one of them, and can get a cable to it. `cables_require_both_ends: true` is the stricter setting, since a link then needs both ends' reports.
 - What a device reports is as old as its last read, and the agent does not remove a cable it sent. So the rows of a far device whose ports changed since its last read (a line card moved, ports renumbered after a restart or relabeled, a port split into lanes or lanes joined back) can confirm a link on the port that read had for what the neighbor reports, and the cable is sent there, in either setting.
 - Some LLDP agents let an operator set the locally assigned ID to any text: a device whose locally assigned port IDs name other ports (labels that name the port at the far end, for example) can get wrong cables, in either setting.
 
@@ -698,7 +698,7 @@ At debug level the backend also logs one line per cable sent on one end's word (
 
 | Warning | Meaning | What still happens |
 |---|---|---|
-| `neighbor walk failed; the device is sent without cables` | The LLDP tables could not be read whole (the device did not answer, or kept answering with an SNMP error status, the walk failed or ended short, tables it had read lost their rows before it ended, a value was of a type SNMP tables do not have, or its time ran out), or another device answered them, one with another `sysName` than the crawl read (see **What it needs**). Or a port's number needed the bridge port table, and a second read of it failed or gave other rows (`error` names the table; see [Walking the device](#walking-the-device)). When the SNMP layer logged its own warning for the same failure (`error walking object ID` or `could not connect to host`), that line comes just before this one and belongs to it. | The device's ports can still be the far end of a cable another device reports, when that report gives the MAC of one of the device's interfaces as its chassis ID. |
+| `neighbor walk failed; the device is sent without cables` | The LLDP tables could not be read whole (the device did not answer, or kept answering with an SNMP error status, the walk failed or ended short, tables it had read lost their rows before it ended, a value was of a type SNMP tables do not have, or its time ran out), or another device answered them, one with another `sysName` than the crawl read (see **What it needs**). Or a second read, of an LLDP column that ended early or of the bridge port table a port's number needed, failed or gave other rows (`error` names the table; see [Walking the device](#walking-the-device)). When the SNMP layer logged its own warning for the same failure (`error walking object ID` or `could not connect to host`), that line comes just before this one and belongs to it. | The device's ports can still be the far end of a cable another device reports, when that report gives the MAC of one of the device's interfaces as its chassis ID. |
 | `neighbor data could not be read; the device is sent without cables` | What was walked could not be turned into the device's neighbors and ports, or a table its ports are known by may miss rows: a second read of it failed or gave other rows, such as another device's, or an SNMP error status ended it and no table of its MIB gave a row (`error` names the table; see [Walking the device](#walking-the-device)). Or another device answered a part of the crawl: `sysName` was not the same at its end as at its start, or could not be read there (see **What it needs**). | No cable goes out with this read, and the device is left out of matching until its next read. |
 | `neighbor table over the row limit; the device is sent without cables` | The device has more than 10,000 LLDP neighbor rows. The neighbor walk reads each column of the LLDP remote table only up to one row past the limit, so `rows` is then one more than `limit`, and, when the table had more rows than that, the SNMP layer's `error walking object ID` line for that table comes just before; otherwise `rows` says how many. It is read as a device whose neighbors were not read. | As for a failed neighbor walk. |
 | `stack ports may be on another member's device; no cable is sent on them` | A member of a stack is out, or the read lacks what tells the member of a port (see **Ports of a stack**). `ports` says how many ports that concerns. | The stack's other ports get their cables. When it comes with every read of a stack that is complete, edit the policy or restart the agent. |
@@ -943,6 +943,18 @@ of `ifDescr` and `ifName`. When its name comes from the other one (see
 is sent on it. Where no interface has a row in both, the device lists its ports in
 one of the two, and they get their cables.
 
+The neighbor session reads the device's own LLDP chassis ID, its ports and its
+neighbors a column at a time. When the process that serves LLDP leaves the agent
+for a moment, the column being read ends early, and those after it have no rows
+until the process is back. So a column that does not get to the last row of its
+table is read again, once. Here too the same rows twice are what the device has,
+and a second read that gets to that last row gives the rows the first one missed.
+In any other case the device is sent without cables on that run. Of a table
+without a row only the first column is read again. So a device with LLDP that hears
+no neighbor, does not list its own ports, or leaves out one of the columns read of
+its neighbors gets one more short session for each of these on every run. A device
+that gives no LLDP row at all is read as one without LLDP.
+
 LLDP can number ports by bridge port, and only `dot1dBasePortIfIndex` tells which
 interface that is. Few devices need it, since LLDP gives an ID for each port too,
 and most name an interface or give its MAC. When the ID of a port that hears a
@@ -952,12 +964,13 @@ So when the table has no row for that number it is read again after the
 neighbors, and the device is sent without cables on that run when the rows are
 others.
 
-A stack that serves no ENTITY-MIB from before the walk until after it cannot be
-told from a single device: that run sends all its interfaces on one device, and
-their cables too, unless an earlier read of the policy had them on others (see
-[Cables](#cables), **Ports of a stack**). In the same way, without its
-BRIDGE-MIB all that time, a device that numbers its LLDP ports by bridge port can
-look like one that uses the interface index.
+A stack cannot be told from a single device when its ENTITY-MIB is away both times
+the agent reads what tells its members, as it is when it is gone from before the walk
+until after it. That run sends all its interfaces on one device, and their cables too,
+unless an earlier read of the policy had them on others (see [Cables](#cables),
+**Ports of a stack**). In the same way, without its BRIDGE-MIB from before the walk
+until after it, a device that numbers its LLDP ports by bridge port can look like one
+that uses the interface index.
 
 A request that gets no usable answer, either none within `snmp_timeout` or
 one that cannot be decoded or authenticated, is sent again, up to `retries`
