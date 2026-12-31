@@ -29,7 +29,7 @@ _SPEED_TYPES = [
     (1000, "1000base-t"),
     (2500, "2.5gbase-t"),
     (5000, "5gbase-t"),
-    (10000, "10gbase-x-sfpp"),
+    (10000, "10gbase-t"),
     (25000, "25gbase-x-sfp28"),
     (40000, "40gbase-x-qsfpp"),
     (50000, "50gbase-x-sfp56"),
@@ -38,6 +38,19 @@ _SPEED_TYPES = [
     (400000, "400gbase-x-qsfpdd"),
     (800000, "800gbase-x-qsfpdd"),
 ]
+
+# The rates in Mbps that the types of the built-in patterns state
+_TYPE_RATES = {name: mbps for mbps, name in _SPEED_TYPES} | {"10gbase-x-sfpp": 10000}
+
+# The cage of a 10G port, by the start of its optic's part number, where it is no SFP+
+_CAGES_10G = {
+    "XFP": "10gbase-x-xfp",
+    "X2-": "10gbase-x-x2",
+    "XENPAK-": "10gbase-x-xenpak",
+}
+
+# The part numbers of adapters and of optics for the cage of a faster port
+_OTHER_CAGE_RE = re.compile(r"^CVR-|QSFP|OSFP|QDD|CFP")
 
 
 def detect_type_by_speed(speed_mbps: float) -> str:
@@ -62,6 +75,26 @@ def detect_type_by_speed(speed_mbps: float) -> str:
 
     # Default to the highest speed for anything above it
     return _SPEED_TYPES[-1][1]
+
+
+def _type_by_speed(if_name: str, speed: float, module: pb.Module | None) -> str:
+    """
+    Return the type of a port that runs at this speed, in Mbps.
+
+    At 10G the speed does not tell copper from a cage, but an optic in the port does.
+    It is an SFP+ cage if the optic's part number names no other. The bay of an optic is
+    named after its port, and that of a line card is not.
+    """
+    by_speed = detect_type_by_speed(speed)
+    if by_speed != "10gbase-t" or module is None or module.module_bay.name != if_name:
+        return by_speed
+    part_number = module.module_type.model.upper()
+    if _OTHER_CAGE_RE.search(part_number):
+        return by_speed
+    return next(
+        (cage for start, cage in _CAGES_10G.items() if part_number.startswith(start)),
+        "10gbase-x-sfpp",
+    )
 
 
 def merge_interface_patterns(
@@ -183,7 +216,9 @@ def int32_overflows(number: int) -> bool:
     return not (INT32_MIN <= number <= INT32_MAX)
 
 
-def _correct_by_speed(if_name: str, named_type: str, speed: float | None) -> str:
+def _correct_by_speed(
+    if_name: str, named_type: str, speed: float | None, module: pb.Module | None
+) -> str:
     """
     Return the type a built-in pattern gives a port, or a faster one the port reports.
 
@@ -191,13 +226,13 @@ def _correct_by_speed(if_name: str, named_type: str, speed: float | None) -> str
     keeps the type of its name: it may have negotiated less, hold an adapter, or have
     a bandwidth set by hand. One set above the rate of the port is taken for its speed.
     Junos calls a port of any rate "et-", so there a lower speed counts too. A speed
-    above that of the fastest type says nothing.
+    of 10 Mbps or less, or above that of the fastest type, says nothing.
     """
-    rate = next((mbps for mbps, name in _SPEED_TYPES if name == named_type), None)
-    if rate is None or not speed or not 0 < speed <= _SPEED_TYPES[-1][0]:
+    rate = _TYPE_RATES.get(named_type)
+    if rate is None or not speed or not 10 < speed <= _SPEED_TYPES[-1][0]:
         return named_type
     if speed > rate or if_name.startswith("et-"):
-        return detect_type_by_speed(speed)
+        return _type_by_speed(if_name, speed, module)
     return named_type
 
 
@@ -205,6 +240,7 @@ def _resolve_non_subinterface_type(
     if_name: str,
     interface_info: dict,
     defaults: Defaults,
+    module: pb.Module | None,
 ) -> str:
     """
     Resolve a non-subinterface type by descending priority.
@@ -238,7 +274,7 @@ def _resolve_non_subinterface_type(
     # Tier 4: built-in patterns
     matched = match_interface_type(if_name, DEFAULT_INTERFACE_PATTERNS, 0)
     if matched:
-        return _correct_by_speed(if_name, matched, speed)
+        return _correct_by_speed(if_name, matched, speed, module)
 
     # Tier 4b: an SVI name, by the same predicate the prefix-VLAN resolver uses.
     # Keeping a second list of SVI spellings in DEFAULT_INTERFACE_PATTERNS let
@@ -250,7 +286,7 @@ def _resolve_non_subinterface_type(
 
     # Tier 5: speed-based detection
     if speed and speed > 0:
-        return detect_type_by_speed(speed)
+        return _type_by_speed(if_name, speed, module)
 
     # Tier 6: configured default
     return defaults.if_type
@@ -288,6 +324,7 @@ def translate_interface(
     defaults: Defaults,
     parent: Interface | None = None,
     parent_excluded: bool = False,
+    module: pb.Module | None = None,
 ) -> Interface:
     """
     Translate interface information from NAPALM format to Diode SDK Interface entity.
@@ -301,6 +338,7 @@ def translate_interface(
         parent (Interface | None): Parent interface, if any.
         parent_excluded (bool): The policy excludes the parent, so the interface
             is a subinterface without a reference to it.
+        module (pb.Module | None): The module the interface is on, such as its optic.
 
     Returns:
     -------
@@ -342,7 +380,7 @@ def translate_interface(
         interface_type = "virtual"
     else:
         interface_type = _resolve_non_subinterface_type(
-            if_name, interface_info, defaults
+            if_name, interface_info, defaults, module
         )
 
     interface = Interface(
@@ -954,6 +992,7 @@ def build_interface_entities(
             defaults,
             parent=resolve_parent(if_name),
             parent_excluded=extract_parent_interface_name(if_name) in excluded_interface_names,
+            module=iface_module_map.get(if_name),
         )
         _attach_module_ref(interface, if_name, iface_module_map)
         interface_entities[if_name] = interface

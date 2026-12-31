@@ -170,7 +170,7 @@ When no patterns match, or a port is faster than its name says, the system uses 
 | ≤ 1000 | `1000base-t` |
 | ≤ 2500 | `2.5gbase-t` |
 | ≤ 5000 | `5gbase-t` |
-| ≤ 10000 | `10gbase-x-sfpp` |
+| ≤ 10000 | `10gbase-t` |
 | ≤ 25000 | `25gbase-x-sfp28` |
 | ≤ 40000 | `40gbase-x-qsfpp` |
 | ≤ 50000 | `50gbase-x-sfp56` |
@@ -179,7 +179,9 @@ When no patterns match, or a port is faster than its name says, the system uses 
 | ≤ 400000 | `400gbase-x-qsfpdd` |
 | > 400000 | `800gbase-x-qsfpdd` |
 
-**Note:** Speed-based detection is **skipped** if a user pattern matches the interface name, or if the driver reported a valid type, even if the speed suggests a different type. A speed above 800000 does not change the type of a built-in pattern.
+**Note:** Speed-based detection is **skipped** if a user pattern matches the interface name, or if the driver reported a valid type, even if the speed suggests a different type. A speed of 10 or less, or above 800000, does not change the type of a built-in pattern.
+
+A 10 Gbps port typed by its speed is `10gbase-t` whether it is copper or an SFP+ cage: the speed does not say which. Earlier releases sent `10gbase-x-sfpp`. With [`discover_modules: full`](./README.md#modules--modulebays), such a port is `10gbase-x-sfpp` if it holds an optic, or has the type of its XFP, X2 or XENPAK cage. An optic whose part number names a QSFP, OSFP or CFP cage changes nothing. To type other such ports as SFP+, add a [user pattern](#user-defined-interface-patterns). It applies to every interface it matches, at any speed.
 
 ## Complete Matching Flow Example
 

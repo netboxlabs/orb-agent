@@ -89,7 +89,7 @@ def test_speed_based_detection():
     assert detect_type_by_speed(1000) == "1000base-t"
     assert detect_type_by_speed(2500) == "2.5gbase-t"
     assert detect_type_by_speed(5000) == "5gbase-t"
-    assert detect_type_by_speed(10000) == "10gbase-x-sfpp"
+    assert detect_type_by_speed(10000) == "10gbase-t"
     assert detect_type_by_speed(25000) == "25gbase-x-sfp28"
     assert detect_type_by_speed(40000) == "40gbase-x-qsfpp"
     assert detect_type_by_speed(50000) == "50gbase-x-sfp56"
@@ -106,7 +106,7 @@ def test_speed_based_detection_boundaries():
     assert detect_type_by_speed(101) == "1000base-t"
     assert detect_type_by_speed(999) == "1000base-t"
     assert detect_type_by_speed(1001) == "2.5gbase-t"
-    assert detect_type_by_speed(9999) == "10gbase-x-sfpp"
+    assert detect_type_by_speed(9999) == "10gbase-t"
     assert detect_type_by_speed(10001) == "25gbase-x-sfp28"
 
 

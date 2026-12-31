@@ -1241,8 +1241,34 @@ def test_translate_data_with_builtin_patterns(
     # The name gives the type, unless the port reports a higher speed
     assert {e.interface.name: e.interface.type for e in interface_entities} == {
         "GigabitEthernet0/0": "1000base-t",
-        "GigabitEthernet0/0/1": "10gbase-x-sfpp",
+        "GigabitEthernet0/0/1": "10gbase-t",
     }
+
+
+@pytest.mark.parametrize(
+    ("mode", "if_type"),
+    [("full", "10gbase-x-sfpp"), ("linecards", "10gbase-t"), ("off", "10gbase-t")],
+)
+def test_translate_data_10g_port_with_an_optic(sample_device_info, mode, if_type):
+    """The optic of a port is known only with discover_modules: full, and gives the port its cage."""
+    data = {
+        "device": sample_device_info,
+        "interface": {"Ethernet1/1": {"is_enabled": True, "speed": 10000.0}},
+        "interface_ip": {},
+        "driver": "nxos",
+        "defaults": Defaults(site="New York"),
+        "options": Options(discover_modules=mode),
+        "modules": {"members": {None: {
+            "bays": [{
+                "name": "Ethernet1/1",
+                "position": "Ethernet1/1",
+                "module": {"model": "SFP-10G-SR", "serial": "OPT0001", "type": "transceiver"},
+            }],
+            "interfaces_by_bay": {"Ethernet1/1": ["Ethernet1/1"]},
+        }}},
+    }
+
+    assert [e.interface.type for e in translate_data(data) if e.HasField("interface")] == [if_type]
 
 
 def test_translate_device_config_with_valid_config():
