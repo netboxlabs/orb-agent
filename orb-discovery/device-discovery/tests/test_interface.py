@@ -450,25 +450,70 @@ def test_interface_with_speed_detection_100g(sample_device_info, sample_defaults
     assert interface.type == "100gbase-x-qsfp28"
 
 
-def test_interface_speed_detection_not_used_when_pattern_matches(
-    sample_device_info, sample_defaults
-):
-    """Test that speed detection is not used when pattern matches."""
-    sample_defaults.interface_patterns = None
-    sample_defaults.if_type = "other"
+@pytest.mark.parametrize(
+    ("name", "speed", "if_type"),
+    [
+        # A port that is faster than its name says.
+        ("ethernet-1/1", 25000.0, "25gbase-x-sfp28"),
+        ("ethernet-1/49", 100000.0, "100gbase-x-qsfp28"),
+        ("swp1", 200000.0, "200gbase-x-qsfp56"),
+        ("eth0", 2500.0, "2.5gbase-t"),
+        ("GigabitEthernet0/3/4", 10000.0, "10gbase-x-sfpp"),
+        ("et-0/0/1", 100000.0, "100gbase-x-qsfp28"),
+        ("et-0/0/1", 400000.0, "400gbase-x-qsfpdd"),
+        ("ethernet-1/1", 800000.0, "800gbase-x-qsfpdd"),
+        # A slower one: it negotiated less, holds an adapter or has a bandwidth set by hand.
+        ("GigabitEthernet0/1", 100.0, "1000base-t"),
+        ("GigabitEthernet0/1", 1000.0, "1000base-t"),
+        ("TenGigabitEthernet1/1/1", 1000.0, "10gbase-x-sfpp"),
+        ("FortyGigabitEthernet1/1/1", 10000.0, "40gbase-x-qsfpp"),
+        ("HundredGigE1/0/49", 40000.0, "100gbase-x-qsfp28"),
+        ("HundredGigE0/1/0", 10000.0, "100gbase-x-qsfp28"),
+        ("swp1", 100.0, "1000base-t"),
+        ("eth0", 100.0, "1000base-t"),
+        ("mgmt0", 100.0, "1000base-t"),
+        # "et-" is the name of a port of any rate.
+        ("et-0/0/32", 10000.0, "10gbase-x-sfpp"),
+        ("et-0/0/1", 25000.0, "25gbase-x-sfp28"),
+        # A speed that says nothing.
+        ("et-0/0/1", None, "40gbase-x-qsfpp"),
+        ("et-0/0/1", 0, "40gbase-x-qsfpp"),
+        ("et-0/0/1", -1.0, "40gbase-x-qsfpp"),
+        ("et-0/0/1", 1000000000.0, "40gbase-x-qsfpp"),
+        ("eth0", -1.0, "1000base-t"),
+        ("Ethernet1", -1.0, "other"),
+        ("eth0", 1000000000.0, "1000base-t"),
+        # No port, whatever it reports.
+        ("Port-channel1", 20000.0, "lag"),
+        ("ae0", 200000.0, "lag"),
+        ("Loopback0", 8000.0, "virtual"),
+        ("loopback0", 8000.0, "virtual"),
+        ("LoopBack0", -1.0, "virtual"),
+        ("InLoopBack0", None, "virtual"),
+        ("Loopback 1", 0, "virtual"),
+        ("Loopback-uplink1", 1000.0, "1000base-t"),
+        ("Tunnel1", 100000.0, "virtual"),
+    ],
+)
+def test_interface_type_by_name_and_speed(sample_device_info, name, speed, if_type):
+    """A port has at least the rate its name states; more when it reports more."""
+    defaults = Defaults(site="Test Site", role="Test Role", if_type="other")
+    device = translate_device(sample_device_info, defaults)
 
-    device = translate_device(sample_device_info, sample_defaults)
+    interface = translate_interface(device, name, {"is_enabled": True, "speed": speed}, defaults)
 
-    # GigabitEthernet has built-in pattern, should use that even with different speed
-    interface = translate_interface(
-        device,
-        "GigabitEthernet0/0",
-        {"is_enabled": True, "speed": 10000},  # Speed says 10G
-        sample_defaults,
-    )
+    assert interface.type == if_type
 
-    # Should use built-in pattern (1000base-t), not speed (would be 10gbase-x-sfpp)
-    assert interface.type == "1000base-t"
+
+def test_interface_user_pattern_and_driver_type_beat_the_speed(sample_device_info):
+    """What the policy or the driver says about a port is not corrected by its speed."""
+    info = {"is_enabled": True, "speed": 100000.0}
+    defaults = Defaults(site="Test Site", role="Test Role")
+    device = translate_device(sample_device_info, defaults)
+    assert translate_interface(device, "swp1", {**info, "type": "25gbase-x-sfp28"}, defaults).type == "25gbase-x-sfp28"
+
+    defaults.interface_patterns = [InterfacePattern(match=r"^swp", type="10gbase-t")]
+    assert translate_interface(device, "swp1", info, defaults).type == "10gbase-t"
 
 
 def test_interface_user_pattern_overrides_builtin(sample_device_info, sample_defaults):
@@ -674,10 +719,10 @@ def test_build_interface_entities_excludes_ip_only_interface(sample_diode_device
         ("10GigabitEthernet1/2/4:3", "10gbase-x-sfpp"),
         ("Twenty-FiveGigE1/2/0/25:1", "25gbase-x-sfp28"),
         ("10GE1/0/1:2", "10gbase-x-sfpp"),
-        ("Fa1/0/1:1", "100base-tx"),
-        ("Gi1/0/1:1", "1000base-t"),
-        ("Tw1/0/1:1", "2.5gbase-t"),
-        ("Fi1/0/1:1", "5gbase-t"),
+        ("Fa1/0/1:1", "10gbase-x-sfpp"),
+        ("Gi1/0/1:1", "10gbase-x-sfpp"),
+        ("Tw1/0/1:1", "10gbase-x-sfpp"),
+        ("Fi1/0/1:1", "10gbase-x-sfpp"),
         ("Te1/0/1:1", "10gbase-x-sfpp"),
         ("Te 1/0/1:1", "10gbase-x-sfpp"),
         ("Twe1/0/1:1", "25gbase-x-sfp28"),
@@ -688,7 +733,7 @@ def test_build_interface_entities_excludes_ip_only_interface(sample_diode_device
         ("Fou1/0/1:1", "400gbase-x-qsfpdd"),
         ("et-0/0/48:0", "10gbase-x-sfpp"),
         ("xe-0/0/48:0", "10gbase-x-sfpp"),
-        ("ge-0/0/48:0", "1000base-t"),
+        ("ge-0/0/48:0", "10gbase-x-sfpp"),
     ],
 )
 def test_build_interface_entities_lane_of_split_port_is_a_port(sample_diode_device, lane, if_type):

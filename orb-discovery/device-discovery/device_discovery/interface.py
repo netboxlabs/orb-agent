@@ -23,6 +23,23 @@ logger = logging.getLogger(__name__)
 _IPV6_LINK_LOCAL = ipaddress.IPv6Network("fe80::/10")
 
 
+# Speeds in Mbps and the types of the ports that run at them (ordered by speed)
+_SPEED_TYPES = [
+    (100, "100base-tx"),
+    (1000, "1000base-t"),
+    (2500, "2.5gbase-t"),
+    (5000, "5gbase-t"),
+    (10000, "10gbase-x-sfpp"),
+    (25000, "25gbase-x-sfp28"),
+    (40000, "40gbase-x-qsfpp"),
+    (50000, "50gbase-x-sfp56"),
+    (100000, "100gbase-x-qsfp28"),
+    (200000, "200gbase-x-qsfp56"),
+    (400000, "400gbase-x-qsfpdd"),
+    (800000, "800gbase-x-qsfpdd"),
+]
+
+
 def detect_type_by_speed(speed_mbps: float) -> str:
     """
     Determine interface type based on speed.
@@ -39,27 +56,12 @@ def detect_type_by_speed(speed_mbps: float) -> str:
         NetBox interface type string
 
     """
-    # Speed thresholds and their corresponding interface types (ordered by speed)
-    speed_thresholds = [
-        (100, "100base-tx"),
-        (1000, "1000base-t"),
-        (2500, "2.5gbase-t"),
-        (5000, "5gbase-t"),
-        (10000, "10gbase-x-sfpp"),
-        (25000, "25gbase-x-sfp28"),
-        (40000, "40gbase-x-qsfpp"),
-        (50000, "50gbase-x-sfp56"),
-        (100000, "100gbase-x-qsfp28"),
-        (200000, "200gbase-x-qsfp56"),
-        (400000, "400gbase-x-qsfp112"),
-    ]
-
-    for threshold, interface_type in speed_thresholds:
+    for threshold, interface_type in _SPEED_TYPES:
         if speed_mbps <= threshold:
             return interface_type
 
-    # Default to highest speed for anything above 400G
-    return "800gbase-x-qsfpdd"
+    # Default to the highest speed for anything above it
+    return _SPEED_TYPES[-1][1]
 
 
 def merge_interface_patterns(
@@ -181,6 +183,24 @@ def int32_overflows(number: int) -> bool:
     return not (INT32_MIN <= number <= INT32_MAX)
 
 
+def _correct_by_speed(if_name: str, named_type: str, speed: float | None) -> str:
+    """
+    Return the type a built-in pattern gives a port, or a faster one the port reports.
+
+    A port that runs faster than its name says is typed by its speed. A slower one
+    keeps the type of its name: it may have negotiated less, hold an adapter, or have
+    a bandwidth set by hand. One set above the rate of the port is taken for its speed.
+    Junos calls a port of any rate "et-", so there a lower speed counts too. A speed
+    above that of the fastest type says nothing.
+    """
+    rate = next((mbps for mbps, name in _SPEED_TYPES if name == named_type), None)
+    if rate is None or not speed or not 0 < speed <= _SPEED_TYPES[-1][0]:
+        return named_type
+    if speed > rate or if_name.startswith("et-"):
+        return detect_type_by_speed(speed)
+    return named_type
+
+
 def _resolve_non_subinterface_type(
     if_name: str,
     interface_info: dict,
@@ -189,10 +209,10 @@ def _resolve_non_subinterface_type(
     """
     Resolve a non-subinterface type by descending priority.
 
-    user patterns -> driver-provided type -> built-in patterns -> speed ->
-    if_type. A driver-provided type is honored only when it is a valid NetBox
-    interface type; an invalid value is ignored (with a warning) so an invalid
-    type is never emitted.
+    user patterns -> driver-provided type -> built-in patterns, corrected by the
+    speed -> speed -> if_type. A driver-provided type is honored only when it is a
+    valid NetBox interface type; an invalid value is ignored (with a warning) so an
+    invalid type is never emitted.
     """
     # Tier 2: user-defined patterns (explicit operator override)
     user_patterns = defaults.interface_patterns or []
@@ -213,10 +233,12 @@ def _resolve_non_subinterface_type(
             if_name,
         )
 
+    speed = interface_info.get("speed")
+
     # Tier 4: built-in patterns
     matched = match_interface_type(if_name, DEFAULT_INTERFACE_PATTERNS, 0)
     if matched:
-        return matched
+        return _correct_by_speed(if_name, matched, speed)
 
     # Tier 4b: an SVI name, by the same predicate the prefix-VLAN resolver uses.
     # Keeping a second list of SVI spellings in DEFAULT_INTERFACE_PATTERNS let
@@ -227,7 +249,6 @@ def _resolve_non_subinterface_type(
         return "virtual"
 
     # Tier 5: speed-based detection
-    speed = interface_info.get("speed")
     if speed and speed > 0:
         return detect_type_by_speed(speed)
 

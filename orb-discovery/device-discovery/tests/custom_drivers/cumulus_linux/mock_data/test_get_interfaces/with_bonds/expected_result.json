@@ -91,5 +91,25 @@
     "speed": -1.0,
     "mac_address": "00:00:5E:00:53:06",
     "type": "lag"
+  },
+  "server3": {
+    "is_up": false,
+    "is_enabled": true,
+    "description": "",
+    "last_flapped": -1.0,
+    "mtu": 9216,
+    "speed": -1.0,
+    "mac_address": "00:00:5E:00:53:07",
+    "type": "lag"
+  },
+  "server4": {
+    "is_up": false,
+    "is_enabled": true,
+    "description": "",
+    "last_flapped": -1.0,
+    "mtu": 9216,
+    "speed": -1.0,
+    "mac_address": "00:00:5E:00:53:08",
+    "type": "lag"
   }
 }
