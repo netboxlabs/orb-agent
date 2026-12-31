@@ -438,6 +438,21 @@ def test_ha_state_reads_the_local_unit_not_the_peer():
     assert _ha_state_from_text(_ha_text("ha_active")) == HaState(True, "Active-Passive", "active")
 
 
+@pytest.mark.parametrize(
+    ("pair", "unit", "mode"),
+    [
+        ("", "    Mode: Active-Passive\n", "Active-Passive"),
+        ("  Mode: Active-Active\n", "    Mode: Active-Passive\n", "Active-Passive"),
+        ("  Mode: Active-Passive\n", "    Mode:\n", "Active-Passive"),
+        ("", "", ""),
+    ],
+)
+def test_ha_state_takes_the_mode_of_the_unit_or_else_of_the_pair(pair, unit, mode):
+    """The unit's own mode goes before the pair's; the peer's is never used."""
+    text = f"Group 1:\n{pair}  Local Information:\n{unit}    State: passive\n  Peer Information:\n    Mode: Active-Active\n"
+    assert _ha_state_from_text(text) == HaState(True, mode, "passive")
+
+
 def test_ha_state_without_a_local_state_does_not_borrow_another_line():
     """A blank local field stays blank."""
     text = "Group 1:\n  Local Information:\n    Mode:\n    State:\n    Version: 1\n  Peer Information:\n    State: active\n"

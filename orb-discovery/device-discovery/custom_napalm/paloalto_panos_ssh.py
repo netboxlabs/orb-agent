@@ -473,11 +473,12 @@ def _ha_state_from_text(text: str) -> HaState:
     """Read "show high-availability state"; the peer's own Mode and State lines are left out."""
     if _HA_OFF_RE.search(text):
         return HaState(enabled=False)
-    _, found, local = text.partition("Local Information:")
+    pair, found, local = text.partition("Local Information:")
     if not found:
         return HaState(enabled=None)
     local = local.partition("Peer Information:")[0]
-    mode = _HA_MODE_RE.search(local)
+    # The unit's own mode, or else the pair's.
+    mode = _HA_MODE_RE.search(local) or _HA_MODE_RE.search(pair)
     state = _HA_LOCAL_STATE_RE.search(local)
     return HaState(True, mode[1] if mode else "", state[1] if state else "")
 

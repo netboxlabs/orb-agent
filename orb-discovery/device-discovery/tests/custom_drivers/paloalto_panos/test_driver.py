@@ -267,6 +267,31 @@ def _ha_reply(result):
             '<local-info><state since="today">active</state></local-info></group>',
             HaState(True, "Active-Passive", ""),
         ),
+        (
+            "<enabled>yes</enabled><group><local-info><mode>Active-Passive</mode><state>passive</state></local-info>"
+            "<peer-info><mode>Active-Active</mode></peer-info></group>",
+            HaState(True, "Active-Passive", "passive"),
+        ),
+        (
+            "<enabled>yes</enabled><group><mode>Active-Active</mode>"
+            "<local-info><mode>Active-Passive</mode><state>passive</state></local-info></group>",
+            HaState(True, "Active-Passive", "passive"),
+        ),
+        (
+            "<enabled>yes</enabled><group><mode>Active-Passive</mode>"
+            "<local-info><mode/><state>passive</state></local-info></group>",
+            HaState(True, "Active-Passive", "passive"),
+        ),
+        (
+            "<enabled>yes</enabled><group><mode>Active-Passive</mode>"
+            '<local-info><mode since="today">Active-Passive</mode><state>passive</state></local-info></group>',
+            HaState(True, "Active-Passive", "passive"),
+        ),
+        (
+            "<enabled>yes</enabled><group><local-info><state>passive</state></local-info>"
+            "<peer-info><mode>Active-Passive</mode></peer-info></group>",
+            HaState(True, "", "passive"),
+        ),
         ("<enabled>yes</enabled>", HaState(True, "", "")),
         ("", HaState(enabled=None)),
         ("HA is not supported", HaState(enabled=None)),
@@ -275,7 +300,7 @@ def _ha_reply(result):
     ],
 )
 def test_ha_state(result, expected):
-    """Only the local unit's state is read, and a reply without one says so."""
+    """The unit's own state is read, and its own mode before the pair's; the peer's never are."""
     assert _xml_driver("ha_active", {_HA_COMMAND: _ha_reply(result)})._ha_state() == expected
 
 

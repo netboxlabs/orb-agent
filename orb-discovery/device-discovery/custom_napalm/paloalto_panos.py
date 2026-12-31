@@ -541,8 +541,11 @@ class PANOSDriver(_napalm_base.NetworkDriver):
         if not enabled:
             return HaState(enabled=enabled)
         group = _child(result, "group")
-        state = _child(group, "local-info").get("state")
-        return HaState(True, str(group.get("mode") or ""), state if isinstance(state, str) else "")
+        local = _child(group, "local-info")
+        # The unit's own mode, or else the pair's.
+        mode = next((m for m in (local.get("mode"), group.get("mode")) if isinstance(m, str)), "")
+        state = local.get("state")
+        return HaState(True, mode, state if isinstance(state, str) else "")
 
     # ------------------------------------------------------------------
     # NAPALM getters
