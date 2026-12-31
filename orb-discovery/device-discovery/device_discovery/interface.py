@@ -770,25 +770,25 @@ def translate_interface_ips(
     return ip_entities
 
 
+# The lane of a split port, a port of its own: a colon and one digit after an Ethernet
+# port name with a slash ("1/1/49:1", "Ethernet 0/54:1", "Te1/0/1:1", "xe-0/0/48:0").
+# More digits can be a VLAN or service ("1/1/3:200"), a name without a slash has aliases
+# ("eth2:1"), and other interfaces have channels ("BRI0/1/0:1", "lsq-0/0/0:0").
+_LANE_NAME = re.compile(
+    r"(?i)(?:(?:[\w-]*(?:eth|gig)[a-z]*|fa|gi|tw|fi|te|twe|fo|fif|hu|twoh|fou) ?|\d+ge|(?:et|ge|xe)-)?\d+(?:/\d+)+:\d"
+)
+
+
 def extract_parent_interface_name(interface_name: str) -> str | None:
     """Return the parent interface name if the supplied name represents a subinterface."""
+    if _LANE_NAME.fullmatch(interface_name):
+        return None
     for separator in (".", ":"):
         if separator in interface_name:
             parent, child = interface_name.rsplit(separator, 1)
             if parent and child:
                 return parent
     return None
-
-
-def _has_excluded_parent(interface_name: str, excluded_names: set[str]) -> bool:
-    """
-    Return whether the name is that of a subinterface whose parent the policy excludes.
-
-    Only a dot counts: what follows a colon is mostly the lane of a split port
-    ("1/1/49:1").
-    """
-    parent, _, child = interface_name.rpartition(".")
-    return bool(child) and parent in excluded_names
 
 
 def _compile_exclude_patterns(patterns: list[str]) -> list[re.Pattern]:
@@ -909,7 +909,7 @@ def build_interface_entities(
     interface_entities: dict[str, Interface] = {}
     entities: list[Entity] = []
     defined_interface_names = set(interfaces.keys())
-    excluded_interface_names = {name for name in interfaces if name and is_excluded(name)}
+    excluded_interface_names = {name for name in interfaces if is_excluded(name)}
 
     def interface_sort_key(name: str) -> tuple[int, str]:
         separator_score = name.count(".") + name.count(":")
@@ -932,7 +932,7 @@ def build_interface_entities(
             interface_info,
             defaults,
             parent=resolve_parent(if_name),
-            parent_excluded=_has_excluded_parent(if_name, excluded_interface_names),
+            parent_excluded=extract_parent_interface_name(if_name) in excluded_interface_names,
         )
         _attach_module_ref(interface, if_name, iface_module_map)
         interface_entities[if_name] = interface
@@ -960,7 +960,7 @@ def build_interface_entities(
             {},
             defaults,
             parent=resolve_parent(if_name),
-            parent_excluded=_has_excluded_parent(if_name, excluded_interface_names),
+            parent_excluded=extract_parent_interface_name(if_name) in excluded_interface_names,
         )
         _attach_module_ref(interface, if_name, iface_module_map)
         interface_entities[if_name] = interface

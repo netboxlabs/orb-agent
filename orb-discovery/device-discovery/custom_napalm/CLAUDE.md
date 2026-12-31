@@ -141,6 +141,11 @@ The Diode translator's `extract_parent_interface_name()` recognises the
 `.` and `:` separator conventions and automatically links each sub to
 its parent as a NetBox `virtual` interface — drivers do NOT need to
 emit any extra parent reference, just the correctly-named entries.
+One form is no sub-interface: a colon and one digit after an Ethernet
+port name with a slash (`1/1/49:1`, `Ethernet 0/54:1`) is the lane of a
+split port, which is typed as a port and gets no parent. `_LANE_NAME` in
+`device_discovery/interface.py` has the spellings it knows. When your
+driver returns another one, add it there.
 
 `get_interfaces_ip()` MUST key IPs by the same sub-interface name (not
 collapse onto the parent). The translator pairs IP entries with
@@ -192,8 +197,9 @@ the `parent.X` convention; would need driver-local synthesis of
   prefix-VLAN resolver through `get_interfaces_vlan_id()`.
 - Nokia SR OS (L3 interfaces have operator-chosen names like
   `to-peer-1`; SAPs use `:` separator e.g. `1/1/1:100`. The
-  translator already handles the `:` form, but emitting SAPs at
-  all is a feature addition for the SR OS driver).
+  translator already handles the `:` form, except that a one-digit
+  VLAN ID (`1/1/1:5`) reads as the lane of a split port; emitting
+  SAPs at all is a feature addition for the SR OS driver).
 - Ericsson SmartEdge / IPOS (sub-interfaces under `circuit` profiles
   with operator-chosen names).
 

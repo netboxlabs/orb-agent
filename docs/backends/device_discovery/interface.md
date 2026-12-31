@@ -8,7 +8,7 @@ Interface types are determined using the following priority order (first match w
 
 **1. Structural Detection (Highest Priority)**
    - Subinterfaces (e.g., `GigabitEthernet0/0.100`, `ethernet-1/1.0`) are always assigned type `virtual`
-   - This rule applies regardless of any patterns, driver-reported type, or speed data, and also when the interface they run on is [excluded](#interface-exclusion-patterns). A name with a colon, such as `1/1/49:1`, can also be the lane of a split port: with that port excluded, it is typed by the rules below
+   - This rule applies regardless of any patterns, driver-reported type, or speed data, and also when the interface they run on is [excluded](#interface-exclusion-patterns)
 
 **2. User-Defined Patterns**
    - Patterns configured in `defaults.interface_patterns` are checked first
@@ -34,6 +34,8 @@ Interface types are determined using the following priority order (first match w
 **6. Default Fallback (Lowest Priority)**
    - If nothing else matches, uses `defaults.if_type`
    - Defaults to `other` if not specified
+
+> **Lanes of a split port.** A colon and one digit after an Ethernet port name with a slash, as in `1/1/49:1` or `Ethernet 0/54:1`, name the lane of a split port. A lane is a port, not a subinterface: it is typed by tiers 2 to 6 and has no parent. If the device lists `1/1/49` too, earlier releases sent the lane as `virtual` with that parent. NetBox keeps the parent and refuses any other type because of it, so clear the parent of these interfaces in NetBox once after upgrading. Until then NetBox refuses the lanes, and with them their subinterfaces and IP addresses. If the agent polls the device at one of those addresses, NetBox refuses changes to the device itself too.
 
 ## User-Defined Interface Patterns
 
@@ -88,7 +90,7 @@ defaults:
 - Patterns are **case-sensitive** regular expressions matched against the full interface name
 - A pattern matches anywhere in the name — use `^` to anchor to the start (e.g. `^tap` matches `tap0` but not `mytap0`)
 - When an interface is excluded, **all IP addresses assigned to it are also suppressed**
-- Its subinterfaces are still sent, without a parent. Those with a dot in the name (`bond0.100`) are `virtual` if the device lists the excluded interface itself, not just an IP address on it. A name with only a colon (`1/1/49:1`) is typed like a port. To leave subinterfaces out as well, use a pattern that matches their names too (`^bond0(\.|$)` rather than `^bond0$`)
+- Its subinterfaces are still sent, without a parent. They are `virtual` if the device lists the excluded interface itself, not just an IP address on it. To leave them out as well, use a pattern that matches their names too (`^bond0([.:]|$)` rather than `^bond0$`)
 - The `override_defaults` field on a device replaces the global list wholesale (same behaviour as `interface_patterns`)
 
 ### Per-Device Override
@@ -117,6 +119,9 @@ When no user patterns are configured (or none match), the system automatically a
 
 **Cisco IOS/IOS-XE:**
 - `HundredGig*`, `Hu*` → `100gbase-x-qsfp28`
+- `FourHundredGig*`, `Fou*` → `400gbase-x-qsfpdd`
+- `TwoHundredGig*`, `TwoH*` → `200gbase-x-qsfp56`
+- `FiftyGig*`, `Fif*` → `50gbase-x-sfp56`
 - `FortyGig*`, `Fo*` → `40gbase-x-qsfpp`
 - `TenGig*`, `Te*` → `10gbase-x-sfpp`
 - `GigabitEthernet*`, `Gi*` → `1000base-t`
@@ -125,8 +130,8 @@ When no user patterns are configured (or none match), the system automatically a
 **Juniper:**
 - `ge-*` → `1000base-t` (Gigabit Ethernet)
 - `xe-*` → `10gbase-x-sfpp` (10 Gigabit Ethernet)
-- `et-*` → `40gbase-x-qsfpp` (40 Gigabit Ethernet)
-- `ae*` → `lag` (Link Aggregation)
+- `et-*` → `40gbase-x-qsfpp` (40 Gigabit Ethernet), except the lanes of a split port (`et-0/0/1:0`), which are typed by their speed
+- `ae0`, `ae1`, … → `lag` (Link Aggregation)
 - `lo*` → `virtual` (Loopback)
 
 **Nokia SR OS:**
