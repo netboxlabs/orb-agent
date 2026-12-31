@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/eclipse/paho.golang/autopaho"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/netboxlabs/orb-agent/agent/backend"
 	"github.com/netboxlabs/orb-agent/agent/config"
@@ -71,28 +73,20 @@ func TestOnConnectionDown_RunsTheDownHooksBeforeTheClientReconnects(t *testing.T
 	}
 }
 
-func TestConnect_StoresTopicsBeforeConnecting(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	reset := make(chan struct{}, 1)
-	reconnect := make(chan struct{}, 1)
-	conn := NewMQTTConnection(logger, noopPM{}, reset, reconnect, noopBackendState{}, nil)
+// Each connection hands its own topics to the hooks, which run on goroutines the
+// next connect does not wait for.
+func TestConnect_HandsItsTopicsToTheReadyHooks(t *testing.T) {
+	b := startTestBroker(t)
+	conn, first, _ := newBrokerConnection(t, b)
+	first.Topics.Ingest, first.Topics.Telemetry = "otlp/1", "telemetry/1"
+	second := first
+	second.Topics.Ingest, second.Topics.Telemetry = "otlp/2", "telemetry/2"
+	got := make(chan TokenResponseTopics, 2)
+	conn.AddOnReadyHook(func(_ *autopaho.ConnectionManager, topics TokenResponseTopics) { got <- topics })
 
-	details := ConnectionDetails{
-		MQTTURL:  "mqtt://localhost:1883",
-		Token:    "",
-		AgentID:  "agent-1",
-		Topics:   TokenResponseTopics{Inbox: "inbox/x", Heartbeat: "hb/x", Capabilities: "cap/x", Outbox: "out/x", Ingest: "otlp/x", Telemetry: "telemetry/x"},
-		ClientID: "client-1",
-		Zone:     "zone-a",
-	}
+	connectToBroker(t, conn, b, first)
+	connectToBroker(t, conn, b, second)
 
-	// Tight deadline to fail fast without a broker
-	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
-	defer cancel()
-
-	_ = conn.Connect(ctx, ctx, details, map[string]backend.Backend{}, map[string]string{}, "")
-
-	if conn.connectionTopics != details.Topics {
-		t.Fatalf("expected connectionTopics to be stored before connect attempt")
-	}
+	require.Eventually(t, func() bool { return len(got) == 2 }, 5*time.Second, time.Millisecond, "a hook did not run")
+	assert.ElementsMatch(t, []TokenResponseTopics{first.Topics, second.Topics}, []TokenResponseTopics{<-got, <-got})
 }

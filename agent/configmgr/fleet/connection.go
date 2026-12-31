@@ -25,6 +25,9 @@ import (
 // before dialing. autopaho calls ReconnectBackoff before every attempt.
 var mqttReconnectBackoff = autopaho.NewConstantBackoff(10 * time.Second)
 
+// newConnectionManager starts a connection manager. Tests hold back its return.
+var newConnectionManager = autopaho.NewConnection
+
 // groupMembershipsRequestDelay is how long after sending its capabilities a
 // new connection asks for its group memberships, so Fleet has handled the
 // capabilities first. Tests shorten it before creating the connection, which
@@ -50,15 +53,16 @@ type dispatchJob struct {
 
 // MQTTConnection manages the MQTT connection
 type MQTTConnection struct {
-	logger                   *slog.Logger
-	connectionManager        *autopaho.ConnectionManager
+	logger *slog.Logger
+	// connectionManager is the last connection's, nil before the first. The
+	// heartbeats and the dispatch worker use it on their own goroutines.
+	connectionManager        atomic.Pointer[autopaho.ConnectionManager]
 	heartbeater              *heartbeater
 	messaging                *Messaging
 	resetChan                chan struct{}
 	onReadyHooks             []func(cm *autopaho.ConnectionManager, topics TokenResponseTopics)
 	onDownHooks              []func()
 	topicHandlers            map[string]TopicMessageHandler
-	connectionTopics         TokenResponseTopics
 	reconnectChan            chan struct{}
 	dispatchQueue            chan dispatchJob
 	dispatchWorkerDone       chan struct{}
@@ -91,7 +95,6 @@ type MQTTConnection struct {
 func NewMQTTConnection(logger *slog.Logger, pMgr policymgr.PolicyManager, resetChan chan struct{}, reconnectChan chan struct{}, backendState backend.StateRetriever, filesManager filesmgr.Manager) *MQTTConnection {
 	groupManager := newGroupManager()
 	return &MQTTConnection{
-		connectionManager:  nil,
 		logger:             logger,
 		heartbeater:        newHeartbeater(logger, backendState, pMgr, &groupManager, filesManager),
 		messaging:          NewMessaging(logger, pMgr, resetChan, &groupManager, filesManager),
@@ -356,12 +359,11 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 
 	// Tear down any prior state so repeated Connect calls don't leak goroutines.
 	// Only needed when a previous Connect left a running connection manager.
-	if connection.connectionManager != nil {
+	if cm := connection.connectionManager.Load(); cm != nil {
 		connection.managerCancel()
 		teardownCtx, teardownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = connection.connectionManager.Disconnect(teardownCtx)
+		_ = cm.Disconnect(teardownCtx)
 		teardownCancel()
-		connection.connectionManager = nil
 		connection.stopDispatchWorker()
 	}
 	managerCtx, managerCancel := context.WithCancel(ctx)
@@ -380,9 +382,6 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 	connection.shuttingDown = false
 	connection.dispatchMu.Unlock()
 
-	// Store topics for hook callbacks
-	connection.connectionTopics = details.Topics
-
 	// Start the dispatch worker to process incoming messages sequentially
 	connection.startDispatchWorker()
 
@@ -396,6 +395,8 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 		ConnectTimeout:                10 * time.Second,
 		ReconnectBackoff:              mqttReconnectBackoff,
 		OnConnectionUp: func(cm *autopaho.ConnectionManager, connack *paho.Connack) {
+			// The connection can be up before Connect has its manager.
+			connection.connectionManager.Store(cm)
 			connCtx, cancel := context.WithCancel(managerCtx)
 			connDown = cancel
 			connection.logger.Info("MQTT connection established", "server", serverURL.String())
@@ -415,7 +416,7 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 			// Call onReady hooks
 			for _, hook := range connection.onReadyHooks {
 				go func(h func(cm *autopaho.ConnectionManager, topics TokenResponseTopics)) {
-					h(cm, connection.connectionTopics)
+					h(cm, details.Topics)
 				}(hook)
 			}
 
@@ -505,20 +506,21 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 
 	// Create and start the connection manager under its own context, a child
 	// of the long-lived one.
-	connection.connectionManager, err = autopaho.NewConnection(managerCtx, cfg)
+	cm, err := newConnectionManager(managerCtx, cfg)
 	if err != nil {
 		connection.logger.Error("failed to create MQTT connection", "error", err)
 		managerCancel()
 		connection.stopDispatchWorker()
 		return err
 	}
+	connection.connectionManager.Store(cm)
 
 	// Wait for the initial connection using waitCtx so the caller can interrupt
 	// this wait independently of the connection's lifecycle context.
 	awaitCtx, cancel := context.WithTimeout(waitCtx, 30*time.Second)
 	defer cancel()
 
-	err = connection.connectionManager.AwaitConnection(awaitCtx)
+	err = cm.AwaitConnection(awaitCtx)
 	if err != nil {
 		connection.logger.Error("failed to establish initial MQTT connection", "error", err)
 		connection.stopDispatchWorker()
@@ -549,7 +551,7 @@ func (connection *MQTTConnection) Reconnect(ctx context.Context, waitCtx context
 		connection.heartbeatsCancel()
 		connection.heartbeater.stop(details.Topics.Heartbeat, connection.publishToTopic)
 		connection.managerCancel()
-		err := connection.connectionManager.Disconnect(disconnectCtx)
+		err := connection.connectionManager.Load().Disconnect(disconnectCtx)
 		cancel()
 		if err != nil {
 			connection.logger.Error("failed to disconnect during reconnect", "error", err)
@@ -579,7 +581,7 @@ func (connection *MQTTConnection) Reconnect(ctx context.Context, waitCtx context
 // after that.
 func (connection *MQTTConnection) Disconnect(ctx context.Context, heartbeatTopic string) error {
 	if !connection.managerOpen() {
-		if connection.connectionManager != nil {
+		if connection.connectionManager.Load() != nil {
 			connection.logger.Debug("MQTT connection already closed")
 		}
 		return nil
@@ -593,7 +595,7 @@ func (connection *MQTTConnection) Disconnect(ctx context.Context, heartbeatTopic
 	}
 	// Disconnect first to stop receiving new messages, then stop the worker
 	connection.managerCancel()
-	err := connection.connectionManager.Disconnect(ctx)
+	err := connection.connectionManager.Load().Disconnect(ctx)
 	connection.stopDispatchWorker()
 	return err
 }
@@ -601,7 +603,7 @@ func (connection *MQTTConnection) Disconnect(ctx context.Context, heartbeatTopic
 // managerOpen reports whether there is a connection manager the agent has not
 // closed.
 func (connection *MQTTConnection) managerOpen() bool {
-	return connection.connectionManager != nil && connection.managerCtx.Err() == nil
+	return connection.connectionManager.Load() != nil && connection.managerCtx.Err() == nil
 }
 
 // requestGroupMemberships asks Fleet for the agent's group memberships on cm
@@ -652,7 +654,7 @@ func (connection *MQTTConnection) requestGroupMemberships(connCtx context.Contex
 }
 
 func (connection *MQTTConnection) subscribeToTopic(topic string) error {
-	_, err := connection.connectionManager.Subscribe(context.Background(), &paho.Subscribe{
+	_, err := connection.connectionManager.Load().Subscribe(context.Background(), &paho.Subscribe{
 		Subscriptions: []paho.SubscribeOptions{
 			{Topic: topic, QoS: 1},
 		},
@@ -661,7 +663,7 @@ func (connection *MQTTConnection) subscribeToTopic(topic string) error {
 }
 
 func (connection *MQTTConnection) unsubscribeFromTopic(topic string) error {
-	_, err := connection.connectionManager.Unsubscribe(context.Background(), &paho.Unsubscribe{
+	_, err := connection.connectionManager.Load().Unsubscribe(context.Background(), &paho.Unsubscribe{
 		Topics: []string{topic},
 	})
 	return err
@@ -669,7 +671,7 @@ func (connection *MQTTConnection) unsubscribeFromTopic(topic string) error {
 
 func (connection *MQTTConnection) publishToTopic(ctx context.Context, topic string, payload []byte) error {
 	connection.logger.Debug("publishing to topic", "topic", topic, "payload", string(payload))
-	_, err := connection.connectionManager.Publish(ctx, &paho.Publish{
+	_, err := connection.connectionManager.Load().Publish(ctx, &paho.Publish{
 		Topic:   topic,
 		Payload: payload,
 		QoS:     0,

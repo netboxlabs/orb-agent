@@ -396,7 +396,7 @@ func (fleetManager *FleetConfigManager) Start(ctx context.Context, cfg config.Co
 	fleetManager.connCtx, fleetManager.connCancel = context.WithCancel(context.Background())
 
 	// Register OnReadyHook before the retry loop so it fires on the initial
-	// connection (OnConnectionUp runs synchronously before Connect returns).
+	// connection, which can be up before Connect returns.
 	fleetManager.connection.AddOnReadyHook(func(cm *autopaho.ConnectionManager, topics fleet.TokenResponseTopics) {
 		if fleetManager.otlpBridge == nil {
 			fleetManager.logger.Error("OTLP bridge not initialized, cannot bind to MQTT")

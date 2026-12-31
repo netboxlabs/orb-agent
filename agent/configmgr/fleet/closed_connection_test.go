@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eclipse/paho.golang/autopaho"
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -214,6 +215,17 @@ func withGroupMembershipsRequestDelay(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { groupMembershipsRequestDelay = prev })
 }
 
+// withNewConnectionManager has the next connections start their managers through
+// around, which gets the call that starts one.
+func withNewConnectionManager(t *testing.T, around func(start func() (*autopaho.ConnectionManager, error)) (*autopaho.ConnectionManager, error)) {
+	t.Helper()
+	prev := newConnectionManager
+	newConnectionManager = func(ctx context.Context, cfg autopaho.ClientConfig) (*autopaho.ConnectionManager, error) {
+		return around(func() (*autopaho.ConnectionManager, error) { return prev(ctx, cfg) })
+	}
+	t.Cleanup(func() { newConnectionManager = prev })
+}
+
 // newBrokerConnection returns a connection to b whose ERROR records rec keeps.
 func newBrokerConnection(t *testing.T, b *testBroker) (*MQTTConnection, ConnectionDetails, *logRecorder) {
 	t.Helper()
@@ -249,6 +261,75 @@ func connectToBroker(t *testing.T, conn *MQTTConnection, b *testBroker, details 
 	})
 	connected := b.connections()
 	require.Eventually(t, func() bool { return b.publishes(testHeartbeatTopic, connected) > 0 }, 5*time.Second, 10*time.Millisecond, "no heartbeat on the connection")
+}
+
+// A connection can be up, and its first heartbeat due, before the call that
+// started its manager returns.
+func TestAConnectionUpBeforeItsManagerIsReturnedSendsHeartbeats(t *testing.T) {
+	withGroupMembershipsRequestDelay(t, 10*time.Millisecond)
+	b := startTestBroker(t)
+	conn, details, rec := newBrokerConnection(t, b)
+	withNewConnectionManager(t, func(start func() (*autopaho.ConnectionManager, error)) (*autopaho.ConnectionManager, error) {
+		cm, err := start()
+		assert.Eventually(t, func() bool { return b.publishes(testHeartbeatTopic, 1) > 0 }, 5*time.Second, time.Millisecond, "no heartbeat before the manager was returned")
+		return cm, err
+	})
+	connectToBroker(t, conn, b, details)
+
+	assert.Empty(t, rec.errorLines())
+}
+
+// The agent can connect again while a heartbeat of the last connection is still
+// on its way. That heartbeat fails, and does no more harm.
+func TestAHeartbeatOfTheLastConnectionFailsWhileTheAgentConnectsAgain(t *testing.T) {
+	withGroupMembershipsRequestDelay(t, 10*time.Millisecond)
+	b := startTestBroker(t)
+	conn, details, _ := newBrokerConnection(t, b)
+	connectToBroker(t, conn, b, details)
+	withNewConnectionManager(t, func(start func() (*autopaho.ConnectionManager, error)) (*autopaho.ConnectionManager, error) {
+		assert.Error(t, conn.publishToTopic(context.Background(), testHeartbeatTopic, []byte("late")))
+		return start()
+	})
+	connectToBroker(t, conn, b, details)
+
+	assert.Equal(t, 2, b.connections())
+}
+
+// A connection that did not come up while the agent waited for it keeps trying,
+// until the agent disconnects it or connects again.
+func TestAConnectionThatDidNotComeUpIsClosed(t *testing.T) {
+	tests := map[string]func(t *testing.T, conn *MQTTConnection, b *testBroker, details ConnectionDetails){
+		"by a disconnect": func(t *testing.T, conn *MQTTConnection, _ *testBroker, _ ConnectionDetails) {
+			assert.NoError(t, conn.Disconnect(context.Background(), ""))
+		},
+		"by the next connect": connectToBroker,
+	}
+	for name, closing := range tests {
+		t.Run(name, func(t *testing.T) {
+			withGroupMembershipsRequestDelay(t, 10*time.Millisecond)
+			b := startTestBroker(t)
+			conn, details, _ := newBrokerConnection(t, b)
+			var managers []*autopaho.ConnectionManager
+			withNewConnectionManager(t, func(start func() (*autopaho.ConnectionManager, error)) (*autopaho.ConnectionManager, error) {
+				cm, err := start()
+				managers = append(managers, cm)
+				return cm, err
+			})
+			unreachable := details
+			unreachable.MQTTURL = "mqtt://127.0.0.1:1"
+			gaveUp, cancel := context.WithCancel(context.Background())
+			cancel()
+			require.Error(t, conn.Connect(context.Background(), gaveUp, unreachable, map[string]backend.Backend{}, map[string]string{}, ""))
+
+			closing(t, conn, b, details)
+
+			select {
+			case <-managers[0].Done():
+			default:
+				assert.Fail(t, "the first connection still tries")
+			}
+		})
+	}
 }
 
 // A connection the agent has disconnected, after it gave up refreshing its
