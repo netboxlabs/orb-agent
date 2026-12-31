@@ -242,6 +242,25 @@ def test_subinterface_lands_on_same_member_as_parent():
     assert by_name["GigabitEthernet2/0/1"].device.name == "core-sw-2"
 
 
+@pytest.mark.parametrize("port", ["et-{}/0/1", "HundredGigE{}/6/0/1"])
+def test_lanes_of_a_split_port_land_on_the_member_of_the_port(port):
+    """Each lane goes where the port it was split from is, and so does what runs on it."""
+    data = _base_data(_two_member_payload())
+    info = data["interface"]["Vlan10"]
+    lane = ":0" if port.startswith("et-") else "/1"
+    names = [port.format(member) + suffix for member in (1, 2) for suffix in ("", lane, f"{lane}.100")]
+    data["interface"] = dict.fromkeys(names, info)
+
+    sent = {e.interface.name: e.interface for e in translate_data(data) if e.HasField("interface")}
+
+    assert {name: i.device.name for name, i in sent.items()} == {
+        name: f"core-sw-{1 if name in names[:3] else 2}" for name in names
+    }
+    for name in names[2::3]:
+        assert sent[name].parent.name == name.removesuffix(".100")
+        assert sent[name].parent.device.name == sent[name].device.name
+
+
 def test_member_devices_have_no_asset_tag():
     """Non-master members must NOT inherit defaults.device.asset_tag (high-precedence matcher collision)."""
     data = _base_data(_two_member_payload())

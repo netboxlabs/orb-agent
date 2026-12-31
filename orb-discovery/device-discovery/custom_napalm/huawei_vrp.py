@@ -326,8 +326,7 @@ def _separate_section(separator: str, content: str) -> list[str]:
 # Standalone VRP (no iStack) returns ``Error: ...`` or empty output for
 # ``display stack``; the impl logs DEBUG and returns None. CSS (Cluster
 # Switch System, the modular-chassis VRP equivalent) is out of scope for
-# this batch — CSS uses a different command (``display css status``) and
-# requires a 4-tuple branch in ``parse_member_id`` for interface routing.
+# this batch — CSS uses a different command (``display css status``).
 
 _VRP_STACK_ROW_RE = re.compile(
     r"""
@@ -857,8 +856,7 @@ class VRPDriver(_napalm_base.NetworkDriver):
         Standalone VRP and CSS-mode (cluster, not iStack) return None;
         multi-member iStacks emit the payload consumed by
         ``device_discovery.translate``'s VirtualChassis emission path.
-        CSS support is deferred to a follow-up batch (different command
-        + 4-tuple interface-routing branch).
+        CSS support is deferred to a follow-up batch (different command).
         """
         return _huawei_vrp_get_chassis_members_impl(self)
 
