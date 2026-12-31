@@ -1400,6 +1400,76 @@ def test_translate_interface_software_interface_is_virtual_despite_speed(
     assert interface.type == "virtual", f"{if_name} must not be typed from its speed"
 
 
+@pytest.mark.parametrize(
+    "if_name",
+    [
+        "Port-Channel1",
+        "PortChannel0001",
+        "Port-channel 1",
+        "Port-channel1A",  # the second aggregate LACP adds on Cisco IOS
+        "Po1A",
+        "lag10",
+        "LAG1",
+        "lag-12",
+        "lag 1/1",
+        "lagg0",
+        "Trk1",
+        "bond0",
+        "Eth-Trunk1",
+        "Bridge-Aggregation10",
+        "Route-Aggregation1",
+        "AggregatePort 1",
+        "Link Aggregate 1",
+        "Link-Aggregation 1",
+        "po1",
+        "ch1",
+        "sa1",
+        "Ag1",
+        "BUNDLE-1",
+    ],
+)
+def test_translate_interface_lag_name_is_lag_despite_speed(if_name, sample_device_info, sample_defaults):
+    """An aggregate is a LAG even when the device reports a speed for it."""
+    device = translate_device(sample_device_info, sample_defaults)
+
+    interface = translate_interface(device, if_name, {"is_enabled": True, "speed": 20000}, sample_defaults)
+
+    assert interface.type == "lag"
+
+
+@pytest.mark.parametrize(
+    "if_name",
+    [
+        "25-Trk1",  # port 25, a member of Trk1
+        "Eth-Trunk1-mpls",
+        "Port-channel1-mpls",
+        "ae1-mpls",
+        "Bundle-Ether1-mpls",
+        "Port-Channel1.100",  # a subinterface, when the device doesn't list the aggregate
+        "Port-channel1.100",
+        "ae1.100",
+        "Bundle-Ether1.100",
+        "bond0-backup",
+        "uplink-lag1",
+        "uplink-Po1",
+        "uplink-ae1",
+        "uplink-Bundle-Ether1",
+        "po1-uplink",
+        "Po1-uplink",
+        "epo1",
+        "CH1",  # only "ch1" is known as a LAG's name
+        "peerlink",  # a bond's name on Cumulus Linux, where the driver gives the type
+    ],
+)
+def test_translate_interface_name_like_a_lag_name_is_no_lag(if_name, sample_device_info, sample_defaults):
+    """A member port or a layer stacked on an aggregate can have the aggregate's name in its own."""
+    device = translate_device(sample_device_info, sample_defaults)
+
+    interface = translate_interface(device, if_name, {"is_enabled": True, "speed": 1000}, sample_defaults)
+
+    assert interface.type == "1000base-t"
+
+
 def test_translate_interface_physical_still_typed_from_its_name(
     sample_device_info, sample_defaults
 ):

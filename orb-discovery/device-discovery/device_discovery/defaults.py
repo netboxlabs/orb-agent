@@ -29,9 +29,15 @@ DEFAULT_INTERFACE_PATTERNS = [
     # Nokia SR OS
     InterfacePattern(match=r"^ethernet-\d+/\d+", type="1000base-t"),
     # LAG/Port-Channel (Cross-vendor)
-    InterfacePattern(match=r"^(Port-channel|port-channel|Po)\d+", type="lag"),
-    InterfacePattern(match=r"^ae\d+", type="lag"),
-    InterfacePattern(match=r"^Bundle-Ether\d+", type="lag"),
+    # These match whole names only: a member port or a layer stacked on a LAG
+    # can have the LAG's name in its own ("25-Trk1", "ae1-mpls").
+    InterfacePattern(match=r"^(Port-channel|port-channel|Po)\d+[A-Z]?$", type="lag"),
+    InterfacePattern(match=r"^ae\d+$", type="lag"),
+    InterfacePattern(match=r"^Bundle-Ether\d+$", type="lag"),
+    InterfacePattern(
+        match=r"(?i)^(port-?channel|lagg?|trk|bond|eth-trunk|aggregateport|link[ -]aggregat(e|ion))[ -]?\d+(/\d+)?$", type="lag"
+    ),
+    InterfacePattern(match=r"^(po|ch|sa|Ag|BUNDLE-|(Bridge|Route)-Aggregation)\d+$", type="lag"),
     # Loopback Interfaces (Virtual)
     InterfacePattern(match=r"^Loopback\d+", type="virtual"),
     InterfacePattern(match=r"^lo\d*$", type="virtual"),

@@ -1,0 +1,95 @@
+{
+  "lo": {
+    "is_up": true,
+    "is_enabled": true,
+    "description": "",
+    "last_flapped": -1.0,
+    "mtu": 65536,
+    "speed": -1.0,
+    "mac_address": "00:00:00:00:00:00"
+  },
+  "eth0": {
+    "is_up": true,
+    "is_enabled": true,
+    "description": "",
+    "last_flapped": -1.0,
+    "mtu": 1500,
+    "speed": -1.0,
+    "mac_address": "00:00:5E:00:53:01"
+  },
+  "swp1": {
+    "is_up": true,
+    "is_enabled": true,
+    "description": "",
+    "last_flapped": -1.0,
+    "mtu": 9216,
+    "speed": -1.0,
+    "mac_address": "00:00:5E:00:53:02"
+  },
+  "swp2": {
+    "is_up": true,
+    "is_enabled": true,
+    "description": "",
+    "last_flapped": -1.0,
+    "mtu": 9216,
+    "speed": -1.0,
+    "mac_address": "00:00:5E:00:53:03"
+  },
+  "mgmt": {
+    "is_up": true,
+    "is_enabled": true,
+    "description": "",
+    "last_flapped": -1.0,
+    "mtu": 65536,
+    "speed": -1.0,
+    "mac_address": "00:00:5E:00:53:04"
+  },
+  "bridge": {
+    "is_up": true,
+    "is_enabled": true,
+    "description": "",
+    "last_flapped": -1.0,
+    "mtu": 9216,
+    "speed": -1.0,
+    "mac_address": "00:00:5E:00:53:02"
+  },
+  "peerlink": {
+    "is_up": true,
+    "is_enabled": true,
+    "description": "",
+    "last_flapped": -1.0,
+    "mtu": 9216,
+    "speed": -1.0,
+    "mac_address": "00:00:5E:00:53:02",
+    "type": "lag"
+  },
+  "peerlink.4094": {
+    "is_up": true,
+    "is_enabled": true,
+    "description": "",
+    "last_flapped": -1.0,
+    "mtu": 9216,
+    "speed": -1.0,
+    "mac_address": "00:00:5E:00:53:02"
+  },
+  "server1": {
+    "is_up": false,
+    "is_enabled": true,
+    "description": "",
+    "last_flapped": -1.0,
+    "mtu": 9216,
+    "speed": -1.0,
+    "mac_address": "00:00:5E:00:53:05",
+    "type": "lag"
+  },
+  "server2": {
+    "is_up": false,
+    "is_enabled": false,
+    "description": "",
+    "last_flapped": -1.0,
+    "mtu": 9216,
+    "speed": -1.0,
+    "mac_address": "00:00:5E:00:53:06",
+    "type": "lag"
+  }
+}

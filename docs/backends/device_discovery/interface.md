@@ -16,7 +16,7 @@ Interface types are determined using the following priority order (first match w
    - User patterns ALWAYS take priority over built-in patterns, even if the built-in pattern would be more specific
 
 **3. Driver-Reported Type**
-   - Some backend drivers report the interface type directly from device state (rather than inferring it from the name), which is more reliable on platforms whose interface names do not encode the type — e.g. Ciena SAOS (LAGs) and MikroTik RouterOS
+   - Some backend drivers report the interface type directly from device state (rather than inferring it from the name), which is more reliable on platforms whose interface names do not encode the type — e.g. Ciena SAOS (LAGs), Cumulus Linux (bonds) and MikroTik RouterOS
    - When a driver reports a type, it is honored over the built-in patterns, speed, and default below — but a user pattern (tier 2) still wins, so you retain an explicit override
    - The reported value must be a valid NetBox interface type; an invalid value is ignored (a warning is logged) and matching falls through to the tiers below
    - Drivers that do not report a type skip this tier entirely (no change to behavior)
@@ -153,8 +153,13 @@ When no user patterns are configured (or none match), the system automatically a
 - `eth*`, `ens*`, `enp*`, `swp*` → `1000base-t`
 
 **LAG Interfaces:**
-- `Port-channel*` → `lag` (Cisco)
-- `Bundle-Ether*` → `lag` (Cisco IOS-XR)
+These patterns match the whole name, so a layer on top of a LAG, such as `ae1-mpls`, is not typed `lag`.
+
+- `Port-Channel`, `PortChannel`, `LAG`, `LAGG`, `Trk`, `Bond`, `Eth-Trunk`, `AggregatePort`, `Link Aggregate` or `Link-Aggregation`, in any letter case, and a number, with or without a space or hyphen between them → `lag`: `Port-Channel1`, `Port-channel 1`, `lag10`, `lag 1/1`, `bond0`
+- `Po`, `po`, `ae`, `Bundle-Ether`, `BUNDLE-`, `Bridge-Aggregation`, `Route-Aggregation`, `ch`, `sa` or `Ag`, and a number → `lag`: `Po1`, `ae0`, `Bundle-Ether100`, `Bridge-Aggregation1`
+- `Port-channel` or `Po`, a number and a letter → `lag`: `Port-channel1A`, `Po1A`
+
+> **A LAG that has a cable in NetBox.** NetBox refuses the type `lag` for an interface with a cable. Earlier releases gave some aggregates, such as `bond0`, another type. If you connected a cable to one, delete that cable, or keep the other type with a pattern in [`interface_patterns`](#user-defined-interface-patterns). Until then NetBox refuses the aggregate, and with it its subinterfaces, its IP addresses and, where the agent sends [LAG membership](./README.md#lag-membership), its member ports. If the agent polls the device at one of those addresses, NetBox refuses changes to the device itself too, such as a new platform. Everything else is still updated.
 
 ## Speed-Based Detection
 

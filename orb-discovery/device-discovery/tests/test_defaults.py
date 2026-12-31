@@ -49,7 +49,7 @@ def test_builtin_lag_patterns():
     """Test built-in LAG/Port-channel patterns."""
     assert match_interface_type("Port-channel1", DEFAULT_INTERFACE_PATTERNS) == "lag"
     assert match_interface_type("port-channel10", DEFAULT_INTERFACE_PATTERNS) == "lag"
-    assert match_interface_type("Po1", DEFAULT_INTERFACE_PATTERNS) == "lag"
+    assert match_interface_type("Po10", DEFAULT_INTERFACE_PATTERNS) == "lag"
     assert match_interface_type("Bundle-Ether100", DEFAULT_INTERFACE_PATTERNS) == "lag"
 
 
