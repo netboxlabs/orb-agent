@@ -48,6 +48,14 @@ func TestPortNamesMatch(t *testing.T) {
 		{"1", "Ethernet1", false},
 		{"1", "1", true},
 		{"Eth1", "Ethernet2", false},
+		// A name that Linux gives a port is short for no other, and none is short for it.
+		{"eth0", "Ethernet0", false},
+		{"Eth12", "Ethernet12", false},
+		{"e0", "eth0", false},
+		{"eth0", " ETH0", true},
+		{"Et0", "Ethernet0", true},
+		{"Eth1/1", "Ethernet1/1", true},
+		{"eth0.100", "Ethernet0.100", true},
 		{"Ethernet", "Eth", false},
 		{"", "", false},
 		// Only ASCII letters have a case; every other byte must be equal.
@@ -71,13 +79,13 @@ func TestNameFitRanksInterfaces(t *testing.T) {
 		others []string
 	}
 	groups := [][]names{ // the best first
-		{{"Ethernet5", []string{"Ethernet5"}}, {" ETHERNET5", []string{"Eth5"}}, {"Ethernet5", []string{""}}, {"Ethernet5", nil}},
-		{{"Ethernet5", []string{"etp1"}}, {"Ethernet5", []string{"Eth5", "etp1"}}},
-		{{"Eth5", []string{"Ethernet5"}}, {"", []string{"ethernet5 "}}, {"", []string{"Ethernet5", "Eth5"}}},
+		{{"Ethernet5", []string{"Ethernet5"}}, {" ETHERNET5", []string{"Et5"}}, {"Ethernet5", []string{""}}, {"Ethernet5", nil}},
+		{{"Ethernet5", []string{"etp1"}}, {"Ethernet5", []string{"Et5", "etp1"}}},
+		{{"Et5", []string{"Ethernet5"}}, {"", []string{"ethernet5 "}}, {"", []string{"Ethernet5", "Et5"}}},
 		{{"etp1", []string{"Ethernet5"}}, {"", []string{"Ethernet5", "etp1"}}},
-		{{"Eth5", []string{"eth5"}}, {"", []string{"Eth5"}}, {"E5", nil}},
-		{{"Eth5", []string{"etp1"}}, {"etp1", []string{"Eth5"}}},
-		{{"etp1", []string{"etp2"}}, {"", []string{""}}, {"", nil}},
+		{{"Et5", []string{"et5"}}, {"", []string{"Et5"}}, {"E5", nil}},
+		{{"Et5", []string{"etp1"}}, {"etp1", []string{"Et5"}}},
+		{{"etp1", []string{"etp2"}}, {"eth5", nil}, {"", []string{""}}, {"", nil}},
 	}
 	above := math.MaxInt
 	for at, group := range groups {

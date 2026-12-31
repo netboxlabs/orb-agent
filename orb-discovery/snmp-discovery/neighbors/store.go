@@ -191,7 +191,8 @@ const (
 	chassisIDIndex     indexKind = iota // the record's own chassis ID, by value
 	chassisMACIndex                     // the record's own chassis ID, as a MAC
 	chassisAnyMACIndex                  // the record's own chassis ID, as the MAC it could be
-	macIndex                            // the MAC of one of its interfaces
+	macIndex                            // the MAC of one of its interfaces, as deviceMAC gives it
+	unsentMACIndex                      // one of its unsentMACs
 	nameIndex                           // one of its names, whole
 	nameCutIndex                        // one of its names, cut before a dot
 	interfaceIndex                      // one of its interfaces
@@ -223,9 +224,12 @@ func lookupsOf(rec *Record) []lookup {
 	}
 	for _, f := range rec.Interfaces {
 		ls = append(ls, lookup{kind: interfaceIndex, text: f.Device, name: f.Name}, lookup{kind: deviceIndex, text: f.Device})
-		if mac := macOf(f); mac != "" {
+		if mac := deviceMAC(f); mac != "" {
 			ls = append(ls, lookup{kind: macIndex, text: mac})
 		}
+	}
+	for _, mac := range unsentMACs(rec) {
+		ls = append(ls, lookup{kind: unsentMACIndex, text: mac})
 	}
 	// Rows on no port are filed too: they still say which port was heard.
 	for _, rows := range [2][]Neighbor{rec.Neighbors, rec.Unplaced} {
@@ -315,10 +319,17 @@ func (s *Store) keysWithChassisID(id ID) []string {
 	})
 }
 
-// keysWithMAC returns the records that have an interface with this MAC.
+// keysWithMAC returns the records that have an interface with this MAC, as deviceMAC gives it.
 func (s *Store) keysWithMAC(mac string) []string {
 	return s.keysWhere([]lookup{{kind: macIndex, text: mac}}, func(r *Record) bool {
-		return slices.ContainsFunc(r.Interfaces, func(i Interface) bool { return macOf(i) == mac })
+		return slices.ContainsFunc(r.Interfaces, func(i Interface) bool { return deviceMAC(i) == mac })
+	})
+}
+
+// keysWithUnsentMAC returns the records that have this MAC among their unsentMACs.
+func (s *Store) keysWithUnsentMAC(mac string) []string {
+	return s.keysWhere([]lookup{{kind: unsentMACIndex, text: mac}}, func(r *Record) bool {
+		return slices.Contains(unsentMACs(r), mac)
 	})
 }
 

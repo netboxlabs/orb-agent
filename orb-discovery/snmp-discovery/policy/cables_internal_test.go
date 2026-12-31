@@ -2957,10 +2957,51 @@ func TestBuildNeighborRecord(t *testing.T) {
 		assert.Equal(t, want, rec)
 	})
 
+	// A port that is not sent is there with all that names it, on the first device, and
+	// no cable ends on it. Of any other interface that is not sent only the MAC is there,
+	// so what is heard on one is on no port.
+	t.Run("a port and its sub-interface not sent", func(t *testing.T) {
+		entities, read, want := stackRead()
+		id := neighbors.ID{Subtype: neighbors.PortSubtypeLocal, Value: "2"}
+		delete(read.data.LocPorts, 1) // it is still placed, by its number
+		want.Interfaces[0].PortID = nil
+		read.data.LocPorts[2] = id
+		read.data.LocPorts[3] = neighbors.ID{Subtype: neighbors.PortSubtypeInterfaceName, Value: "Ethernet2.10"}
+		read.data.Interfaces[2] = neighbors.WalkedInterface{Descr: "port 2", Name: "Ethernet2", MAC: "00005e005312"}
+		read.data.Interfaces[3] = neighbors.WalkedInterface{Name: "Ethernet2.10", MAC: "00005e005313"}
+		read.data.Rem = append(read.data.Rem,
+			neighbors.RemRow{Index: "0.2.1", PortNum: 2, HasPortNum: true, SysName: "sw-e"},
+			neighbors.RemRow{Index: "0.3.1", PortNum: 3, HasPortNum: true, SysName: "sw-f"})
+		read.numberIsIfIndex = true
+		want.Interfaces = append(want.Interfaces[:1], neighbors.Interface{
+			Device: "tag:A1", Name: "Ethernet2", AltNames: []string{"port 2"}, IfName: "Ethernet2", Type: "1000base-t", MAC: "00005e005312", PortID: &id, HearsOnly: true, Unsent: true,
+		})
+		want.UnsentMACs = []string{"00005e005313"}
+		want.Neighbors = append(want.Neighbors, neighbors.Neighbor{LocalPort: "Ethernet2", LocalDevice: "tag:A1", SystemName: "sw-e"})
+		want.Unplaced = append(want.Unplaced, neighbors.Neighbor{SystemName: "sw-f"})
+
+		rec, noCable, ok := buildNeighborRecord(entities[:3], read)
+		require.True(t, ok)
+		assert.Empty(t, noCable)
+		assert.Equal(t, want, rec)
+	})
+
+	t.Run("a port ID given twice", func(t *testing.T) {
+		entities, read, _ := stackRead()
+		id := read.data.LocPorts[1]
+		read.data.LocPorts[4] = id
+
+		rec, _, ok := buildNeighborRecord(entities, read)
+		require.True(t, ok)
+		assert.Equal(t, []neighbors.ID{id, id}, rec.SharedPortIDs)
+		assert.Nil(t, rec.Interfaces[0].PortID)
+	})
+
 	// The neighbor pass decides, not what the device pass left in the data: a
 	// mapping may walk LLDP columns there while the pass itself failed.
 	t.Run("not read", func(t *testing.T) {
 		entities, read, _ := stackRead()
+		read.data.LocPorts[4] = read.data.LocPorts[1]
 		read.lldpRead = false
 		require.NotEmpty(t, read.data.Rem)
 		require.NotEmpty(t, read.data.LocPorts)
@@ -2972,6 +3013,7 @@ func TestBuildNeighborRecord(t *testing.T) {
 		assert.Nil(t, rec.ChassisID)
 		assert.Empty(t, rec.Neighbors)
 		assert.Empty(t, rec.Unplaced)
+		assert.Empty(t, rec.SharedPortIDs)
 		assert.Equal(t, []string{"sw-a"}, rec.Names)
 		require.Len(t, rec.Interfaces, 3, "its ports can still be a far end")
 		for _, f := range rec.Interfaces {
@@ -3124,6 +3166,254 @@ func TestAnExcludedVirtualInterfaceSharingAMACLeavesThePortPlaced(t *testing.T) 
 	cables := cablesIn(lab.client.recorded()...)
 	require.Len(t, cables, 1)
 	assert.ElementsMatch(t, []string{"sw-a/Ethernet2", "sw-b/Ethernet7"}, endNames(t, cables[0]))
+}
+
+// A MAC that an excluded port shares with a sent port, as a bridge does with its port on
+// some systems, leaves the sent port its cable: a port found by its MAC needs the far
+// end's word, and that is heard on one of the two.
+func TestAMACOfAnExcludedPortAndASentPortIsTheSentPorts(t *testing.T) {
+	byMAC := lldpHeard{chassis: lldpID{value: chassisB}, port: lldpID{subtype: neighbors.PortSubtypeMAC, value: rawMAC(macB7)}, sysName: "sw-b"}
+	back := []lldpHeard{heard("sw-a", chassisA, "Ethernet1")}
+	for _, tt := range []struct {
+		name           string
+		sent, excluded []lldpHeard // what the two ports of sw-b hear
+		cable          bool
+	}{
+		{name: "the sent port hears sw-a", sent: back, cable: true},
+		{name: "the excluded port hears sw-a", excluded: back},
+		{name: "none hears sw-a"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			lab := newCableLab(t, cablePolicyExcluding(t, "^br0$"), map[string]map[string]snmp.PDU{
+				hostA: swA(ethernet1(byMAC)),
+				hostB: swB(
+					lldpPort{ifIndex: 7, name: "Ethernet7", mac: macB7, hears: tt.sent},
+					lldpPort{ifIndex: 8, name: "br0", mac: macB7, hears: tt.excluded},
+				),
+			})
+			lab.read(0)
+			lab.read(1)
+			lab.pause()
+
+			cables := cablesIn(lab.client.recorded()...)
+			if !tt.cable {
+				assert.Empty(t, cables)
+				return
+			}
+			require.NotEmpty(t, cables)
+			assert.ElementsMatch(t, []string{"sw-a/Ethernet1", "sw-b/Ethernet7"}, endNames(t, cables[0]))
+		})
+	}
+}
+
+// A device that does not serve LLDP-MIB is known by the MAC of one of its ports. That of
+// one an exclude pattern drops can be its own, as a management port's is, or that of a
+// guest behind it, so the device's system name has to come with it.
+func TestAChassisIDThatIsTheMACOfAnExcludedInterface(t *testing.T) {
+	const macB0 = "00:00:5e:00:53:20"
+	for _, tt := range []struct {
+		name, sysName string
+		excluded      bool
+		ifType        int    // 0 for that of a port
+		reason        string // "" for a cable
+	}{
+		{name: "sent, with the device's name", sysName: "sw-b"},
+		{name: "sent, without a name"},
+		{name: "excluded, with the device's name", sysName: "sw-b", excluded: true},
+		{name: "excluded, without a name", excluded: true, reason: "device_not_found"},
+		{name: "excluded, with another name", sysName: "guest", excluded: true, reason: "device_not_found"},
+		{name: "a VLAN interface, excluded, with the device's name", sysName: "sw-b", excluded: true, ifType: 53},
+		{name: "a VLAN interface, excluded, without a name", excluded: true, ifType: 53, reason: "device_not_found"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pattern := "^none$"
+			if tt.excluded {
+				pattern = "^if1$"
+			}
+			far := lldpAgent("sw-b", "", lldpPort{ifIndex: 1, name: "if1", mac: macB0}, lldpPort{ifIndex: 7, name: "Ethernet7", mac: macB7})
+			if tt.ifType != 0 {
+				far[".1.3.6.1.2.1.2.2.1.3.1"] = snmp.PDU{Type: gosnmp.Integer, Value: tt.ifType}
+			}
+			lab := newCableLab(t, cablePolicyExcluding(t, pattern), map[string]map[string]snmp.PDU{
+				hostA: swA(ethernet1(heard(tt.sysName, macB0, "Ethernet7"))),
+				hostB: far,
+			})
+			lab.read(0)
+			lab.read(1)
+			lab.pause()
+
+			cables := cablesIn(lab.client.recorded()...)
+			if tt.reason != "" {
+				assert.Empty(t, cables)
+				assert.Equal(t, map[string]string{hostA + "/Ethernet1": tt.reason}, noCableReasons(t, lab.logs))
+				return
+			}
+			require.Len(t, cables, 1)
+			assert.ElementsMatch(t, []string{"sw-a/Ethernet1", "sw-b/Ethernet7"}, endNames(t, cables[0]))
+		})
+	}
+}
+
+// An LLDP port that the read cannot place says nothing against the port its ID names, but
+// one of two that lead to one interface does: "PortE2", which IF-MIB lacks, is not "Port2".
+func TestAPortIDOfAnLLDPPortThatIsNotPlaced(t *testing.T) {
+	const ifType = ".1.3.6.1.2.1.2.2.1.3."
+	notInIFMIB := []string{".1.3.6.1.2.1.2.2.1.2.3", ifType + "3", ".1.3.6.1.2.1.31.1.1.1.1.3"}
+	notInLLDP := []string{oidLLDPLocal + "7.1.2.3", oidLLDPLocal + "7.1.3.3"}
+	for _, tt := range []struct {
+		name    string
+		heard   []string // the port IDs of sw-b that sw-a hears
+		other   string   // what sw-b has beside Port2
+		missing []string // rows of it that sw-b does not serve
+		ifType  int      // its type, 0 for that of a port
+		reason  string   // "" for a cable to Port2
+	}{
+		{name: "like the name of a port", heard: []string{"PortE2"}, other: "PortE2", missing: notInIFMIB, reason: "port_not_found"},
+		{name: "the name that another is like", heard: []string{"Port2"}, other: "PortE2", missing: notInIFMIB},
+		{name: "both", heard: []string{"Port2", "PortE2"}, other: "PortE2", missing: notInIFMIB, reason: "port_ambiguous"},
+		{name: "of a sub-interface that is excluded", heard: []string{"Port2", "Port2.10"}, other: "Port2.10"},
+		{name: "the name of a VLAN interface too", heard: []string{"Port2"}, other: "Port2", missing: notInLLDP, ifType: 53},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			far := swB(lldpPort{ifIndex: 2, name: "Port2", mac: macB7}, lldpPort{ifIndex: 3, name: tt.other})
+			if tt.ifType != 0 {
+				far[ifType+"3"] = snmp.PDU{Type: gosnmp.Integer, Value: tt.ifType}
+			}
+			for _, oid := range tt.missing {
+				require.Contains(t, far, oid)
+				delete(far, oid)
+			}
+			rows := make([]lldpHeard, 0, len(tt.heard))
+			for _, id := range tt.heard {
+				rows = append(rows, heard("sw-b", chassisB, id))
+			}
+			lab := newCableLab(t, cablePolicyExcluding(t, `\.10$`), map[string]map[string]snmp.PDU{hostA: swA(ethernet1(rows...)), hostB: far})
+			lab.read(0)
+			lab.read(1)
+			lab.pause()
+
+			cables := cablesIn(lab.client.recorded()...)
+			if tt.reason != "" {
+				assert.Empty(t, cables)
+				assert.Equal(t, map[string]string{hostA + "/Ethernet1": tt.reason}, noCableReasons(t, lab.logs))
+				return
+			}
+			require.Len(t, cables, 1, "%v", noCableReasons(t, lab.logs))
+			assert.ElementsMatch(t, []string{"sw-a/Ethernet1", "sw-b/Port2"}, endNames(t, cables[0]))
+		})
+	}
+}
+
+// A device can give an LLDP port an ID that is the name of another of its ports, such as
+// its ifIndex. When nothing tells which interface that LLDP port is, a neighbor that
+// hears the ID gets no cable to the port with the name.
+func TestAPortIDThatIsAnotherPortsNameIsNotTakenForIt(t *testing.T) {
+	number := func(n int) lldpID {
+		return lldpID{subtype: neighbors.PortSubtypeLocal, value: strconv.Itoa(n)}
+	}
+	for _, excluded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("excluded: %t", excluded), func(t *testing.T) {
+			pattern := "^none$"
+			if excluded {
+				pattern = "^Ethernet2$"
+			}
+			lab := newCableLab(t, cablePolicyExcluding(t, pattern), map[string]map[string]snmp.PDU{
+				hostA: swA(ethernet1(lldpHeard{chassis: lldpID{value: chassisB}, port: number(2), sysName: "sw-b"})),
+				hostB: swB(
+					lldpPort{ifIndex: 2, name: "Ethernet2", mac: macB7, portID: number(2), hears: []lldpHeard{heard("sw-a", chassisA, "Ethernet1")}},
+					lldpPort{ifIndex: 5, name: "2", mac: "00:00:5e:00:53:25"},
+				),
+			})
+			lab.read(0)
+			lab.read(1)
+			lab.pause()
+
+			assert.Empty(t, cablesIn(lab.client.recorded()...))
+			assert.Equal(t, map[string]string{hostA + "/Ethernet1": "port_not_found", hostB + "/": "local_port_not_sent"}, noCableReasons(t, lab.logs))
+		})
+	}
+}
+
+// A port ID can name a port that no cable goes to: one an exclude pattern drops, or one
+// the device lists over LLDP only, as some do their management port. No cable goes to a
+// port with a name like it instead.
+func TestAPortThatIsNotSentIsNotTakenForOneWithANameLikeIt(t *testing.T) {
+	const macB8 = "00:00:5e:00:53:28"
+	unlisted := func(rows map[string]snmp.PDU, ifIndex int) map[string]snmp.PDU {
+		maps.DeleteFunc(rows, func(oid string, _ snmp.PDU) bool {
+			return strings.HasSuffix(oid, "."+strconv.Itoa(ifIndex)) && (strings.HasPrefix(oid, ".1.3.6.1.2.1.2.2.1.") || strings.HasPrefix(oid, ".1.3.6.1.2.1.31.1.1.1."))
+		})
+		return rows
+	}
+	for _, tt := range []struct {
+		name          string
+		port, another string // of sw-b; sw-a hears the first
+		excluded      bool
+		unlisted      bool
+		label         string // the LLDP port ID of the other one, its name when empty
+	}{
+		{name: "both sent", port: "PortE7", another: "Port7"},
+		{name: "excluded", port: "PortE7", another: "Port7", excluded: true},
+		{name: "excluded, and its name is the short one", port: "Port7", another: "PortE7", excluded: true},
+		{name: "excluded, and the other port has a label", port: "PortE7", another: "Port7", excluded: true, label: "uplink"},
+		{name: "a management port, both sent", port: "eth0", another: "Ethernet0"},
+		{name: "a management port, excluded", port: "eth0", another: "Ethernet0", excluded: true},
+		{name: "a management port, unlisted", port: "eth0", another: "Ethernet0", unlisted: true},
+		{name: "a management port, unlisted, and the other port has a label", port: "eth0", another: "Ethernet0", unlisted: true, label: "uplink"},
+		{name: "beside a management port, unlisted", port: "Ethernet0", another: "eth0", unlisted: true},
+	} {
+		for _, lldp := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, sw-b gives LLDP-MIB: %t", tt.name, lldp), func(t *testing.T) {
+				chassis, seenAs := chassisB, chassisB
+				if !lldp {
+					chassis, seenAs = "", macB8 // the MAC of a port it sends
+				}
+				other := lldpPort{ifIndex: 8, name: tt.another, mac: macB8}
+				if tt.label != "" {
+					other.portID = lldpID{subtype: neighbors.PortSubtypeLocal, value: tt.label}
+				}
+				b := lldpAgent("sw-b", chassis, lldpPort{ifIndex: 7, name: tt.port, mac: macB7, hears: []lldpHeard{heard("sw-a", chassisA, "Ethernet1")}}, other)
+				if tt.unlisted {
+					b = unlisted(b, 7)
+				}
+				pattern := "^none$"
+				if tt.excluded {
+					pattern = "^" + tt.port + "$"
+				}
+				lab := newCableLab(t, cablePolicyExcluding(t, pattern), map[string]map[string]snmp.PDU{
+					hostA: swA(ethernet1(heard("sw-b", seenAs, tt.port))),
+					hostB: b,
+				})
+				lab.read(0)
+				lab.read(1)
+				lab.pause()
+
+				cables, reasons := cablesIn(lab.client.recorded()...), noCableReasons(t, lab.logs)
+				if !tt.excluded && !tt.unlisted {
+					require.NotEmpty(t, cables)
+					assert.ElementsMatch(t, []string{"sw-a/Ethernet1", "sw-b/" + tt.port}, endNames(t, cables[0]))
+					return
+				}
+				assert.Empty(t, cables)
+				want := map[string]string{hostA + "/Ethernet1": "port_not_found"}
+				switch {
+				case !lldp:
+				case tt.excluded:
+					want[hostB+"/"+tt.port] = "local_port_not_sent"
+				default:
+					want[hostB+"/"] = "local_port_not_sent"
+				}
+				assert.Equal(t, want, reasons)
+			})
+		}
+	}
+}
+
+// A device that sends none of its interfaces has nothing to end a cable on.
+func TestAReadThatSendsNoInterfaceGivesNoRecord(t *testing.T) {
+	entities, read, _ := stackRead()
+	_, _, ok := buildNeighborRecord(entities[:2], read)
+	assert.False(t, ok)
 }
 
 const (

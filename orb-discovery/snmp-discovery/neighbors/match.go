@@ -24,7 +24,7 @@ const (
 	// WhyFarDeviceNotRead is a far device whose neighbors were not read.
 	WhyFarDeviceNotRead = "far_device_not_read"
 	// WhyFarDeviceUnplaced is a far device with neighbors it could not place
-	// on a port it sent that can carry a cable.
+	// on a port of its own.
 	WhyFarDeviceUnplaced = "far_device_unplaced"
 )
 
@@ -32,7 +32,7 @@ const (
 const (
 	// ReasonSeveralNeighbors is a port that reports more than one neighbor.
 	ReasonSeveralNeighbors = "several_neighbors"
-	// ReasonLocalPortNotSent is a neighbor heard on a port that leads to no port sent.
+	// ReasonLocalPortNotSent is a neighbor heard on a port no cable goes to, or on none.
 	ReasonLocalPortNotSent = "local_port_not_sent"
 	// ReasonDeviceNotFound is a neighbor no stored device answers to.
 	ReasonDeviceNotFound = "device_not_found"
@@ -159,7 +159,7 @@ func joinRows(rows []rowAt, equal bool, start func(first Neighbor) *neighbor) []
 		}
 		return i
 	}
-	var x chassisIndex
+	x := idIndex{macSubtype: ChassisSubtypeMAC}
 	byEqual := map[noIDRow]*equalRows{}
 	for i, r := range rows {
 		root[i] = i
@@ -235,20 +235,21 @@ func (b *equalRows) take(key string) (int, bool) {
 	return b.at[b.next-1], true
 }
 
-// chassisIndex finds the rows whose chassis ID SameID calls the same as a
-// row's. No one key does: (7,"x") and (8,"x") are each the same as (0,"x"), not
-// as each other. Two IDs that are not None are the same when their values are
+// idIndex finds the IDs that SameID calls the same as one, such as the chassis
+// IDs of rows. No one key does: (7,"x") and (8,"x") are each the same as (0,"x"),
+// not as each other. Two IDs that are not None are the same when their values are
 // equal and their subtypes are equal or one is 0, or when both are the same
-// MAC. The rows filed under one key are the same, so each key keeps its first.
-type chassisIndex struct {
-	exact map[ID]int             // by subtype and value
-	value map[string]map[int]int // by value, then subtype: what an ID without a subtype finds
-	bare  map[string]int         // by value, without a subtype: what an ID with one finds
-	mac   map[string]int         // by MAC
+// MAC. The IDs filed under one key are the same, so each key keeps its first.
+type idIndex struct {
+	macSubtype int                    // as in SameID
+	exact      map[ID]int             // by subtype and value
+	value      map[string]map[int]int // by value, then subtype: what an ID without a subtype finds
+	bare       map[string]int         // by value, without a subtype: what an ID with one finds
+	mac        map[string]int         // by MAC
 }
 
-func (x *chassisIndex) file(id ID, at int) {
-	if id.None(ChassisSubtypeMAC) {
+func (x *idIndex) file(id ID, at int) {
+	if id.None(x.macSubtype) {
 		return
 	}
 	if x.exact == nil {
@@ -262,13 +263,13 @@ func (x *chassisIndex) file(id ID, at int) {
 	if id.Subtype == 0 {
 		fileFirst(x.bare, id.Value, at)
 	}
-	if mac, ok := id.MAC(ChassisSubtypeMAC); ok {
+	if mac, ok := id.MAC(x.macSubtype); ok {
 		fileFirst(x.mac, mac, at)
 	}
 }
 
-func (x *chassisIndex) same(id ID) []int {
-	if id.None(ChassisSubtypeMAC) {
+func (x *idIndex) same(id ID) []int {
+	if id.None(x.macSubtype) {
 		return nil
 	}
 	var found []int
@@ -285,7 +286,7 @@ func (x *chassisIndex) same(id ID) []int {
 		look(lookUp(x.exact, id))
 		look(lookUp(x.bare, id.Value))
 	}
-	if mac, isMAC := id.MAC(ChassisSubtypeMAC); isMAC {
+	if mac, isMAC := id.MAC(x.macSubtype); isMAC {
 		look(lookUp(x.mac, mac))
 	}
 	return found
@@ -414,6 +415,7 @@ type matcher struct {
 	hearOnly   map[port]bool
 	finds      map[ID]*chassisFind
 	filed      map[*Record]map[ifLookup][]int
+	shared     map[*Record]*idIndex // of its SharedPortIDs
 	walks      map[*Record]*unitWalk
 	descs      map[*Record]map[string]*descFind // by text
 	descSets   map[*Record]map[string]*descFind // by the interfaces a text names, so texts naming the same share one
@@ -451,6 +453,7 @@ func newMatcher(s *Store) *matcher {
 		hearOnly:   map[port]bool{},
 		finds:      map[ID]*chassisFind{},
 		filed:      map[*Record]map[ifLookup][]int{},
+		shared:     map[*Record]*idIndex{},
 		walks:      map[*Record]*unitWalk{},
 		descs:      map[*Record]map[string]*descFind{},
 		descSets:   map[*Record]map[string]*descFind{},
@@ -1154,6 +1157,27 @@ func macOf(f Interface) string {
 	return f.MAC
 }
 
+// deviceMAC returns the MAC of an interface that tells which device it is on, "" when
+// it has none. One the read does not send may have the MAC of another device, as a
+// host's port for a guest does.
+func deviceMAC(f Interface) string {
+	if f.Unsent {
+		return ""
+	}
+	return macOf(f)
+}
+
+// unsentMACs returns the MACs of the interfaces of a device that its read does not send.
+func unsentMACs(rec *Record) []string {
+	macs := slices.Clone(rec.UnsentMACs)
+	for _, f := range rec.Interfaces {
+		if mac := macOf(f); f.Unsent && mac != "" {
+			macs = append(macs, mac)
+		}
+	}
+	return macs
+}
+
 // ifLookup is one thing an interface of a record is filed under in the
 // record's interface index.
 type ifLookup struct {
@@ -1167,7 +1191,8 @@ type ifKind uint8
 
 const (
 	ifNameKey   ifKind = iota // its name or an alias, by nameKey
-	ifMAC                     // its MAC
+	ifMAC                     // its MAC, for one the read sends
+	ifUnsentMAC               // its MAC, for one it does not send
 	ifPortID                  // the port ID its device gave, by value
 	ifPortIDMAC               // the port ID its device gave, as a MAC
 	ifPort                    // its device and name
@@ -1178,11 +1203,7 @@ const (
 // match: a port is looked up in a record with thousands of them many times.
 // The index only narrows the search: keep decides.
 func (m *matcher) interfaces(rec *Record, ls []ifLookup, keep func(Interface) bool) []int {
-	filed := m.filed[rec]
-	if filed == nil {
-		filed = fileInterfaces(rec)
-		m.filed[rec] = filed
-	}
+	filed := m.filedIn(rec)
 	var found []int
 	for _, l := range ls {
 		found = append(found, filed[l]...)
@@ -1192,6 +1213,15 @@ func (m *matcher) interfaces(rec *Record, ls []ifLookup, keep func(Interface) bo
 		found = slices.Compact(found)
 	}
 	return slices.DeleteFunc(found, func(i int) bool { return !keep(rec.Interfaces[i]) })
+}
+
+func (m *matcher) filedIn(rec *Record) map[ifLookup][]int {
+	filed := m.filed[rec]
+	if filed == nil {
+		filed = fileInterfaces(rec)
+		m.filed[rec] = filed
+	}
+	return filed
 }
 
 // fileInterfaces files each interface of a record under everything an
@@ -1210,7 +1240,11 @@ func fileInterfaces(rec *Record) map[ifLookup][]int {
 			file(ifLookup{kind: ifNameKey, text: nameKey(alt)}, i)
 		}
 		if mac := macOf(f); mac != "" {
-			file(ifLookup{kind: ifMAC, text: mac}, i)
+			kind := ifMAC
+			if f.Unsent {
+				kind = ifUnsentMAC
+			}
+			file(ifLookup{kind: kind, text: mac}, i)
 		}
 		if f.PortID != nil {
 			for _, l := range portIDLookups(*f.PortID) {
@@ -1360,18 +1394,27 @@ func (m *matcher) byPortID(rec *Record, pid ID) hit {
 
 // portLookup returns the interfaces a port ID finds in one record, at the
 // first step that finds any: the port ID the far device gave of its own port,
-// then the port's MAC, then its name. how has the step's flag set.
+// then the port's MAC, then its name. how has the step's flag set. One that does not
+// tell which of the far device's own LLDP ports it is finds none.
 func (m *matcher) portLookup(rec *Record, pid ID) (found []int, how hit) {
+	if m.isShared(rec, pid) {
+		return nil, hit{ownID: true}
+	}
 	if found := m.interfaces(rec, portIDLookups(pid), func(f Interface) bool {
 		return f.PortID != nil && SameID(*f.PortID, pid, PortSubtypeMAC)
 	}); len(found) > 0 {
 		return found, hit{ownID: true}
 	}
 	if mac, isMAC := pid.MAC(PortSubtypeMAC); isMAC {
-		if found := m.interfaces(rec, []ifLookup{{kind: ifMAC, text: mac}}, func(f Interface) bool {
-			return CanCable(f.Type) && macOf(f) == mac
-		}); len(found) > 0 {
-			return found, hit{byMAC: true}
+		// A MAC that a port the read sends shares with one it does not send, as a
+		// bridge does with its port, finds the one it sends: a cable to a port found
+		// by its MAC needs what that port hears too.
+		for _, kind := range [...]ifKind{ifMAC, ifUnsentMAC} {
+			if found := m.interfaces(rec, []ifLookup{{kind: kind, text: mac}}, func(f Interface) bool {
+				return CanCable(f.Type) && macOf(f) == mac
+			}); len(found) > 0 {
+				return found, hit{byMAC: true}
+			}
 		}
 	}
 	switch pid.Subtype {
@@ -1390,6 +1433,19 @@ func (m *matcher) portLookup(rec *Record, pid ID) (found []int, how hit) {
 		return found, hit{viaParent: viaParent}
 	}
 	return nil, hit{}
+}
+
+// isShared reports whether a port ID is one of the record's SharedPortIDs.
+func (m *matcher) isShared(rec *Record, pid ID) bool {
+	x := m.shared[rec]
+	if x == nil {
+		x = &idIndex{macSubtype: PortSubtypeMAC}
+		for i, id := range rec.SharedPortIDs {
+			x.file(id, i)
+		}
+		m.shared[rec] = x
+	}
+	return len(x.same(pid)) > 0
 }
 
 // pathEnds gives the names a port ID can end at, each with the devices to find
@@ -1434,8 +1490,9 @@ func devicesAt(rec *Record, at []int) map[string]bool {
 }
 
 // farDevice returns the records of the device a neighbor leads to, and
-// whether its chassis ID found them as a MAC: the device's own chassis ID or
-// the MAC of one of its interfaces.
+// whether its chassis ID is a MAC of the device: the device's own chassis ID or
+// the MAC of one of its interfaces. That of an interface the read does not send
+// counts only for a device its system name finds.
 func (m *matcher) farDevice(n *neighbor) ([]string, bool, string) {
 	keys, byMAC, reason := m.farReads(n)
 	switch {
@@ -1489,6 +1546,9 @@ func (m *matcher) farReads(n *neighbor) ([]string, bool, string) {
 		if len(named) > 0 && len(keys) == 0 {
 			return nil, false, ReasonChassisIDMismatch
 		}
+		byMAC = id != nil && slices.ContainsFunc(m.findChassis(*id).unsent, func(key string) bool {
+			return slices.Contains(keys, key)
+		})
 	}
 	if len(keys) == 0 {
 		return nil, false, ReasonDeviceNotFound
@@ -1509,7 +1569,8 @@ func (m *matcher) byChassisID(id ID) ([]string, bool) {
 type chassisFind struct {
 	keys   []string
 	byMAC  bool
-	copies *bool // whether keys are copies of one device; nil until asked
+	unsent []string // for a MAC that finds none: the records with it on an interface they do not send
+	copies *bool    // whether keys are copies of one device; nil until asked
 }
 
 // findChassis returns what a chassis ID finds, worked out once per match.
@@ -1529,6 +1590,9 @@ func (m *matcher) findChassis(id ID) *chassisFind {
 	} else if isMAC {
 		f.keys = m.s.keysWithMAC(mac)
 		f.byMAC = len(f.keys) > 0
+		if !f.byMAC {
+			f.unsent = m.s.keysWithUnsentMAC(mac)
+		}
 	}
 	return f
 }
@@ -1536,13 +1600,18 @@ func (m *matcher) findChassis(id ID) *chassisFind {
 // everyRead returns the records the chassis ID of any row of a neighbor finds,
 // and, when one finds none, every record its system names find, even one that
 // gave another chassis ID: the reads of the far device whichever row leads it.
+// A neighbor without a name may also be a device that does not send the interface
+// with the MAC it gives.
 func (m *matcher) everyRead(n *neighbor) []string {
 	var keys []string
 	byName := len(n.chassisIDs) == 0
 	for _, id := range n.chassisIDs {
-		found, _ := m.byChassisID(id)
-		keys = append(keys, found...)
-		byName = byName || len(found) == 0
+		found := m.findChassis(id)
+		keys = append(keys, found.keys...)
+		if len(n.heard.SystemNames) == 0 {
+			keys = append(keys, found.unsent...)
+		}
+		byName = byName || len(found.keys) == 0
 	}
 	if byName {
 		for _, name := range n.heard.SystemNames {
@@ -1730,7 +1799,7 @@ func ties(rec *Record) []tie {
 				ls:   []lookup{{kind: macIndex, text: mac}},
 				keep: func(r *Record) bool {
 					_, gave := chassisMAC(r)
-					return !gave && slices.ContainsFunc(r.Interfaces, func(f Interface) bool { return macOf(f) == mac })
+					return !gave && slices.ContainsFunc(r.Interfaces, func(f Interface) bool { return deviceMAC(f) == mac })
 				},
 			})
 		}
@@ -1739,7 +1808,7 @@ func ties(rec *Record) []tie {
 	// is the MAC of one of its interfaces.
 	_, gave := chassisMAC(rec)
 	for _, f := range rec.Interfaces {
-		if x := macOf(f); !gave && x != "" {
+		if x := deviceMAC(f); !gave && x != "" {
 			ts = append(ts, couldBe(x))
 		}
 		device := f.Device
@@ -1839,8 +1908,8 @@ func (m *matcher) farPortIn(rec *Record, h Heard) (idx int, confirm bool, reason
 	}
 	// A port ID that finds no port can still name one the neighbor may be on.
 	for _, pid := range h.PortIDs {
-		if m.byPortID(rec, pid).idx == unresolved &&
-			slices.ContainsFunc(m.holdPorts(rec, pid), func(i int) bool { return portOf(rec, i) != portOf(rec, found) }) {
+		if m.byPortID(rec, pid).idx == unresolved && (m.isShared(rec, pid) ||
+			slices.ContainsFunc(m.holdPorts(rec, pid), func(i int) bool { return portOf(rec, i) != portOf(rec, found) })) {
 			return unresolved, false, ReasonPortAmbiguous
 		}
 	}
@@ -2490,20 +2559,23 @@ func (m *matcher) hearersOf(key string) []string {
 			return row.ChassisID != nil && SameID(*row.ChassisID, *id, ChassisSubtypeMAC)
 		})...)
 	}
+	macs := unsentMACs(rec)
+	for _, f := range rec.Interfaces {
+		if mac := deviceMAC(f); mac != "" {
+			macs = append(macs, mac)
+		}
+	}
 	// Interfaces often share a MAC, such as the chassis MAC on every
 	// sub-interface: each MAC is looked up once.
-	macs := map[string]bool{}
-	for _, f := range rec.Interfaces {
-		if mac := macOf(f); mac != "" && !macs[mac] {
-			macs[mac] = true
-			keys = append(keys, m.hearing([]lookup{{kind: heardMACIndex, text: mac}}, func(row *Neighbor) bool {
-				if row.ChassisID == nil {
-					return false
-				}
-				heard, ok := row.ChassisID.MAC(ChassisSubtypeMAC)
-				return ok && heard == mac
-			})...)
-		}
+	slices.Sort(macs)
+	for _, mac := range slices.Compact(macs) {
+		keys = append(keys, m.hearing([]lookup{{kind: heardMACIndex, text: mac}}, func(row *Neighbor) bool {
+			if row.ChassisID == nil {
+				return false
+			}
+			heard, ok := row.ChassisID.MAC(ChassisSubtypeMAC)
+			return ok && heard == mac
+		})...)
 	}
 	for _, name := range rec.Names {
 		keys = append(keys, m.hearing(nameLookups(heardNameIndex, heardNameCutIndex, name), func(row *Neighbor) bool {

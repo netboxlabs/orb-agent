@@ -553,45 +553,19 @@ func (r *neighborRead) cableType(ifIndex int, iface *diode.Interface) string {
 // give them. ok is false when no interface of the read can be referenced.
 func buildNeighborRecord(entities []diode.Entity, read *neighborRead) (rec neighbors.Record, noCable []int, ok bool) {
 	sent := sentInterfaces(entities, read)
-	ifIndexes := slices.Sorted(maps.Keys(sent))
-
-	// Without a neighbor pass of its own the record holds no LLDP data, even
-	// when the device pass walked some.
-	placed := map[int]int{} // LLDP local port number -> ifIndex
-	portOn := map[int]int{} // ifIndex -> LLDP local port number
-	if read.lldpRead {
-		// Interfaces the read mapped but does not send, such as those an
-		// exclude pattern drops, still hold names and addresses a port ID
-		// may name.
-		mapped := make([]neighbors.LocalInterface, 0, len(read.ifIndexByIface))
-		for _, ifIndex := range ifIndexes {
-			mapped = append(mapped, neighbors.LocalInterface{IfIndex: ifIndex, Type: read.cableType(ifIndex, sent[ifIndex]), Sent: true})
-		}
-		for iface, ifIndex := range read.ifIndexByIface {
-			if _, isSent := sent[ifIndex]; !isSent {
-				mapped = append(mapped, neighbors.LocalInterface{IfIndex: ifIndex, Type: read.cableType(ifIndex, iface)})
-			}
-		}
-		placed = neighbors.PlaceLocalPorts(read.data, mapped, read.numberIsIfIndex)
-		for n, ifIndex := range placed {
-			portOn[ifIndex] = n
-		}
-	}
-
 	unnamed := read.data.SysName == ""
 	at := map[int]int{} // ifIndex -> its place in rec.Interfaces
-	for _, ifIndex := range ifIndexes {
-		f, keep := recordInterface(sent[ifIndex], read.cableType(ifIndex, sent[ifIndex]), read.data.Interfaces[ifIndex], unnamed)
+	for _, ifIndex := range slices.Sorted(maps.Keys(sent)) {
+		iface := sent[ifIndex]
+		f, keep := recordInterface(iface, iface.Device, read.cableType(ifIndex, iface), read.data.Interfaces[ifIndex], unnamed)
 		if !keep {
 			continue
 		}
+		if neighbors.CanCable(f.Type) {
+			f.Payload = mapping.CableEnd(iface)
+		}
 		if read.untyped[ifIndex] || read.namedOtherwise[ifIndex] {
 			noCable = append(noCable, len(rec.Interfaces))
-		}
-		if n, isPlaced := portOn[ifIndex]; isPlaced {
-			if id, has := read.data.LocPorts[n]; has {
-				f.PortID = &id
-			}
 		}
 		at[ifIndex] = len(rec.Interfaces)
 		rec.Interfaces = append(rec.Interfaces, f)
@@ -600,14 +574,55 @@ func buildNeighborRecord(entities []diode.Entity, read *neighborRead) (rec neigh
 		return neighbors.Record{}, nil, false
 	}
 
+	// A port the read does not send, such as one an exclude pattern drops, still has a
+	// name, an address and a port ID that a neighbor may give. On the record, no other
+	// port is taken for it. It is put on the first device, as no cable ends on it. Of
+	// any other interface that is not sent only the MAC counts: it can be the chassis ID.
+	unsent := map[int]*diode.Interface{}
+	for iface, ifIndex := range read.ifIndexByIface {
+		if _, isSent := sent[ifIndex]; !isSent {
+			unsent[ifIndex] = iface
+		}
+	}
+	device := mapping.CurrentDeviceFrom(entities)
+	for _, ifIndex := range slices.Sorted(maps.Keys(unsent)) {
+		typ := read.cableType(ifIndex, unsent[ifIndex])
+		f, keep := recordInterface(unsent[ifIndex], device, typ, read.data.Interfaces[ifIndex], unnamed)
+		if !keep || !neighbors.CanCable(typ) {
+			if mac := read.data.Interfaces[ifIndex].MAC; mac != "" {
+				rec.UnsentMACs = append(rec.UnsentMACs, mac)
+			}
+			continue
+		}
+		f.HearsOnly, f.Unsent = true, true
+		at[ifIndex] = len(rec.Interfaces)
+		rec.Interfaces = append(rec.Interfaces, f)
+	}
+
 	if !unnamed {
 		rec.Names = []string{read.data.SysName}
 	}
 	rec.LLDPRead = read.lldpRead
+	// Without a neighbor pass of its own the record holds no LLDP data, even
+	// when the device pass walked some.
 	if !read.lldpRead {
 		return rec, noCable, true
 	}
 	rec.ChassisID = copyID(read.data.LocChassis)
+	mapped := make([]neighbors.LocalInterface, 0, len(sent)+len(unsent))
+	for _, all := range [2]map[int]*diode.Interface{sent, unsent} {
+		for ifIndex, iface := range all {
+			_, onRecord := at[ifIndex]
+			mapped = append(mapped, neighbors.LocalInterface{IfIndex: ifIndex, Type: read.cableType(ifIndex, iface), OnRecord: onRecord})
+		}
+	}
+	placed, shared := neighbors.PlaceLocalPorts(read.data, mapped, read.numberIsIfIndex) // LLDP local port number -> ifIndex
+	rec.SharedPortIDs = shared
+	for n, ifIndex := range placed {
+		if id, has := read.data.LocPorts[n]; has {
+			rec.Interfaces[at[ifIndex]].PortID = &id
+		}
+	}
 	for _, row := range read.data.Rem {
 		n := neighbors.Neighbor{
 			ChassisID:  copyID(row.Chassis),
@@ -625,18 +640,18 @@ func buildNeighborRecord(entities []diode.Entity, read *neighborRead) (rec neigh
 	return rec, noCable, true
 }
 
-// recordInterface describes a sent interface to the store, typ being its type to the
-// cable rules. keep is false for one the store cannot reference.
-func recordInterface(iface *diode.Interface, typ string, walked neighbors.WalkedInterface, unnamedDevice bool) (f neighbors.Interface, keep bool) {
+// recordInterface describes an interface of a device to the store, typ being its type to
+// the cable rules. keep is false for one the store cannot reference.
+func recordInterface(iface *diode.Interface, device *diode.Device, typ string, walked neighbors.WalkedInterface, unnamedDevice bool) (f neighbors.Interface, keep bool) {
 	if iface.GetName() == "" || typ == "" {
 		return f, false
 	}
 	// A device that gave no sysName was named from a template, which two
 	// such stacks in one site would share.
-	if unnamedDevice && iface.Device != nil && iface.Device.Name != nil && strings.TrimSpace(*iface.Device.Name) != "" {
+	if unnamedDevice && device != nil && device.Name != nil && strings.TrimSpace(*device.Name) != "" {
 		return f, false
 	}
-	key := mapping.DeviceKey(iface.Device)
+	key := mapping.DeviceKey(device)
 	if key == "" {
 		return f, false
 	}
@@ -652,9 +667,6 @@ func recordInterface(iface *diode.Interface, typ string, walked neighbors.Walked
 		if alt != "" && alt != f.Name && !slices.Contains(f.AltNames, alt) {
 			f.AltNames = append(f.AltNames, alt)
 		}
-	}
-	if neighbors.CanCable(f.Type) {
-		f.Payload = mapping.CableEnd(iface)
 	}
 	return f, true
 }

@@ -11,18 +11,19 @@ import (
 )
 
 // LocalInterface is an interface this read mapped, by its ifIndex: the type
-// it was given and whether the read sends it.
+// it was given and whether the record of the read has it.
 type LocalInterface struct {
-	IfIndex int
-	Type    string
-	Sent    bool
+	IfIndex  int
+	Type     string
+	OnRecord bool
 }
 
 // PlaceLocalPorts gives, for each LLDP local port number it can place, the
-// ifIndex of the interface this read sends for it. numberIsIfIndex says the
+// ifIndex of the interface on the record for it. numberIsIfIndex says the
 // device is of a vendor whose LLDP port number is documented to be the ifIndex.
-// A number the device's own data does not settle is left out.
-func PlaceLocalPorts(d SNMPData, mapped []LocalInterface, numberIsIfIndex bool) map[int]int {
+// A number the device's own data does not settle is left out. shared has the port
+// IDs that lead to an interface but do not tell which LLDP port is on it (dropShared).
+func PlaceLocalPorts(d SNMPData, mapped []LocalInterface, numberIsIfIndex bool) (placed map[int]int, shared []ID) {
 	byIndex := make(map[int]LocalInterface, len(mapped))
 	for _, l := range mapped {
 		if _, dup := byIndex[l.IfIndex]; !dup {
@@ -34,13 +35,13 @@ func PlaceLocalPorts(d SNMPData, mapped []LocalInterface, numberIsIfIndex bool) 
 
 	if read := valueRule(d, byIndex, tied, numberIsIfIndex); read != nil {
 		for _, n := range byValue {
-			if ifIndex, ok := read(n); ok && byIndex[ifIndex].Sent {
+			if ifIndex, ok := read(n); ok && byIndex[ifIndex].OnRecord {
 				placed[n] = ifIndex
 			}
 		}
 	}
 
-	return dropShared(placed)
+	return dropShared(d, placed)
 }
 
 // NeedsBasePorts reports whether a row the bridge port table has lost could put a
@@ -185,7 +186,7 @@ func placeByName(n int, id ID, d SNMPData, walked walkedIndex, finds portFinds, 
 	case 0:
 		return false
 	case 1:
-		if mapped[found.first].Sent {
+		if mapped[found.first].OnRecord {
 			placed[n] = found.first
 		}
 		if !CanCable(mapped[found.first].Type) && !isOwnName(id.Value, d.Interfaces[found.first]) {
@@ -239,7 +240,7 @@ func placeByMAC(n int, id ID, d SNMPData, walked walkedIndex, finds portFinds, m
 	case 0:
 		return false
 	case 1:
-		if mapped[found.first].Sent {
+		if mapped[found.first].OnRecord {
 			placed[n] = found.first
 		}
 		if CanCable(mapped[found.first].Type) {
@@ -538,16 +539,48 @@ func numbersAgree(a, b []string) bool {
 }
 
 // dropShared leaves out every number whose interface another number also landed on.
-func dropShared(placed map[int]int) map[int]int {
-	uses := map[int]int{}
-	for _, ifIndex := range placed {
-		uses[ifIndex]++
+// shared has the port IDs of these that a neighbor on another port can give: one that is
+// only like a name of the interface, as "PortE2" is like "Port2", and one that two of them
+// give, as "2" can be the name of an interface and the number of another.
+func dropShared(d SNMPData, placed map[int]int) (alone map[int]int, shared []ID) {
+	numbers := map[int][]int{} // by ifIndex
+	for _, n := range slices.Sorted(maps.Keys(placed)) {
+		numbers[placed[n]] = append(numbers[placed[n]], n)
 	}
-	out := map[int]int{}
-	for n, ifIndex := range placed {
-		if uses[ifIndex] == 1 {
-			out[n] = ifIndex
+	alone = map[int]int{}
+	for _, ifIndex := range slices.Sorted(maps.Keys(numbers)) {
+		together := numbers[ifIndex]
+		if len(together) == 1 {
+			alone[together[0]] = ifIndex
+			continue
+		}
+		given := map[string]int{}
+		for _, n := range together {
+			given[idText(d.LocPorts[n])]++
+		}
+		for _, n := range together {
+			id := d.LocPorts[n]
+			if like, whole := namesInterface(id, d.Interfaces[ifIndex]); like && (!whole || given[idText(id)] > 1) {
+				shared = append(shared, id)
+			}
 		}
 	}
-	return out
+	return alone, shared
+}
+
+// namesInterface reports whether a port ID is like a name of an interface, and whether it
+// is one whole. A MAC is one whole or not at all.
+func namesInterface(id ID, w WalkedInterface) (like, whole bool) {
+	if mac, isMAC := id.MAC(PortSubtypeMAC); isMAC {
+		return mac == w.MAC, true
+	}
+	return nameFit(id.Value, w.Name, w.Descr, w.Name) > 0, sameName(id.Value, w.Name) || sameName(id.Value, w.Descr)
+}
+
+// idText is what two port IDs that name one thing have in common.
+func idText(id ID) string {
+	if mac, isMAC := id.MAC(PortSubtypeMAC); isMAC {
+		return mac
+	}
+	return foldASCII(strings.TrimSpace(id.Value))
 }

@@ -390,11 +390,15 @@ func hearerStore(rng *rand.Rand) *Store {
 		for range rng.IntN(3) {
 			rec.Names = append(rec.Names, oneOf(rng, names...))
 		}
+		macs := []string{"", "00005e005301", "00005e005302", "00005e005303"}
 		for p := range rng.IntN(4) {
 			rec.Interfaces = append(rec.Interfaces, Interface{
 				Device: fmt.Sprintf("dev-%d", r), Name: fmt.Sprintf("Ethernet%d", p+1), Type: "1000base-t",
-				MAC: oneOf(rng, "", "00005e005301", "00005e005302", "00005e005303"),
+				MAC: oneOf(rng, macs...), Unsent: rng.IntN(3) == 0,
 			})
+		}
+		if rng.IntN(4) == 0 {
+			rec.UnsentMACs = append(make([]string, 0, 8), oneOf(rng, macs[1:]...)) // with room, so that adding to it would change it
 		}
 		for range rng.IntN(5) {
 			rec.Neighbors = append(rec.Neighbors, row())
@@ -402,7 +406,7 @@ func hearerStore(rng *rand.Rand) *Store {
 		for range rng.IntN(3) {
 			rec.Unplaced = append(rec.Unplaced, row())
 		}
-		s.Put(fmt.Sprintf("t%d", r), rec)
+		s.Hold(fmt.Sprintf("t%d", r), rec)
 	}
 	return s
 }
@@ -416,7 +420,8 @@ func hearersByScan(s *Store, key string) []string {
 			return true
 		}
 		if n.ChassisID != nil {
-			if heard, ok := n.ChassisID.MAC(ChassisSubtypeMAC); ok && slices.ContainsFunc(rec.Interfaces, func(f Interface) bool { return macOf(f) == heard }) {
+			if heard, ok := n.ChassisID.MAC(ChassisSubtypeMAC); ok && (slices.Contains(rec.UnsentMACs, heard) ||
+				slices.ContainsFunc(rec.Interfaces, func(f Interface) bool { return macOf(f) == heard })) {
 				return true
 			}
 		}
@@ -439,6 +444,7 @@ func TestHearersAreFoundAsAScanWould(t *testing.T) {
 		for _, key := range slices.Sorted(maps.Keys(s.records)) {
 			want := hearersByScan(s, key)
 			require.Equal(t, want, m.hearersOf(key), "seed %d, %s", seed, key)
+			require.Equal(t, want, hearersByScan(s, key), "seed %d, %s: its record changed", seed, key)
 			hearers += len(want)
 			if id := s.records[key].ChassisID; id != nil && !id.None(ChassisSubtypeMAC) {
 				filed := s.keysWhere(idLookups(heardIDIndex, heardMACIndex, *id), func(*Record) bool { return true })

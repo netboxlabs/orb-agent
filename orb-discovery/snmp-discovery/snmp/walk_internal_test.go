@@ -256,16 +256,17 @@ func TestWalkCompleteReadsEveryRowOrNone(t *testing.T) {
 			return status
 		}
 	}
-	// leaving is failing once and holding none of the table from then on.
-	leaving := func(at string) answer {
+	// leavingWith is failing once and holding none of the table from then on.
+	leavingWith := func(at string, status gosnmp.SNMPError) answer {
 		return func(a *statusAgent, next string) gosnmp.SNMPError {
 			if next != at {
 				return gosnmp.NoError
 			}
 			a.holds = slices.DeleteFunc(slices.Clone(a.holds), func(oid string) bool { return strings.HasPrefix(oid, table) })
-			return gosnmp.GenErr
+			return status
 		}
 	}
+	leaving := func(at string) answer { return leavingWith(at, gosnmp.GenErr) }
 	// altered changes the answer that names at.
 	altered := func(at string, change func(reply *gosnmp.SnmpPacket)) func(*gosnmp.SnmpPacket) {
 		return func(reply *gosnmp.SnmpPacket) {
@@ -275,6 +276,9 @@ func TestWalkCompleteReadsEveryRowOrNone(t *testing.T) {
 		}
 	}
 	twice, twiceMore := failing(rows[0], 2, gosnmp.GenErr), failing(rows[2], 2, gosnmp.ResourceUnavailable)
+	const noName = "walk ended at an SNMP error: NoSuchName"
+	firstErr, noNameSince := failing(rows[1], 1, gosnmp.GenErr), failing(rows[1], -1, gosnmp.NoSuchName)
+	nextErr, noNameToGet := failing(after, 1, gosnmp.GenErr), failing("", -1, gosnmp.NoSuchName)
 
 	tests := []struct {
 		name    string
@@ -317,6 +321,26 @@ func TestWalkCompleteReadsEveryRowOrNone(t *testing.T) {
 		{
 			name: "once, and one object of a MIB the agent does not have", root: leaf, holds: []string{after}, status: failing(after, 1, gosnmp.GenErr), retries: 1, refused: genErr,
 			alter: altered(leaf, func(reply *gosnmp.SnmpPacket) { reply.Variables[0].Type = gosnmp.NoSuchObject }),
+		},
+		// noSuchName ends an SNMPv1 agent's MIB. Under a later version it is an error, but
+		// some agents send it for the end there too, and then they keep to it.
+		{name: "no such name once", root: table, holds: more, status: failing(rows[1], 1, gosnmp.NoSuchName), retries: 1, want: rows},
+		{name: "no such name as often as the retries", root: table, holds: more, status: failing(rows[1], 2, gosnmp.NoSuchName), retries: 2, want: rows},
+		{name: "no such name always", root: table, holds: more, status: noNameSince, retries: 2, want: rows[:1]},
+		{name: "no such name once, without retries", root: table, holds: more, status: failing(rows[1], 1, gosnmp.NoSuchName), want: rows[:1]},
+		{name: "no such name once, SNMPv1", version: ProtocolVersion1, root: table, holds: more, status: failing(rows[1], 1, gosnmp.NoSuchName), retries: 1, want: rows[:1]},
+		{name: "no such name once, and the table is gone", root: table, holds: more, status: leavingWith(rows[1], gosnmp.NoSuchName), retries: 1, refused: noName},
+		{
+			name: "an error, and no such name from then on", root: table, holds: more, retries: 2, refused: genErr,
+			status: func(a *statusAgent, next string) gosnmp.SNMPError {
+				return max(firstErr(a, next), noNameSince(a, next))
+			},
+		},
+		{
+			name: "an error, and no such name for one object", root: leaf, holds: []string{after}, retries: 1, refused: genErr,
+			status: func(a *statusAgent, next string) gosnmp.SNMPError {
+				return max(nextErr(a, next), noNameToGet(a, next))
+			},
 		},
 		{
 			name: "an answer without a value", root: table, holds: more, refused: "walk ended at an SNMP error: a GetResponse with 0 values",

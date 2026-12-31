@@ -1003,6 +1003,23 @@ func TestHostWalkReadsTheseTablesFirst(t *testing.T) {
 	assert.Equal(t, []string{".1.3.6.1.2.1.23", ".1.3.6.1.2.1.7"}, asked[:2])
 }
 
+// A mapping can leave Walk no table to read. It then reads nothing, not even what it is
+// told to read first.
+func TestHostWalkOfNoTables(t *testing.T) {
+	walker := &MockSNMP{}
+	walker.On("Connect").Return(nil)
+	walker.On("Close").Return(nil)
+	host := snmp.NewHost("192.0.2.1", 161, 1, time.Second, nil, slog.New(slog.DiscardHandler), func(_ string, _ uint16, _ int, _ time.Duration, _ *config.Authentication, _ *slog.Logger) (snmp.Walker, error) {
+		return walker, nil
+	})
+
+	rows, err := host.Walk(snmp.WithEveryRow(t.Context()), map[string]int{}, ".1.3.6.1.2.1.1.5.0")
+	require.NoError(t, err)
+	assert.Empty(t, rows)
+	assert.NoError(t, host.Changed())
+	walker.AssertNotCalled(t, "Walk", mock.Anything, mock.Anything)
+}
+
 // Under WithEveryRow, Walk reads the very first object it is told to read once
 // more at its end. Changed tells when that gave another value, none or no
 // answer. What Walk returns is what it read before.

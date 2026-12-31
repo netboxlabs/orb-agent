@@ -15,10 +15,15 @@ import (
 )
 
 func sentPort(ifIndex int) LocalInterface {
-	return LocalInterface{IfIndex: ifIndex, Type: "1000base-t", Sent: true}
+	return LocalInterface{IfIndex: ifIndex, Type: "1000base-t", OnRecord: true}
 }
 
 func named(name string) WalkedInterface { return WalkedInterface{Descr: name, Name: name} }
+
+func placedPorts(d SNMPData, mapped []LocalInterface, numberIsIfIndex bool) map[int]int {
+	placed, _ := PlaceLocalPorts(d, mapped, numberIsIfIndex)
+	return placed
+}
 
 func TestPlaceLocalPorts(t *testing.T) {
 	const mac = "00005e005311"
@@ -29,7 +34,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Interfaces: map[int]WalkedInterface{40: named("GigabitEthernet0/16/0/0")},
 			LocPorts:   map[int]ID{3: {Subtype: 5, Value: "Gi0/16/0/0"}},
 		}
-		assert.Equal(t, map[int]int{3: 40}, PlaceLocalPorts(d, []LocalInterface{sentPort(40)}, false))
+		assert.Equal(t, map[int]int{3: 40}, placedPorts(d, []LocalInterface{sentPort(40)}, false))
 	})
 
 	t.Run("both names beat one", func(t *testing.T) {
@@ -40,7 +45,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			},
 			LocPorts: map[int]ID{8: {Subtype: 5, Value: "Te1/4"}},
 		}
-		assert.Equal(t, map[int]int{8: 10}, PlaceLocalPorts(d, []LocalInterface{sentPort(10), sentPort(11)}, false))
+		assert.Equal(t, map[int]int{8: 10}, placedPorts(d, []LocalInterface{sentPort(10), sentPort(11)}, false))
 	})
 
 	t.Run("port ids whose names differ only in their letters", func(t *testing.T) {
@@ -48,7 +53,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Interfaces: map[int]WalkedInterface{10: named("GigabitEthernet0/1"), 11: named("TenGigabitEthernet0/1")},
 			LocPorts:   map[int]ID{1: {Subtype: 5, Value: "Gi0/1"}, 2: {Subtype: 5, Value: "Te0/1"}},
 		}
-		assert.Equal(t, map[int]int{1: 10, 2: 11}, PlaceLocalPorts(d, []LocalInterface{sentPort(10), sentPort(11)}, false))
+		assert.Equal(t, map[int]int{1: 10, 2: 11}, placedPorts(d, []LocalInterface{sentPort(10), sentPort(11)}, false))
 	})
 
 	t.Run("interface not sent", func(t *testing.T) {
@@ -56,7 +61,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Interfaces: map[int]WalkedInterface{40: named("GigabitEthernet0/16/0/0")},
 			LocPorts:   map[int]ID{3: {Subtype: 5, Value: "Gi0/16/0/0"}},
 		}
-		assert.Empty(t, PlaceLocalPorts(d, nil, false))
+		assert.Empty(t, placedPorts(d, nil, false))
 	})
 
 	t.Run("named interface not sent is not placed by its number", func(t *testing.T) {
@@ -74,8 +79,8 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Rem: []RemRow{{PortNum: 6, HasPortNum: true}},
 		}
 		sent := []LocalInterface{sentPort(3), sentPort(5), sentPort(6)}
-		assert.Equal(t, map[int]int{5: 5}, PlaceLocalPorts(d, sent, false))
-		assert.Equal(t, map[int]int{5: 5, 6: 6}, PlaceLocalPorts(d, sent, true))
+		assert.Equal(t, map[int]int{5: 5}, placedPorts(d, sent, false))
+		assert.Equal(t, map[int]int{5: 5, 6: 6}, placedPorts(d, sent, true))
 	})
 
 	t.Run("mac port id", func(t *testing.T) {
@@ -83,8 +88,8 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Interfaces: map[int]WalkedInterface{2: {MAC: mac}},
 			LocPorts:   map[int]ID{4: macID},
 		}
-		sent := []LocalInterface{{IfIndex: 2, Type: "1000base-t", Sent: true}}
-		assert.Equal(t, map[int]int{4: 2}, PlaceLocalPorts(d, sent, false))
+		sent := []LocalInterface{{IfIndex: 2, Type: "1000base-t", OnRecord: true}}
+		assert.Equal(t, map[int]int{4: 2}, placedPorts(d, sent, false))
 	})
 
 	t.Run("mac shared with a vlan interface", func(t *testing.T) {
@@ -93,10 +98,10 @@ func TestPlaceLocalPorts(t *testing.T) {
 			LocPorts:   map[int]ID{4: macID},
 		}
 		sent := []LocalInterface{
-			{IfIndex: 2, Type: "1000base-t", Sent: true},
-			{IfIndex: 9, Type: "virtual", Sent: true},
+			{IfIndex: 2, Type: "1000base-t", OnRecord: true},
+			{IfIndex: 9, Type: "virtual", OnRecord: true},
 		}
-		assert.Equal(t, map[int]int{4: 2}, PlaceLocalPorts(d, sent, false))
+		assert.Equal(t, map[int]int{4: 2}, placedPorts(d, sent, false))
 	})
 
 	t.Run("mac shared by two ports", func(t *testing.T) {
@@ -105,10 +110,10 @@ func TestPlaceLocalPorts(t *testing.T) {
 			LocPorts:   map[int]ID{4: macID},
 		}
 		sent := []LocalInterface{
-			{IfIndex: 2, Type: "1000base-t", Sent: true},
-			{IfIndex: 3, Type: "1000base-t", Sent: true},
+			{IfIndex: 2, Type: "1000base-t", OnRecord: true},
+			{IfIndex: 3, Type: "1000base-t", OnRecord: true},
 		}
-		assert.Empty(t, PlaceLocalPorts(d, sent, false))
+		assert.Empty(t, placedPorts(d, sent, false))
 	})
 
 	t.Run("mac shared with a port that is not sent", func(t *testing.T) {
@@ -117,7 +122,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			LocPorts:   map[int]ID{4: macID},
 		}
 		mapped := []LocalInterface{sentPort(2), {IfIndex: 3, Type: "1000base-t"}}
-		assert.Empty(t, PlaceLocalPorts(d, mapped, false))
+		assert.Empty(t, placedPorts(d, mapped, false))
 	})
 
 	t.Run("mac shared with a vlan interface that is not sent", func(t *testing.T) {
@@ -126,7 +131,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			LocPorts:   map[int]ID{4: macID},
 		}
 		mapped := []LocalInterface{sentPort(2), {IfIndex: 9, Type: "virtual"}}
-		assert.Equal(t, map[int]int{4: 2}, PlaceLocalPorts(d, mapped, false))
+		assert.Equal(t, map[int]int{4: 2}, placedPorts(d, mapped, false))
 	})
 
 	t.Run("mac shared with an interface of no known type", func(t *testing.T) {
@@ -134,7 +139,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Interfaces: map[int]WalkedInterface{2: {MAC: mac}, 9: {MAC: mac}},
 			LocPorts:   map[int]ID{4: macID},
 		}
-		assert.Empty(t, PlaceLocalPorts(d, []LocalInterface{sentPort(2)}, false))
+		assert.Empty(t, placedPorts(d, []LocalInterface{sentPort(2)}, false))
 	})
 
 	t.Run("mac of a port that is not sent ties the number", func(t *testing.T) {
@@ -144,7 +149,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Rem:        []RemRow{{PortNum: 6, HasPortNum: true}},
 		}
 		mapped := []LocalInterface{{IfIndex: 2, Type: "1000base-t"}, sentPort(6), {IfIndex: 9, Type: "virtual"}}
-		assert.Equal(t, map[int]int{6: 6}, PlaceLocalPorts(d, mapped, false))
+		assert.Equal(t, map[int]int{6: 6}, placedPorts(d, mapped, false))
 	})
 
 	t.Run("mac of a vlan interface alone ties no number", func(t *testing.T) {
@@ -153,8 +158,8 @@ func TestPlaceLocalPorts(t *testing.T) {
 			LocPorts:   map[int]ID{5: macID},
 			Rem:        []RemRow{{PortNum: 6, HasPortNum: true}},
 		}
-		mapped := []LocalInterface{{IfIndex: 5, Type: "virtual", Sent: true}, sentPort(6)}
-		assert.Empty(t, PlaceLocalPorts(d, mapped, false))
+		mapped := []LocalInterface{{IfIndex: 5, Type: "virtual", OnRecord: true}, sentPort(6)}
+		assert.Empty(t, placedPorts(d, mapped, false))
 	})
 
 	t.Run("mac of a vlan interface alone breaks no proof", func(t *testing.T) {
@@ -162,8 +167,8 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Interfaces: map[int]WalkedInterface{5: named("Ethernet5"), 6: named("Ethernet6"), 901: {MAC: mac}},
 			LocPorts:   map[int]ID{5: {Subtype: 5, Value: "Ethernet5"}, 6: macID},
 		}
-		mapped := []LocalInterface{sentPort(5), sentPort(6), {IfIndex: 901, Type: "virtual", Sent: true}}
-		assert.Equal(t, map[int]int{5: 5, 6: 6}, PlaceLocalPorts(d, mapped, false))
+		mapped := []LocalInterface{sentPort(5), sentPort(6), {IfIndex: 901, Type: "virtual", OnRecord: true}}
+		assert.Equal(t, map[int]int{5: 5, 6: 6}, placedPorts(d, mapped, false))
 	})
 
 	t.Run("mac of a sub-interface alone", func(t *testing.T) {
@@ -172,14 +177,14 @@ func TestPlaceLocalPorts(t *testing.T) {
 			LocPorts:   map[int]ID{5: {Subtype: 5, Value: "Ethernet5"}, 6: macID},
 			Rem:        []RemRow{{PortNum: 7, HasPortNum: true}},
 		}
-		mapped := []LocalInterface{sentPort(5), sentPort(6), sentPort(7), {IfIndex: 901, Type: "virtual", Sent: true}}
-		assert.Equal(t, map[int]int{5: 5, 6: 901, 7: 7}, PlaceLocalPorts(d, mapped, false), "it breaks no proof")
+		mapped := []LocalInterface{sentPort(5), sentPort(6), sentPort(7), {IfIndex: 901, Type: "virtual", OnRecord: true}}
+		assert.Equal(t, map[int]int{5: 5, 6: 901, 7: 7}, placedPorts(d, mapped, false), "it breaks no proof")
 
-		d.Interfaces[902], mapped = WalkedInterface{Name: "Ethernet6.200", MAC: mac}, append(mapped, LocalInterface{IfIndex: 902, Type: "virtual", Sent: true})
-		assert.Equal(t, map[int]int{5: 5, 7: 7}, PlaceLocalPorts(d, mapped, false), "two have it")
+		d.Interfaces[902], mapped = WalkedInterface{Name: "Ethernet6.200", MAC: mac}, append(mapped, LocalInterface{IfIndex: 902, Type: "virtual", OnRecord: true})
+		assert.Equal(t, map[int]int{5: 5, 7: 7}, placedPorts(d, mapped, false), "two have it")
 
 		d.Interfaces[6] = WalkedInterface{Name: "Ethernet6", MAC: mac}
-		assert.Equal(t, map[int]int{5: 5, 6: 6, 7: 7}, PlaceLocalPorts(d, mapped, false), "a port has it too")
+		assert.Equal(t, map[int]int{5: 5, 6: 6, 7: 7}, placedPorts(d, mapped, false), "a port has it too")
 	})
 
 	t.Run("mac of a sub-interface alone ties no number", func(t *testing.T) {
@@ -188,8 +193,8 @@ func TestPlaceLocalPorts(t *testing.T) {
 			LocPorts:   map[int]ID{5: macID},
 			Rem:        []RemRow{{PortNum: 6, HasPortNum: true}},
 		}
-		mapped := []LocalInterface{{IfIndex: 5, Type: "virtual", Sent: true}, sentPort(6)}
-		assert.Equal(t, map[int]int{5: 5}, PlaceLocalPorts(d, mapped, false))
+		mapped := []LocalInterface{{IfIndex: 5, Type: "virtual", OnRecord: true}, sentPort(6)}
+		assert.Equal(t, map[int]int{5: 5}, placedPorts(d, mapped, false))
 	})
 
 	t.Run("mac of an ip interface with an address in its description", func(t *testing.T) {
@@ -197,8 +202,8 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Interfaces: map[int]WalkedInterface{5: named("Ethernet5"), 6: named("Ethernet6"), 901: {Descr: "ip0(192.0.2.1)", Name: "System", MAC: mac}},
 			LocPorts:   map[int]ID{5: {Subtype: 5, Value: "Ethernet5"}, 6: macID},
 		}
-		mapped := []LocalInterface{sentPort(5), sentPort(6), {IfIndex: 901, Type: "virtual", Sent: true}}
-		assert.Equal(t, map[int]int{5: 5, 6: 6}, PlaceLocalPorts(d, mapped, false))
+		mapped := []LocalInterface{sentPort(5), sentPort(6), {IfIndex: 901, Type: "virtual", OnRecord: true}}
+		assert.Equal(t, map[int]int{5: 5, 6: 6}, placedPorts(d, mapped, false))
 	})
 
 	t.Run("number of an interface that is not sent", func(t *testing.T) {
@@ -206,7 +211,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Interfaces: map[int]WalkedInterface{9: named("Ethernet9")},
 			Rem:        []RemRow{{PortNum: 9, HasPortNum: true}},
 		}
-		assert.Empty(t, PlaceLocalPorts(d, []LocalInterface{{IfIndex: 9, Type: "1000base-t"}}, true))
+		assert.Empty(t, placedPorts(d, []LocalInterface{{IfIndex: 9, Type: "1000base-t"}}, true))
 	})
 
 	t.Run("mac of an interface that is not sent", func(t *testing.T) {
@@ -214,7 +219,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Interfaces: map[int]WalkedInterface{7: {MAC: mac}},
 			LocPorts:   map[int]ID{3: macID},
 		}
-		assert.Empty(t, PlaceLocalPorts(d, []LocalInterface{sentPort(3)}, true))
+		assert.Empty(t, placedPorts(d, []LocalInterface{sentPort(3)}, true))
 	})
 
 	t.Run("number is the ifIndex by vendor", func(t *testing.T) {
@@ -227,8 +232,8 @@ func TestPlaceLocalPorts(t *testing.T) {
 			},
 		}
 		sent := []LocalInterface{sentPort(513), sentPort(518)}
-		assert.Equal(t, map[int]int{513: 513, 518: 518}, PlaceLocalPorts(d, sent, true))
-		assert.Empty(t, PlaceLocalPorts(d, sent, false))
+		assert.Equal(t, map[int]int{513: 513, 518: 518}, placedPorts(d, sent, true))
+		assert.Empty(t, placedPorts(d, sent, false))
 	})
 
 	t.Run("ifIndex proven", func(t *testing.T) {
@@ -238,7 +243,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Rem:        []RemRow{{PortNum: 6, HasPortNum: true}},
 		}
 		sent := []LocalInterface{sentPort(5), sentPort(6)}
-		assert.Equal(t, map[int]int{5: 5, 6: 6}, PlaceLocalPorts(d, sent, false))
+		assert.Equal(t, map[int]int{5: 5, 6: 6}, placedPorts(d, sent, false))
 	})
 
 	t.Run("ifIndex proven, and a table that gives the port another", func(t *testing.T) {
@@ -249,7 +254,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Rem:        []RemRow{{PortNum: 6, HasPortNum: true}},
 		}
 		sent := []LocalInterface{sentPort(5), sentPort(6), sentPort(7)}
-		assert.Equal(t, map[int]int{5: 5}, PlaceLocalPorts(d, sent, false))
+		assert.Equal(t, map[int]int{5: 5}, placedPorts(d, sent, false))
 	})
 
 	t.Run("bridge port proven", func(t *testing.T) {
@@ -260,7 +265,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Rem:        []RemRow{{PortNum: 2, HasPortNum: true}},
 		}
 		sent := []LocalInterface{sentPort(101), sentPort(102)}
-		assert.Equal(t, map[int]int{1: 101, 2: 102}, PlaceLocalPorts(d, sent, false))
+		assert.Equal(t, map[int]int{1: 101, 2: 102}, placedPorts(d, sent, false))
 	})
 
 	t.Run("no proof", func(t *testing.T) {
@@ -268,7 +273,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Interfaces: map[int]WalkedInterface{6: named("Ethernet6")},
 			Rem:        []RemRow{{PortNum: 6, HasPortNum: true}},
 		}
-		assert.Empty(t, PlaceLocalPorts(d, []LocalInterface{sentPort(6)}, false))
+		assert.Empty(t, placedPorts(d, []LocalInterface{sentPort(6)}, false))
 	})
 
 	t.Run("proof broken by one port", func(t *testing.T) {
@@ -283,7 +288,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Rem: []RemRow{{PortNum: 6, HasPortNum: true}},
 		}
 		sent := []LocalInterface{sentPort(5), sentPort(6), sentPort(9)}
-		assert.Equal(t, map[int]int{5: 5, 7: 9}, PlaceLocalPorts(d, sent, false))
+		assert.Equal(t, map[int]int{5: 5, 7: 9}, placedPorts(d, sent, false))
 	})
 
 	t.Run("bridge port proof broken by one port", func(t *testing.T) {
@@ -299,7 +304,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Rem: []RemRow{{PortNum: 2, HasPortNum: true}},
 		}
 		sent := []LocalInterface{sentPort(101), sentPort(102), sentPort(109)}
-		assert.Equal(t, map[int]int{1: 101, 7: 109}, PlaceLocalPorts(d, sent, false))
+		assert.Equal(t, map[int]int{1: 101, 7: 109}, placedPorts(d, sent, false))
 	})
 
 	t.Run("two numbers on one interface", func(t *testing.T) {
@@ -307,8 +312,8 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Interfaces: map[int]WalkedInterface{2: {MAC: mac}},
 			LocPorts:   map[int]ID{3: macID, 4: macID},
 		}
-		sent := []LocalInterface{{IfIndex: 2, Type: "1000base-t", Sent: true}}
-		assert.Empty(t, PlaceLocalPorts(d, sent, false))
+		sent := []LocalInterface{{IfIndex: 2, Type: "1000base-t", OnRecord: true}}
+		assert.Empty(t, placedPorts(d, sent, false))
 	})
 
 	t.Run("row without a port number", func(t *testing.T) {
@@ -318,7 +323,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Rem:        []RemRow{{PortNum: 6, HasPortNum: false}},
 		}
 		sent := []LocalInterface{sentPort(5), sentPort(6)}
-		assert.Equal(t, map[int]int{5: 5}, PlaceLocalPorts(d, sent, false))
+		assert.Equal(t, map[int]int{5: 5}, placedPorts(d, sent, false))
 	})
 
 	t.Run("mac port id that is no mac goes by proof", func(t *testing.T) {
@@ -330,9 +335,9 @@ func TestPlaceLocalPorts(t *testing.T) {
 			},
 		}
 		sent := []LocalInterface{sentPort(5), sentPort(6)}
-		assert.Equal(t, map[int]int{5: 5, 6: 6}, PlaceLocalPorts(d, sent, false))
+		assert.Equal(t, map[int]int{5: 5, 6: 6}, placedPorts(d, sent, false))
 		delete(d.LocPorts, 5)
-		assert.Empty(t, PlaceLocalPorts(d, sent, false))
+		assert.Empty(t, placedPorts(d, sent, false))
 	})
 
 	t.Run("all-zero mac port id goes by proof", func(t *testing.T) {
@@ -344,9 +349,9 @@ func TestPlaceLocalPorts(t *testing.T) {
 			},
 		}
 		sent := []LocalInterface{sentPort(5), sentPort(6)}
-		assert.Equal(t, map[int]int{5: 5, 6: 6}, PlaceLocalPorts(d, sent, false))
+		assert.Equal(t, map[int]int{5: 5, 6: 6}, placedPorts(d, sent, false))
 		delete(d.LocPorts, 5)
-		assert.Empty(t, PlaceLocalPorts(d, sent, false))
+		assert.Empty(t, placedPorts(d, sent, false))
 	})
 
 	t.Run("mac of an interface that is not sent breaks the proof", func(t *testing.T) {
@@ -361,7 +366,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Rem: []RemRow{{PortNum: 6, HasPortNum: true}},
 		}
 		sent := []LocalInterface{sentPort(5), sentPort(6)}
-		assert.Equal(t, map[int]int{5: 5}, PlaceLocalPorts(d, sent, false))
+		assert.Equal(t, map[int]int{5: 5}, placedPorts(d, sent, false))
 	})
 }
 
@@ -392,7 +397,7 @@ func TestBothNumberingsProvenAndDisagreeing(t *testing.T) {
 				Rem:       []RemRow{{PortNum: 6, HasPortNum: true}, {PortNum: 8, HasPortNum: true}},
 			}
 			sent := []LocalInterface{sentPort(4), sentPort(5), sentPort(6), sentPort(7), sentPort(8)}
-			assert.Equal(t, tt.want, PlaceLocalPorts(d, sent, false))
+			assert.Equal(t, tt.want, placedPorts(d, sent, false))
 		})
 	}
 }
@@ -422,26 +427,26 @@ func TestPlaceLocalPortsByTheNameOfAnInterfaceWithoutACable(t *testing.T) {
 					LocPorts:   map[int]ID{5: {Subtype: PortSubtypeLocal, Value: tt.id}},
 					Rem:        []RemRow{{PortNum: 6, HasPortNum: true}},
 				}
-				mapped := []LocalInterface{{IfIndex: 5, Type: "lag", Sent: true}, sentPort(6), sentPort(7), sentPort(8)}
+				mapped := []LocalInterface{{IfIndex: 5, Type: "lag", OnRecord: true}, sentPort(6), sentPort(7), sentPort(8)}
 				want := map[int]int{5: 5}
 				if tt.own {
 					want[6] = 6
 				}
-				assert.Equal(t, want, PlaceLocalPorts(d, mapped, false), "port 6 has only the number of port 5 to go by")
+				assert.Equal(t, want, placedPorts(d, mapped, false), "port 6 has only the number of port 5 to go by")
 
 				d.LocPorts = map[int]ID{7: {Subtype: PortSubtypeInterfaceName, Value: "Ethernet7"}, 8: {Subtype: PortSubtypeLocal, Value: tt.id}}
 				want = map[int]int{6: 6, 7: 7, 8: 8}
 				if tt.own {
 					want = map[int]int{7: 7, 8: 5}
 				}
-				assert.Equal(t, want, PlaceLocalPorts(d, mapped, false), "port 7 shows that its number is its ifIndex")
+				assert.Equal(t, want, placedPorts(d, mapped, false), "port 7 shows that its number is its ifIndex")
 			})
 		}
 	}
 }
 
 // A port ID can be the whole of one interface's name and fit another's as a short form, as
-// "Ethernet5" fits that of a management port "eth5" and "Port5" that of a LAG "Po5". The
+// "Ethernet5" fits that of another port "Et5" and "Port5" that of a LAG "Po5". The
 // port is the first one then, whichever of its two names it is.
 func TestPlaceLocalPortsByAWholeNameBeforeAShortOne(t *testing.T) {
 	for name, tt := range map[string]struct {
@@ -450,23 +455,23 @@ func TestPlaceLocalPortsByAWholeNameBeforeAShortOne(t *testing.T) {
 		want       map[int]int
 	}{
 		"the ifName": {
-			map[int]WalkedInterface{5: {Name: "Ethernet5", Descr: "etp1"}, 6: named("eth5")},
+			map[int]WalkedInterface{5: {Name: "Ethernet5", Descr: "etp1"}, 6: named("Et5")},
 			map[int]string{5: "Ethernet5"},
 			map[int]int{5: 5, 9: 9},
 		},
 		"the ifDescr": {
-			map[int]WalkedInterface{5: {Name: "etp1", Descr: "Ethernet5"}, 6: named("eth5")},
+			map[int]WalkedInterface{5: {Name: "etp1", Descr: "Ethernet5"}, 6: named("Et5")},
 			map[int]string{5: "Ethernet5"},
 			map[int]int{5: 5, 9: 9},
 		},
 		"the short form is the whole name": {
-			map[int]WalkedInterface{5: named("Ethernet5"), 6: {Name: "eth5", Descr: "Management"}},
-			map[int]string{6: "eth5"},
+			map[int]WalkedInterface{5: named("Ethernet5"), 6: {Name: "Et5", Descr: "Management"}},
+			map[int]string{6: "Et5"},
 			map[int]int{6: 6, 9: 9},
 		},
 		"each of two": {
-			map[int]WalkedInterface{5: named("Ethernet5"), 6: named("eth5")},
-			map[int]string{5: "Ethernet5", 6: "ETH5"},
+			map[int]WalkedInterface{5: named("Ethernet5"), 6: named("Et5")},
+			map[int]string{5: "Ethernet5", 6: "ET5"},
 			map[int]int{5: 5, 6: 6, 9: 9},
 		},
 		"beside a LAG": {
@@ -475,8 +480,8 @@ func TestPlaceLocalPortsByAWholeNameBeforeAShortOne(t *testing.T) {
 			map[int]int{5: 5, 9: 9},
 		},
 		"of two ports": {
-			map[int]WalkedInterface{5: {Name: "Ethernet5", Descr: "etp1"}, 6: named("eth5"), 8: {Name: "Ethernet5", Descr: "etp2"}},
-			map[int]string{5: "Ethernet5", 6: "eth5"},
+			map[int]WalkedInterface{5: {Name: "Ethernet5", Descr: "etp1"}, 6: named("Et5"), 8: {Name: "Ethernet5", Descr: "etp2"}},
+			map[int]string{5: "Ethernet5", 6: "Et5"},
 			map[int]int{6: 6, 9: 9},
 		},
 		"the ifName, another interface's ifDescr": {
@@ -490,14 +495,19 @@ func TestPlaceLocalPortsByAWholeNameBeforeAShortOne(t *testing.T) {
 			map[int]int{5: 5, 9: 9},
 		},
 		"with a space around it": {
-			map[int]WalkedInterface{5: {Name: "Ethernet5", Descr: "etp1"}, 6: named("eth5")},
+			map[int]WalkedInterface{5: {Name: "Ethernet5", Descr: "etp1"}, 6: named("Et5")},
 			map[int]string{5: " Ethernet5 "},
 			map[int]int{5: 5, 9: 9},
 		},
 		"of none, and a short form of both names before one of a single name": {
 			map[int]WalkedInterface{5: named("Ethernet5"), 6: {Name: "Ether5", Descr: "Management"}},
-			map[int]string{5: "eth5"},
+			map[int]string{5: "Et5"},
 			map[int]int{5: 5, 9: 9},
+		},
+		"of none, a management port's that is not listed": {
+			map[int]WalkedInterface{5: {Name: "Ethernet5", Descr: "etp1"}, 6: named("Ethernet6")},
+			map[int]string{3: "eth5", 6: "Ethernet6"},
+			map[int]int{6: 6, 9: 9},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -507,8 +517,8 @@ func TestPlaceLocalPortsByAWholeNameBeforeAShortOne(t *testing.T) {
 			for n, id := range tt.ids {
 				d.LocPorts[n] = ID{Subtype: PortSubtypeInterfaceName, Value: id}
 			}
-			mapped := []LocalInterface{sentPort(5), sentPort(6), {IfIndex: 7, Type: "lag", Sent: true}, sentPort(8), sentPort(9)}
-			assert.Equal(t, tt.want, PlaceLocalPorts(d, mapped, false))
+			mapped := []LocalInterface{sentPort(5), sentPort(6), {IfIndex: 7, Type: "lag", OnRecord: true}, sentPort(8), sentPort(9)}
+			assert.Equal(t, tt.want, placedPorts(d, mapped, false))
 		})
 	}
 }
@@ -533,7 +543,7 @@ func TestPlaceLocalPortsWithADotInTheirNames(t *testing.T) {
 		t.Run(form, func(t *testing.T) {
 			// LLDP counts the ports it lists, so its first number is an ifIndex by chance.
 			d.LocPorts = map[int]ID{1: id(1), 2: id(4), 3: id(5)}
-			assert.Equal(t, map[int]int{1: 1, 2: 4, 3: 5}, PlaceLocalPorts(d, mapped, false))
+			assert.Equal(t, map[int]int{1: 1, 2: 4, 3: 5}, placedPorts(d, mapped, false))
 		})
 	}
 }
@@ -892,7 +902,7 @@ func TestPlaceLocalPortsByTheNumbersInTheirIDs(t *testing.T) {
 				d.Interfaces, d.BasePorts = maps.Clone(tt.interfaces), maps.Clone(tt.bridge)
 				d.Interfaces[900], d.BasePorts[900] = named("console"), 900
 			}
-			assert.Equal(t, tt.want, PlaceLocalPorts(d, sentPorts(d.Interfaces, tt.types), false))
+			assert.Equal(t, tt.want, placedPorts(d, sentPorts(d.Interfaces, tt.types), false))
 		})
 	}
 }
@@ -1000,7 +1010,7 @@ func TestPlaceLocalPortsByNumbersNoCountReaches(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := SNMPData{Interfaces: tt.interfaces, BasePorts: tt.bridge, LocPorts: tt.ids}
-			assert.Equal(t, tt.want, PlaceLocalPorts(d, sentPorts(tt.interfaces, tt.types), false))
+			assert.Equal(t, tt.want, placedPorts(d, sentPorts(tt.interfaces, tt.types), false))
 		})
 	}
 }
@@ -1107,7 +1117,7 @@ func TestPlaceLocalPortsOfTheBridgePortTable(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := SNMPData{Interfaces: tt.interfaces, BasePorts: tt.bridge, LocPorts: tt.ids}
-			assert.Equal(t, tt.want, PlaceLocalPorts(d, sentPorts(tt.interfaces, tt.types), false))
+			assert.Equal(t, tt.want, placedPorts(d, sentPorts(tt.interfaces, tt.types), false))
 		})
 	}
 }
@@ -1168,7 +1178,7 @@ func TestPlaceLocalPortsBesideAPortNumberedApart(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := SNMPData{Interfaces: tt.interfaces, BasePorts: tt.bridge, LocPorts: maps.Clone(tt.ids)}
-			assert.Equal(t, tt.want, PlaceLocalPorts(d, sentPorts(tt.interfaces, tt.types), false))
+			assert.Equal(t, tt.want, placedPorts(d, sentPorts(tt.interfaces, tt.types), false))
 			assert.Equal(t, tt.ids, d.LocPorts, "the device's own data stay as they are")
 		})
 	}
@@ -1196,7 +1206,7 @@ func TestPlaceLocalPortsWhenTheBridgePortTableNamesNoInterface(t *testing.T) {
 				mapped = append(mapped, sentPort(tc.first+i))
 				want[tc.first+i] = tc.first + i
 			}
-			assert.Equal(t, want, PlaceLocalPorts(ParseSNMP(maps.All(rows)), mapped, false))
+			assert.Equal(t, want, placedPorts(ParseSNMP(maps.All(rows)), mapped, false))
 		})
 	}
 }
@@ -1245,7 +1255,7 @@ func TestPlaceLocalPortsByIDsThatAreIfIndexes(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := SNMPData{Interfaces: tt.interfaces, BasePorts: tt.bridge, LocPorts: tt.ids}
-			assert.Equal(t, tt.want, PlaceLocalPorts(d, sentPorts(tt.interfaces, tt.types), false))
+			assert.Equal(t, tt.want, placedPorts(d, sentPorts(tt.interfaces, tt.types), false))
 		})
 	}
 }
@@ -1259,20 +1269,20 @@ func TestPlaceLocalPortsOfANumberWithoutAPortID(t *testing.T) {
 		Rem:        []RemRow{{PortNum: 3, HasPortNum: true}},
 	}
 	mapped := sentPorts(d.Interfaces, nil)
-	assert.Equal(t, map[int]int{1: 1, 2: 2, 3: 3}, PlaceLocalPorts(d, mapped, false))
+	assert.Equal(t, map[int]int{1: 1, 2: 2, 3: 3}, placedPorts(d, mapped, false))
 	d.BasePorts = map[int]int{1: 1, 2: 2}
-	assert.Equal(t, map[int]int{1: 1, 2: 2, 3: 3}, PlaceLocalPorts(d, mapped, false))
+	assert.Equal(t, map[int]int{1: 1, 2: 2, 3: 3}, placedPorts(d, mapped, false))
 	d.BasePorts = map[int]int{3: 4}
-	assert.Equal(t, map[int]int{1: 1, 2: 2}, PlaceLocalPorts(d, mapped, false))
+	assert.Equal(t, map[int]int{1: 1, 2: 2}, placedPorts(d, mapped, false))
 
 	d.LocPorts = map[int]ID{1: {Subtype: PortSubtypeLocal, Value: "left"}, 2: {Subtype: PortSubtypeLocal, Value: "right"}}
 	d.BasePorts = map[int]int{1: 1, 2: 2}
-	assert.Equal(t, map[int]int{1: 1, 2: 2}, PlaceLocalPorts(d, mapped, false), "a bridge port table that lists LLDP's ports has no row for it")
+	assert.Equal(t, map[int]int{1: 1, 2: 2}, placedPorts(d, mapped, false), "a bridge port table that lists LLDP's ports has no row for it")
 
 	d.Interfaces[1], d.Interfaces[2] = named("Ethernet11"), named("Ethernet12")
 	d.LocPorts = map[int]ID{1: {Subtype: PortSubtypeLocal, Value: "port-11"}, 2: {Subtype: PortSubtypeLocal, Value: "port-12"}}
 	d.BasePorts = map[int]int{1: 2, 2: 3, 3: 4}
-	assert.Equal(t, map[int]int{1: 1, 2: 2, 3: 3}, PlaceLocalPorts(d, mapped, false), "port IDs that show the numbers to be ifIndexes against the table show it for all")
+	assert.Equal(t, map[int]int{1: 1, 2: 2, 3: 3}, placedPorts(d, mapped, false), "port IDs that show the numbers to be ifIndexes against the table show it for all")
 }
 
 // timedPlacements times n placements of a device of ports ports back to back,
@@ -1331,19 +1341,19 @@ func TestNeedsBasePorts(t *testing.T) {
 		"the number of another port is not its ifIndex": {func(d *SNMPData) { d.LocPorts[2] = name("Ethernet13") }, false},
 
 		// The interface a port ID finds can turn out to be no port, such as a VLAN interface.
-		"the port's ID is short for its interface's name": {func(d *SNMPData) { d.LocPorts[2], d.LocPorts[3] = alias, name("Eth3") }, true},
+		"the port's ID is short for its interface's name": {func(d *SNMPData) { d.LocPorts[2], d.LocPorts[3] = alias, name("Et3") }, true},
 		"each ID finds the interface with its number": {func(d *SNMPData) {
-			d.LocPorts[1], d.LocPorts[2], d.LocPorts[3] = name("Eth1"), name("Eth2"), name("Eth3")
+			d.LocPorts[1], d.LocPorts[2], d.LocPorts[3] = name("Et1"), name("Et2"), name("Et3")
 		}, false},
 		"the same, and a number without an ID": {func(d *SNMPData) {
-			d.LocPorts = map[int]ID{1: name("Eth1"), 2: name("Eth2")}
+			d.LocPorts = map[int]ID{1: name("Et1"), 2: name("Et2")}
 		}, true},
-		"the same, but for one with the interface of a third":  {func(d *SNMPData) { d.LocPorts[2], d.LocPorts[3] = name("Eth13"), name("Eth3") }, true},
+		"the same, but for one with the interface of a third":  {func(d *SNMPData) { d.LocPorts[2], d.LocPorts[3] = name("Et13"), name("Et3") }, true},
 		"the same, but for one that finds two interfaces":      {func(d *SNMPData) { d.LocPorts[3] = macID }, true},
 		"the port's ID is the MAC of its interface":            {func(d *SNMPData) { d.LocPorts[2], d.LocPorts[3] = alias, macID; d.Interfaces[2] = d.Interfaces[13] }, true},
 		"the port's ID is the MAC of two interfaces":           {func(d *SNMPData) { d.LocPorts[1], d.LocPorts[3] = alias, macID }, true},
-		"another port's ID is short for the name of a third":   {func(d *SNMPData) { d.LocPorts[2] = name("Eth13") }, true},
-		"no other port's ID finds the interface of its number": {func(d *SNMPData) { d.LocPorts[1], d.LocPorts[2] = alias, name("Eth13") }, false},
+		"another port's ID is short for the name of a third":   {func(d *SNMPData) { d.LocPorts[2] = name("Et13") }, true},
+		"no other port's ID finds the interface of its number": {func(d *SNMPData) { d.LocPorts[1], d.LocPorts[2] = alias, name("Et13") }, false},
 		"the port's ID is the name of its interface":           {func(d *SNMPData) { d.LocPorts[3] = name(" ethernet3") }, false},
 		"the same with a dot and no letter":                    {func(d *SNMPData) { d.LocPorts[3] = name("1.3"); d.Interfaces[3] = named("1.3") }, false},
 
@@ -1472,7 +1482,7 @@ func TestPlaceLocalPortsWorkGrowsWithThePorts(t *testing.T) {
 					d.BasePorts[i], d.LocPorts[i] = 100+i, shape.id(i, port)
 					mapped = append(mapped, sentPort(100+i))
 				}
-				return func() map[int]int { return PlaceLocalPorts(d, mapped, false) }
+				return func() map[int]int { return placedPorts(d, mapped, false) }
 			}
 			if shape.placed {
 				require.Len(t, place(many)(), many, "each number placed by its port ID")
@@ -1497,6 +1507,45 @@ func TestPlaceLocalPortsWorkGrowsWithThePorts(t *testing.T) {
 	}
 }
 
+// Of two or more LLDP ports that lead to one interface none is placed. A port ID that one of
+// them has to itself still names the interface when it is a whole name or the MAC of it.
+func TestPlaceLocalPortsTellsTheSharedPortIDs(t *testing.T) {
+	name := func(text string) ID { return ID{Subtype: PortSubtypeInterfaceName, Value: text} }
+	number := func(text string) ID { return ID{Subtype: PortSubtypeLocal, Value: text} }
+	mac := ID{Subtype: PortSubtypeMAC, Value: "\x00\x00\x5e\x00\x53\x12"}
+	macText := ID{Subtype: PortSubtypeMAC, Value: "00:00:5E:00:53:12"}
+	sentTwo := []LocalInterface{sentPort(2), sentPort(5)}
+	for _, tt := range []struct {
+		name      string
+		port      WalkedInterface // with ifIndex 2, beside a port "5"
+		ids       map[int]ID
+		byIfIndex bool
+		placed    map[int]int
+		sharedIDs []ID
+	}{
+		{name: "like the name of another", port: named("Port2"), ids: map[int]ID{2: name("Port2"), 9: name("PortE2")}, sharedIDs: []ID{name("PortE2")}},
+		{name: "both only like it", port: named("Port2"), ids: map[int]ID{8: name("Po2"), 9: name("PortE2")}, sharedIDs: []ID{name("Po2"), name("PortE2")}},
+		{name: "a name and a number", port: named("Port2"), ids: map[int]ID{2: number("5"), 5: name("5"), 9: name("Port2")}, placed: map[int]int{9: 2}, sharedIDs: []ID{number("5"), name("5")}},
+		{name: "in another case", port: named("Port2"), ids: map[int]ID{2: name("Port2"), 9: name("port2 ")}, sharedIDs: []ID{name("Port2"), name("port2 ")}},
+		{name: "the two names of the interface", port: WalkedInterface{Descr: "GigabitEthernet1/0/2", Name: "Gi1/0/2"}, ids: map[int]ID{2: name("Gi1/0/2"), 9: name("GigabitEthernet1/0/2")}},
+		{name: "one MAC", port: WalkedInterface{Name: "Port2", MAC: "00005e005312"}, ids: map[int]ID{2: mac, 9: mac}, sharedIDs: []ID{mac, mac}},
+		{name: "one MAC, once as text", port: WalkedInterface{Name: "Port2", MAC: "00005e005312"}, ids: map[int]ID{2: mac, 9: macText}, sharedIDs: []ID{mac, macText}},
+		{name: "the name and the MAC", port: WalkedInterface{Name: "Port2", MAC: "00005e005312"}, ids: map[int]ID{2: name("Port2"), 9: mac}},
+		{name: "by its number, with a text that names nothing", port: named("Port2"), ids: map[int]ID{2: number("uplink"), 9: name("Port2")}, byIfIndex: true},
+		{name: "each its own", port: named("Port2"), ids: map[int]ID{2: name("Port2"), 5: name("5")}, placed: map[int]int{2: 2, 5: 5}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := SNMPData{Interfaces: map[int]WalkedInterface{2: tt.port, 5: named("5")}, LocPorts: tt.ids}
+			placed, shared := PlaceLocalPorts(d, sentTwo, tt.byIfIndex)
+			if tt.placed == nil {
+				tt.placed = map[int]int{}
+			}
+			assert.Equal(t, tt.placed, placed)
+			assert.Equal(t, tt.sharedIDs, shared)
+		})
+	}
+}
+
 // Port IDs that differ only in case name the same interfaces. Each is looked
 // up once, and what is kept of it is what the steps read, not a list of every
 // interface it names: placing them allocates no more than placing as many port
@@ -1514,7 +1563,7 @@ func TestPlaceLocalPortsKeepsNoListPerPortID(t *testing.T) {
 		var before, after runtime.MemStats
 		runtime.GC()
 		runtime.ReadMemStats(&before)
-		placed := PlaceLocalPorts(d, mapped, false)
+		placed := placedPorts(d, mapped, false)
 		runtime.ReadMemStats(&after)
 		require.Empty(t, placed, "no port ID names one interface")
 		return after.TotalAlloc - before.TotalAlloc

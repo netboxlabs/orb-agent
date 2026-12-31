@@ -19,7 +19,8 @@ func DeviceNamesMatch(a, b string) bool {
 
 // PortNamesMatch reports whether two port names are the same, ignoring ASCII case
 // and surrounding space, allowing one to abbreviate the other's leading letters
-// ("Gi1/0/1" and "GigabitEthernet1/0/1"). An empty name matches nothing.
+// ("Gi1/0/1" and "GigabitEthernet1/0/1"). An empty name matches nothing, and a name
+// that Linux gives a port only itself.
 func PortNamesMatch(a, b string) bool {
 	a = foldASCII(strings.TrimSpace(a))
 	b = foldASCII(strings.TrimSpace(b))
@@ -31,10 +32,18 @@ func PortNamesMatch(a, b string) bool {
 	}
 	al, ar := splitLetters(a)
 	bl, br := splitLetters(b)
-	if al == "" || bl == "" || ar == "" || ar != br {
+	if al == "" || bl == "" || ar == "" || ar != br || isLinuxPort(a) || isLinuxPort(b) {
 		return false
 	}
 	return strings.HasPrefix(al, bl) || strings.HasPrefix(bl, al)
+}
+
+// isLinuxPort reports whether a folded name is "eth" and a number, as Linux names a port.
+// A switch whose system runs on Linux can have a management port "eth0" and a front port
+// "Ethernet0".
+func isLinuxPort(name string) bool {
+	number, ok := strings.CutPrefix(name, "eth")
+	return ok && strings.Trim(number, "0123456789") == ""
 }
 
 // nameFit says how well the names of an interface fit the text that names one, 0 when

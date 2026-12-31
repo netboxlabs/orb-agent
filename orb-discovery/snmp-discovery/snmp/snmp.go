@@ -158,7 +158,7 @@ func (s *Host) Walk(ctx context.Context, objectIDs map[string]int, first ...stri
 			order = append(order, objectID)
 		}
 	}
-	if EveryRow(ctx) && len(first) > 0 && order[0] == first[0] {
+	if EveryRow(ctx) && len(first) > 0 && len(order) > 0 && order[0] == first[0] {
 		s.first = first[0]
 		order = append(order, s.first)
 	}
@@ -415,25 +415,33 @@ func EveryRow(ctx context.Context) bool { return ctx.Value(everyRowKey{}) != nil
 
 // walkEveryRow is gosnmp's Walk under WithEveryRow. A table that ends right
 // after a status is ended by it: the process that serves the table may have
-// left the agent. noSuchName is how an SNMPv1 agent ends its MIB.
+// left the agent. noSuchName is how an SNMPv1 agent ends its MIB. Under a later
+// version it is an error, but a proxy may pass on that of such an agent (RFC 3584),
+// so it ends the table when it comes every time.
 func (c *Client) walkEveryRow(root string, fn gosnmp.WalkFunc) error {
 	root = "." + strings.TrimPrefix(root, ".")
 	ask, oid := c.GetNext, root
 	var status error // what the agent answered with since the last row
 	for first := true; ; first = false {
 		reply, err := ask([]string{oid})
-		for sent := 0; err == nil && reply.Error != gosnmp.NoError && reply.Error != gosnmp.NoSuchName; sent++ {
+		end := status // what a noSuchName that stays ends the table with
+		for sent := 0; err == nil && reply.Error != gosnmp.NoError; sent++ {
+			noName, last := reply.Error == gosnmp.NoSuchName, sent == c.Retries
+			if noName && (last || c.Version == gosnmp.Version1) {
+				return end
+			}
 			status = fmt.Errorf("%w: %s", ErrWalkErrored, reply.Error)
-			if sent == c.Retries {
+			if last {
 				return status
+			}
+			if !noName {
+				end = status
 			}
 			reply, err = ask([]string{oid})
 		}
 		switch {
 		case err != nil:
 			return err
-		case reply.Error == gosnmp.NoSuchName:
-			return status
 		case reply.PDUType != gosnmp.GetResponse || len(reply.Variables) == 0:
 			return fmt.Errorf("%w: a %s with %d values", ErrWalkErrored, reply.PDUType, len(reply.Variables))
 		}

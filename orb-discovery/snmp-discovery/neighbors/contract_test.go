@@ -34,13 +34,15 @@ type contractCase struct {
 }
 
 type contractRecord struct {
-	Key        string              `json:"key"`
-	Names      []string            `json:"names"`
-	ChassisID  *contractID         `json:"chassis_id"`
-	LLDPRead   bool                `json:"lldp_read"`
-	Interfaces []contractInterface `json:"interfaces"`
-	Neighbors  []contractNeighbor  `json:"neighbors"`
-	Unplaced   []contractNeighbor  `json:"unplaced"`
+	Key           string              `json:"key"`
+	Names         []string            `json:"names"`
+	ChassisID     *contractID         `json:"chassis_id"`
+	LLDPRead      bool                `json:"lldp_read"`
+	Interfaces    []contractInterface `json:"interfaces"`
+	UnsentMACs    []string            `json:"unsent_macs"`     // of interfaces that are not among interfaces
+	SharedPortIDs []*contractID       `json:"shared_port_ids"` // of its own LLDP ports, those that find no port
+	Neighbors     []contractNeighbor  `json:"neighbors"`
+	Unplaced      []contractNeighbor  `json:"unplaced"`
 }
 
 type contractInterface struct {
@@ -53,6 +55,7 @@ type contractInterface struct {
 	Parent    string      `json:"parent"`
 	PortID    *contractID `json:"port_id"`
 	HearsOnly bool        `json:"hears_only"`
+	Unsent    bool        `json:"unsent"` // with hears_only
 }
 
 type contractNeighbor struct {
@@ -130,9 +133,10 @@ func (id *contractID) toID(t *testing.T) *neighbors.ID {
 func (r contractRecord) toRecord(t *testing.T) neighbors.Record {
 	t.Helper()
 	rec := neighbors.Record{
-		Names:     r.Names,
-		ChassisID: r.ChassisID.toID(t),
-		LLDPRead:  r.LLDPRead,
+		Names:      r.Names,
+		ChassisID:  r.ChassisID.toID(t),
+		LLDPRead:   r.LLDPRead,
+		UnsentMACs: r.UnsentMACs,
 	}
 	for _, i := range r.Interfaces {
 		rec.Interfaces = append(rec.Interfaces, neighbors.Interface{
@@ -145,6 +149,7 @@ func (r contractRecord) toRecord(t *testing.T) neighbors.Record {
 			Parent:    i.Parent,
 			PortID:    i.PortID.toID(t),
 			HearsOnly: i.HearsOnly,
+			Unsent:    i.Unsent,
 			Payload:   r.Key + " " + i.Device + " " + i.Name,
 		})
 	}
@@ -161,6 +166,9 @@ func (r contractRecord) toRecord(t *testing.T) neighbors.Record {
 			})
 		}
 		return out
+	}
+	for _, id := range r.SharedPortIDs {
+		rec.SharedPortIDs = append(rec.SharedPortIDs, *id.toID(t))
 	}
 	rec.Neighbors = toRows(r.Neighbors)
 	rec.Unplaced = toRows(r.Unplaced)
@@ -259,7 +267,7 @@ func TestContract(t *testing.T) {
 func caseNeeds(c contractCase) []string {
 	var ids []*contractID
 	for _, r := range c.Records {
-		if r.ChassisID != nil {
+		if r.ChassisID != nil || len(r.SharedPortIDs) > 0 {
 			return []string{"lldp_ids"}
 		}
 		for _, i := range r.Interfaces {
@@ -301,6 +309,12 @@ func TestContractCasesAreWellFormed(t *testing.T) {
 			checkID(r.Key+" chassis_id", r.ChassisID)
 			for _, i := range r.Interfaces {
 				checkID(r.Key+" "+i.Name+" port_id", i.PortID)
+				assert.True(t, i.HearsOnly || !i.Unsent, "%s: %s %s is unsent but ends cables", c.Name, r.Key, i.Name)
+			}
+			for _, id := range r.SharedPortIDs {
+				if assert.NotNil(t, id, "%s: %s has no ID among its shared_port_ids", c.Name, r.Key) {
+					checkID(r.Key+" shared_port_ids", id)
+				}
 			}
 			for _, n := range slices.Concat(r.Neighbors, r.Unplaced) {
 				checkID(r.Key+" row chassis_id", n.ChassisID)
@@ -309,6 +323,7 @@ func TestContractCasesAreWellFormed(t *testing.T) {
 			if !r.LLDPRead {
 				assert.Empty(t, r.Neighbors, "%s: %s is not read but has rows", c.Name, r.Key)
 				assert.Empty(t, r.Unplaced, "%s: %s is not read but has rows", c.Name, r.Key)
+				assert.Empty(t, r.SharedPortIDs, "%s: %s is not read but has IDs of LLDP ports", c.Name, r.Key)
 			}
 		}
 		for _, l := range c.Expect.Links {
