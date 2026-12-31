@@ -51,11 +51,11 @@ type heartbeater struct {
 	bundleRetriever BundleStateRetriever
 	lastRestartTS   time.Time
 
+	// mu is held until a session has taken the place of another, or has been
+	// stopped, so only one runs at a time and none starts during a stop.
 	mu            sync.Mutex
 	sessionCancel context.CancelFunc
-	// sessionDone is closed when the last session has ended. Each session has
-	// its own: stop() can still wait for one when the next one starts.
-	sessionDone chan struct{}
+	wg            sync.WaitGroup
 }
 
 func newHeartbeater(logger *slog.Logger, backendState backend.StateRetriever, policyManager policymgr.PolicyManager, groupRetriever GroupRetriever, bundleRetriever BundleStateRetriever) *heartbeater {
@@ -73,48 +73,41 @@ func newHeartbeater(logger *slog.Logger, backendState backend.StateRetriever, po
 // then starts a new loop with its own ticker until the session context is cancelled or stop() runs.
 func (hb *heartbeater) StartHeartbeats(parentCtx context.Context, heartbeatTopic string, agentID string, publishFunc func(ctx context.Context, topic string, payload []byte) error, onFailure func()) {
 	hb.mu.Lock()
-	for hb.sessionCancel != nil {
-		prev, prevDone := hb.sessionCancel, hb.sessionDone
-		// Keep sessionCancel set until the session has ended so concurrent stop()
-		// still observes an active session and cancels the same context instead of
-		// treating the heartbeater as idle (OBS-2315 review).
-		hb.mu.Unlock()
-		prev()
-		<-prevDone
-		hb.mu.Lock()
-		if hb.sessionDone == prevDone {
-			break
-		}
-		// Another start waited for that session too and has begun its own.
+	defer hb.mu.Unlock()
+	if parentCtx.Err() != nil {
+		// The agent has closed this connection, so the session can be the next one's.
+		hb.logger.Debug("connection closed before its heartbeats started")
+		return
 	}
+	hb.endSession()
 	childCtx, cancel := context.WithCancel(parentCtx)
-	done := make(chan struct{})
-	hb.sessionCancel, hb.sessionDone = cancel, done
-	hb.mu.Unlock()
+	hb.sessionCancel = cancel
 
-	go func() {
-		defer close(done)
+	hb.wg.Go(func() {
 		ticker := time.NewTicker(heartbeatTickInterval)
 		defer ticker.Stop()
 		hb.runHeartbeatLoop(childCtx, ticker, heartbeatTopic, agentID, publishFunc, onFailure)
-	}()
+	})
 }
 
 func (hb *heartbeater) stop(heartbeatTopic string, publishFunc func(ctx context.Context, topic string, payload []byte) error) {
 	hb.mu.Lock()
-	cancel, done := hb.sessionCancel, hb.sessionDone
-	hb.sessionCancel = nil
-	hb.mu.Unlock()
-
-	if cancel != nil {
-		cancel()
-		<-done
-	}
+	defer hb.mu.Unlock()
+	hb.endSession()
 
 	// Always send the offline heartbeat here. The goroutine exits cleanly on
 	// ctx.Done() without sending it, so stop() is the sole sender — called only
 	// when the MQTT connection is still alive (before connectionManager.Disconnect).
 	hb.sendSingleHeartbeat(context.Background(), heartbeatTopic, publishFunc, "", time.Now(), messages.HeartbeatState(messages.Offline), nil)
+}
+
+// endSession cancels the last session, if there was one, and waits for it to exit. The caller
+// holds mu.
+func (hb *heartbeater) endSession() {
+	if hb.sessionCancel != nil {
+		hb.sessionCancel()
+		hb.wg.Wait()
+	}
 }
 
 func (hb *heartbeater) runHeartbeatLoop(ctx context.Context, ticker *time.Ticker, heartbeatTopic string, agentID string, publishFunc func(ctx context.Context, topic string, payload []byte) error, onFailure func()) {

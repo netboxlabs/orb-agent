@@ -11,7 +11,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -410,7 +409,7 @@ func TestHeartbeater_SendHeartbeats_InitialHeartbeat(t *testing.T) {
 
 	// Cancel context — goroutine exits cleanly without sending an offline heartbeat
 	cancel()
-	<-hb.sessionDone
+	hb.wg.Wait()
 
 	// Assert
 	mockPublish.AssertExpectations(t)
@@ -437,7 +436,7 @@ func TestHeartbeater_SendHeartbeats_PeriodicHeartbeats(t *testing.T) {
 
 	// Cancel context
 	cancel()
-	<-hb.sessionDone
+	hb.wg.Wait()
 
 	// Give time for cleanup
 	time.Sleep(10 * time.Millisecond)
@@ -471,7 +470,7 @@ func TestHeartbeater_SendHeartbeats_ContextCancellation(t *testing.T) {
 
 	// Cancel context immediately
 	cancel()
-	<-hb.sessionDone
+	hb.wg.Wait()
 
 	// Assert
 	mockPublish.AssertExpectations(t)
@@ -499,7 +498,7 @@ func TestHeartbeater_SendHeartbeats_PublishErrors(t *testing.T) {
 
 	// Cancel context
 	cancel()
-	<-hb.sessionDone
+	hb.wg.Wait()
 
 	// Give time for cleanup
 	time.Sleep(10 * time.Millisecond)
@@ -531,7 +530,7 @@ func TestHeartbeater_SendHeartbeats_ConcurrentCancellation(t *testing.T) {
 
 	// Give time for everything to complete
 	time.Sleep(50 * time.Millisecond)
-	<-hb.sessionDone
+	hb.wg.Wait()
 
 	// Assert - should not panic or hang
 	// The test passes if we reach this point without deadlock
@@ -569,7 +568,7 @@ func TestHeartbeater_SendHeartbeats_HeartbeatStates(t *testing.T) {
 
 	// Cancel to trigger offline heartbeat
 	cancel()
-	<-hb.sessionDone
+	hb.wg.Wait()
 
 	// Assert - now safe to read capturedPayloads
 	mutex.Lock()
@@ -699,10 +698,10 @@ func TestHeartbeater_ContextDone_OfflineHeartbeatSentByStop(t *testing.T) {
 	time.Sleep(20 * time.Millisecond) // let initial Online heartbeat send
 
 	// Simulate monitorCtx cancellation — the race window.
-	// Wait for the session's end so we know the goroutine has fully exited before
+	// Wait on the WaitGroup so we know the goroutine has fully exited before
 	// calling stop(), eliminating the timing dependency.
 	parentCancel()
-	<-hb.sessionDone
+	hb.wg.Wait()
 
 	// Now call stop() (simulating Disconnect() in Stop())
 	close(stopCalled)
@@ -2010,80 +2009,109 @@ func TestHeartbeater_StartHeartbeats_ReplacesPriorSession(t *testing.T) {
 	mockPublish.AssertExpectations(t)
 }
 
-// TestHeartbeater_StopWaitsOnlyForTheSessionItStops verifies that a stop still waiting for its
-// session does not wait for the one that starts meanwhile. Two sessions counted in one WaitGroup
-// can also crash the agent, since it must not be used again before every wait on it has returned.
-func TestHeartbeater_StopWaitsOnlyForTheSessionItStops(t *testing.T) {
-	hb := createTestHeartbeater()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	testTopic := "test/heartbeat"
-	publish := func(context.Context, string, []byte) error { return nil }
-	inFlight, release := make(chan struct{}, 1), make(chan struct{})
-
-	hb.StartHeartbeats(ctx, testTopic, "test-agent-id", func(context.Context, string, []byte) error {
+// startBlockedSession starts a session whose heartbeat stays on its way until release is closed.
+// It returns the context of that heartbeat, which ends with the session.
+func startBlockedSession(ctx context.Context, hb *heartbeater, release <-chan struct{}) context.Context {
+	inFlight := make(chan context.Context, 1)
+	hb.StartHeartbeats(ctx, "test/heartbeat", "test-agent-id", func(ctx context.Context, _ string, _ []byte) error {
 		select {
-		case inFlight <- struct{}{}:
+		case inFlight <- ctx:
 		default:
 		}
 		<-release
 		return nil
 	}, nil)
-	<-inFlight
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		hb.stop(testTopic, publish)
-	}()
-	require.Eventually(t, func() bool {
-		hb.mu.Lock()
-		defer hb.mu.Unlock()
-		return hb.sessionCancel == nil
-	}, 5*time.Second, time.Millisecond, "the stop did not begin")
-	hb.StartHeartbeats(ctx, testTopic, "test-agent-id", publish, nil)
+	return <-inFlight
+}
+
+// TestHeartbeater_ASessionThatStartsDuringAStopComesAfterIt verifies that a session starts only
+// after a stop that still waits for the last one has sent its offline heartbeat. Fleet would take
+// the agent for offline if that came after the first heartbeat of the new session. Nor may a start
+// use the WaitGroup while a stop waits on it, which can crash the agent.
+func TestHeartbeater_ASessionThatStartsDuringAStopComesAfterIt(t *testing.T) {
+	hb := createTestHeartbeater()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	release := make(chan struct{})
+	session := startBlockedSession(ctx, hb, release)
+
+	sent := make(chan messages.HeartbeatState, 100)
+	publish := func(_ context.Context, _ string, payload []byte) error {
+		var heartbeat messages.Heartbeat
+		assert.NoError(t, json.Unmarshal(payload, &heartbeat))
+		sent <- messages.HeartbeatState(heartbeat.State)
+		return nil
+	}
+	go hb.stop("test/heartbeat", func(ctx context.Context, topic string, payload []byte) error {
+		time.Sleep(20 * time.Millisecond) // time for the start to overtake the offline heartbeat
+		return publish(ctx, topic, payload)
+	})
+	<-session.Done() // the stop waits for the blocked session
+	go hb.StartHeartbeats(ctx, "test/heartbeat", "test-agent-id", publish, nil)
+	time.Sleep(20 * time.Millisecond) // time to overtake the stop
+	assert.Empty(t, sent, "both wait for the blocked session to end")
 	close(release)
 
-	select {
-	case <-stopped:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the stop waits for the session that started after it")
+	for _, want := range []messages.HeartbeatState{messages.Offline, messages.Online} {
+		select {
+		case state := <-sent:
+			assert.Equal(t, want, state)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no heartbeat, want state %d", want)
+		}
 	}
+	hb.stop("test/heartbeat", publish)
+}
+
+// TestHeartbeater_AStartForAClosedConnectionLeavesTheSession verifies that a start that comes only
+// after the agent has closed its connection does not end the session of the next connection.
+func TestHeartbeater_AStartForAClosedConnectionLeavesTheSession(t *testing.T) {
+	hb := createTestHeartbeater()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	closed, closeConnection := context.WithCancel(context.Background())
+	closeConnection()
+	var sent atomic.Int64
+	publish := func(context.Context, string, []byte) error {
+		sent.Add(1)
+		return nil
+	}
+
+	hb.StartHeartbeats(ctx, "test/heartbeat", "test-agent-id", publish, nil)
+	hb.StartHeartbeats(closed, "test/heartbeat", "test-agent-id", publish, nil)
+	atStart := sent.Load()
+	assert.Eventually(t, func() bool { return sent.Load() > atStart+2 }, 5*time.Second, time.Millisecond, "the session has ended")
+	hb.stop("test/heartbeat", publish)
 }
 
 // TestHeartbeater_TwoStartsWaitingForOneSessionLeaveOne verifies that of two starts that wait for
 // the same session, the later one ends the session of the other. Nothing would stop that one any
 // more, and it could send a heartbeat after the offline one.
 func TestHeartbeater_TwoStartsWaitingForOneSessionLeaveOne(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		hb := createTestHeartbeater()
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		testTopic := "test/heartbeat"
-		var sent atomic.Int64
-		publish := func(context.Context, string, []byte) error {
-			sent.Add(1)
-			return nil
-		}
-		release := make(chan struct{})
-		hb.StartHeartbeats(ctx, testTopic, "test-agent-id", func(context.Context, string, []byte) error {
-			<-release
-			return nil
-		}, nil)
-		synctest.Wait() // the first session is in its heartbeat
-		for range 2 {
-			go hb.StartHeartbeats(ctx, testTopic, "test-agent-id", publish, nil)
-		}
-		synctest.Wait()
-		assert.Zero(t, sent.Load(), "both wait for the first session to end")
-		close(release)
-		synctest.Wait() // both have started one
+	hb := createTestHeartbeater()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	release := make(chan struct{})
+	startBlockedSession(ctx, hb, release)
 
-		hb.stop(testTopic, publish)
-		atStop := sent.Load()
-		time.Sleep(3 * heartbeatTickInterval)
-		synctest.Wait()
-		assert.Equal(t, atStop, sent.Load(), "a session runs on after the stop")
-	})
+	var sent atomic.Int64
+	publish := func(context.Context, string, []byte) error {
+		sent.Add(1)
+		return nil
+	}
+	var starts sync.WaitGroup
+	for range 2 {
+		starts.Go(func() { hb.StartHeartbeats(ctx, "test/heartbeat", "test-agent-id", publish, nil) })
+	}
+	time.Sleep(20 * time.Millisecond)
+	assert.Zero(t, sent.Load(), "both wait for the first session to end")
+	close(release)
+	starts.Wait()
+
+	hb.stop("test/heartbeat", publish)
+	atStop := sent.Load()
+	time.Sleep(3 * heartbeatTickInterval)
+	assert.Equal(t, atStop, sent.Load(), "a session runs on after the stop")
 }
 
 func TestHeartbeater_GetPolicyState_PropagatesTargetsFromRunData(t *testing.T) {
