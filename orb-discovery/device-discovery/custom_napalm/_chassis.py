@@ -19,6 +19,8 @@ Output payload shape (consumed by translate)::
         "domain": "1" | None,
     }
 
+A member of a modular chassis has ``"slots": [12, 23]`` too; see ``ChassisMember``.
+
 Returning ``None`` (no valid members after validation) signals the
 translate layer to keep the existing single-Device path.
 """
@@ -68,9 +70,15 @@ class ChassisMember:
     priority: int | None = None
     mac: str | None = None
     state: str | None = None
+    # The first and the last line card slot of a modular member, where port names
+    # start with the slot ("xe-12/0/0") and not with the member's id.
+    slots: list[int] | None = None
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        member = asdict(self)
+        if self.slots is None:
+            del member["slots"]
+        return member
 
 
 def to_payload(members: list[ChassisMember], domain: str | None = None) -> dict | None:
@@ -190,7 +198,8 @@ def parse_member_id(if_name: str) -> int | None:
       - Catalyst chassis in StackWise Virtual: TenGigabitEthernet2/1/0/5 -> 2
       - Subinterfaces: GigabitEthernet1/0/1.100 -> 1
       - Lanes of a split port: et-1/0/1:0 -> 1, HundredGigE2/6/0/1/1 -> 2
-      - Junos FPC-style: et-0/0/0 -> 0, ge-1/0/0 -> 1, mge-2/0/0 -> 2
+      - Junos FPC-style: et-0/0/0 -> 0, ge-1/0/0 -> 1, mge-2/0/0 -> 2. On a modular
+        chassis this is a line card slot, and the member's ``slots`` tell whose
       - Aruba CX bare digits: 1/1/1 -> 1
       - HP / H3C Comware speed prefixes (batch 4 — IRF):
         Ten-GigabitEthernet1/0/49 -> 1, Twenty-FiveGigE2/0/1 -> 2,

@@ -56,6 +56,12 @@ def test_chassis_member_to_dict_full():
     }
 
 
+def test_chassis_member_to_dict_with_slots():
+    """The slots of a modular member are part of the dict; the other members have no such key."""
+    m = ChassisMember(id=1, serial="FOC1234", slots=[12, 23])
+    assert m.to_dict() == {**ChassisMember(id=1, serial="FOC1234").to_dict(), "slots": [12, 23]}
+
+
 def test_to_payload_drops_members_without_serial(caplog):
     """Members without a serial are dropped (and a warning logged) before payload is built."""
     members = [

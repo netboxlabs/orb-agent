@@ -418,6 +418,10 @@ def _interface_to_switchport_info(intf_elem, resolve_vlan_name=None) -> Switchpo
     )
 
 
+# The line card slots of a member, "(FPC  12- 23)".
+_JUNOS_SLOT_RANGE_RE = re.compile(r"(\d+)-\s*(\d+)")
+
+
 def _junos_get_chassis_members_impl(driver) -> dict | None:
     """
     Implementation of JunOSDriver.get_chassis_members (factored for testability).
@@ -439,6 +443,9 @@ def _junos_get_chassis_members_impl(driver) -> dict | None:
             ...
           </member-list>
         </virtual-chassis-information>
+
+    Modular chassis number their line card slots across the members, and a
+    member has ``<fpc-slot-range>(FPC  12- 23)</fpc-slot-range>`` too.
 
     Standalone EX/QFX (no VC configured) raises ``RpcError`` or returns no
     members; both produce ``None`` so translate falls through to the
@@ -494,6 +501,8 @@ def _junos_get_chassis_members_impl(driver) -> dict | None:
         # Strip it so normalize_role's lookup ("master" → "active") works.
         raw_role = _text(_find_child(m, "member-role")).rstrip("*").strip()
 
+        slots = _JUNOS_SLOT_RANGE_RE.search(_text(_find_child(m, "fpc-slot-range")))
+
         members.append(
             ChassisMember(
                 id=mid,
@@ -503,6 +512,7 @@ def _junos_get_chassis_members_impl(driver) -> dict | None:
                 priority=_maybe_int(_text(_find_child(m, "member-priority"))),
                 mac=_text(_find_child(m, "member-mac-address")) or None,
                 state=status or None,
+                slots=[int(slots[1]), int(slots[2])] if slots else None,
             )
         )
 

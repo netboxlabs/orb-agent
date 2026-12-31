@@ -55,6 +55,14 @@ def _is_valid_chassis_member(m: object) -> bool:
     if prio is not None and (not isinstance(prio, int) or isinstance(prio, bool)):
         logger.warning("chassis_members: dropping member %r — non-int priority", mid)
         return False
+    slots = m.get("slots")
+    if slots is not None and not (
+        isinstance(slots, list)
+        and [type(n) for n in slots] == [int, int]
+        and 0 <= slots[0] <= slots[1]
+    ):
+        logger.warning("chassis_members: dropping member %r — malformed slots", mid)
+        return False
     return True
 
 
@@ -67,9 +75,9 @@ def validate_chassis_payload(payload) -> list[dict] | None:
     and non-empty serials) falls through to the single-Device
     path. Members with duplicate ids or duplicate serials are dropped after the first
     occurrence (with a warning). Optional fields (``model``, ``mac``, ``state``,
-    ``role``) must be str or None; ``priority`` must be int or None — bad types drop
-    the member rather than crashing translate. Two or more valid members are required
-    to emit VC.
+    ``role``) must be str or None; ``priority`` must be int or None; ``slots`` must be
+    a list of two ints or None — bad types drop the member rather than crashing
+    translate. Two or more valid members are required to emit VC.
     """
     if not isinstance(payload, dict):
         return None
@@ -176,8 +184,7 @@ def _copy_master_ref_fields(stub: pb.Device, master_dev: pb.Device) -> None:
 def _route_interfaces_by_member(
     interfaces: dict,
     interfaces_ip: dict,
-    valid_ids: set[int],
-    master_id: int,
+    members: list[dict],
     vc_name: str,
 ) -> tuple[dict[int, dict], dict[int, dict]]:
     """
@@ -186,7 +193,8 @@ def _route_interfaces_by_member(
     Routing rules:
 
     - No parseable member id (``Vlan``, ``Loopback``, ``Port-channel``, etc.) → master.
-    - Parseable member id that matches a validated member → that member.
+    - Parseable member id that matches a validated member → that member. The ports of
+      modular members have a line card slot there → the member with that slot.
     - Parseable member id that does NOT match any validated member → SKIPPED with a
       WARNING. This case fires when a physical member was dropped during validation
       (missing serial, duplicate id, etc.) but the device still reported its ports
@@ -200,20 +208,23 @@ def _route_interfaces_by_member(
     """
     from custom_napalm._chassis import parse_member_id
 
-    grouped_interfaces: dict[int, dict] = {mid: {} for mid in valid_ids}
-    grouped_ips: dict[int, dict] = {mid: {} for mid in valid_ids}
+    grouped_interfaces: dict[int, dict] = {m["id"]: {} for m in members}
+    grouped_ips: dict[int, dict] = {m["id"]: {} for m in members}
+    numbered_by = "line card slot" if any(m.get("slots") for m in members) else "member id"
 
     def _route(if_name: str, kind: str) -> int | None:
-        mid = parse_member_id(if_name)
-        if mid is None:
-            return master_id
-        if mid in valid_ids:
-            return mid
+        number = parse_member_id(if_name)
+        if number is None:
+            return members[0]["id"]
+        for m in members:
+            first, last = m.get("slots") or (m["id"], m["id"])
+            if first <= number <= last:
+                return m["id"]
         logger.warning(
-            "chassis stack %r: %s %r references unknown member id %d "
+            "chassis stack %r: %s %r references unknown %s %d "
             "(member dropped during validation or absent from chassis_members); "
             "skipping rather than misattributing to master",
-            vc_name, kind, if_name, mid,
+            vc_name, kind, if_name, numbered_by, number,
         )
         return None
 
@@ -397,7 +408,7 @@ def translate_as_stack(
     # ascending by id in validate_chassis_payload.
     member_ids = [m["id"] for m in members]
     grouped_interfaces, grouped_ips = _route_interfaces_by_member(
-        interfaces, interfaces_ip, set(member_ids), master_id, vc_name,
+        interfaces, interfaces_ip, members, vc_name,
     )
 
     # Emit per-member module / module-bay entities into a SEPARATE list so

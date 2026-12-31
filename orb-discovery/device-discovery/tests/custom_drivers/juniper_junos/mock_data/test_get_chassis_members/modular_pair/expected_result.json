@@ -1,0 +1,25 @@
+{
+  "members": [
+    {
+      "id": 0,
+      "serial": "JN0000000AFA",
+      "model": "mx240",
+      "role": "active",
+      "priority": 129,
+      "mac": null,
+      "state": "Prsnt",
+      "slots": [0, 11]
+    },
+    {
+      "id": 1,
+      "serial": "JN0000000AFB",
+      "model": "mx240",
+      "role": "standby",
+      "priority": 129,
+      "mac": null,
+      "state": "Prsnt",
+      "slots": [12, 23]
+    }
+  ],
+  "domain": null
+}
