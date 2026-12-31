@@ -17,6 +17,12 @@ type Interface struct {
 	Payload   any      // what the cable builder needs to reference it; never read here
 }
 
+// areOne reports whether two entries of a record, either of them nil when it has none, are
+// one interface in NetBox: both are sent, on one device and by one name.
+func areOne(a, b *Interface) bool {
+	return a != nil && b != nil && !a.Unsent && !b.Unsent && a.Device == b.Device && a.Name == b.Name
+}
+
 // Neighbor is one row heard on a local port, as collected.
 type Neighbor struct {
 	LocalPort   string // "" in Record.Unplaced

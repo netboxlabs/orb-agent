@@ -49,8 +49,13 @@ func isLinuxPort(name string) bool {
 // nameFit says how well the names of an interface fit the text that names one, 0 when
 // none does. One that is the text goes before one that only matches it (see
 // PortNamesMatch), and the ifName, which LLDP agents give as the port ID, before any
-// other. Of two alike, the one with no name that does not match goes first.
-func nameFit(text, ifName string, names ...string) int {
+// other. Of two alike, the one with no name that does not match goes first. A port whose
+// ifName is the text goes before all else, and its other names say nothing: another port
+// with that ifName gives the same port ID.
+func nameFit(text, ifName string, port bool, names ...string) int {
+	if port && sameName(ifName, text) && strings.TrimSpace(text) != "" {
+		return 7
+	}
 	fit, all := 0, 1
 	for _, name := range names {
 		switch {

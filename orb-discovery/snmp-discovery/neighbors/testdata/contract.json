@@ -15721,6 +15721,181 @@
       }
     },
     {
+      "name": "a_port_id_that_is_the_ifname_of_two_ports_finds_neither",
+      "needs": [],
+      "require_both_ends": false,
+      "records": [
+        {"key": "t1", "names": ["sw-a"], "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet1", "chassis_id": {"text": "00:00:5e:00:53:02"}, "system_name": "sw-b", "port_id": {"text": "uplink"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t2", "names": ["sw-b"], "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b", "name": "uplink(primary)", "alt_names": ["uplink"], "if_name": "uplink", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b", "name": "uplink", "if_name": "uplink", "type": "1000base-t", "mac": "00005e005328"},
+           {"device": "dev-b", "name": "vlan1", "type": "virtual", "mac": "00005e005302"}
+         ],
+         "neighbors": [],
+         "unplaced": []}
+      ],
+      "expect": {
+        "links": [],
+        "no_cable": [
+          {"record": "t1", "local_port": "Ethernet1", "reason": "port_ambiguous"}
+        ]
+      }
+    },
+    {
+      "name": "a_port_id_that_is_the_ifname_of_a_port_and_of_an_unsent_one_finds_neither",
+      "needs": [],
+      "require_both_ends": false,
+      "records": [
+        {"key": "t1", "names": ["sw-a"], "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet1", "chassis_id": {"text": "00:00:5e:00:53:02"}, "system_name": "sw-b", "port_id": {"text": "uplink"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t2", "names": ["sw-b"], "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b", "name": "uplink", "if_name": "uplink", "type": "1000base-t", "mac": "00005e005328"},
+           {"device": "dev-b", "name": "uplink(primary)", "alt_names": ["uplink"], "if_name": "uplink", "type": "1000base-t", "mac": "00005e005327", "hears_only": true, "unsent": true},
+           {"device": "dev-b", "name": "vlan1", "type": "virtual", "mac": "00005e005302"}
+         ],
+         "neighbors": [],
+         "unplaced": []}
+      ],
+      "expect": {
+        "links": [],
+        "no_cable": [
+          {"record": "t1", "local_port": "Ethernet1", "reason": "port_ambiguous"}
+        ]
+      }
+    },
+    {
+      "name": "a_port_id_that_is_the_ifname_of_two_ports_finds_neither_when_one_has_no_mac",
+      "needs": [],
+      "require_both_ends": false,
+      "records": [
+        {"key": "t1", "names": ["sw-a"], "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet1", "chassis_id": {"text": "00:00:5e:00:53:02"}, "system_name": "sw-b", "port_id": {"text": "Te1/4"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t2", "names": ["sw-b"], "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b", "name": "TenGigabitEthernet1/4-mpls layer", "alt_names": ["Te1/4"], "if_name": "Te1/4", "type": "10gbase-x-sfpp", "mac": ""},
+           {"device": "dev-b", "name": "TenGigabitEthernet1/4", "alt_names": ["Te1/4"], "if_name": "Te1/4", "type": "10gbase-x-sfpp", "mac": "00005e005327"},
+           {"device": "dev-b", "name": "vlan1", "type": "virtual", "mac": "00005e005302"}
+         ],
+         "neighbors": [],
+         "unplaced": []}
+      ],
+      "expect": {
+        "links": [],
+        "no_cable": [
+          {"record": "t1", "local_port": "Ethernet1", "reason": "port_ambiguous"}
+        ]
+      }
+    },
+    {
+      "name": "a_port_id_that_is_the_ifname_of_two_entries_of_one_interface_finds_the_one_whose_names_all_fit",
+      "needs": [],
+      "require_both_ends": false,
+      "records": [
+        {"key": "t1", "names": ["sw-a"], "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet1", "chassis_id": {"text": "00:00:5e:00:53:02"}, "system_name": "sw-b", "port_id": {"text": "et0/0"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t2", "names": ["sw-b"], "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b", "name": "et0/0", "alt_names": ["switch port 1 of et0/0"], "if_name": "et0/0", "type": "1000base-t", "mac": ""},
+           {"device": "dev-b", "name": "et0/0", "if_name": "et0/0", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b", "name": "vlan1", "type": "virtual", "mac": "00005e005302"}
+         ],
+         "neighbors": [],
+         "unplaced": []}
+      ],
+      "expect": {
+        "links": [
+          {"a": ["dev-a", "Ethernet1"], "b": ["dev-b", "et0/0"], "confirmed": "one_end", "sent_by": ["t1"]}
+        ],
+        "no_cable": []
+      }
+    },
+    {
+      "name": "a_port_id_that_is_the_ifname_of_two_entries_of_one_interface_finds_neither_when_one_is_unsent",
+      "needs": [],
+      "require_both_ends": false,
+      "records": [
+        {"key": "t1", "names": ["sw-a"], "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet1", "chassis_id": {"text": "00:00:5e:00:53:02"}, "system_name": "sw-b", "port_id": {"text": "et0/0"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t2", "names": ["sw-b"], "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b", "name": "et0/0", "alt_names": ["switch port 1 of et0/0"], "if_name": "et0/0", "type": "1000base-t", "mac": "", "hears_only": true, "unsent": true},
+           {"device": "dev-b", "name": "et0/0", "if_name": "et0/0", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-b", "name": "vlan1", "type": "virtual", "mac": "00005e005302"}
+         ],
+         "neighbors": [],
+         "unplaced": []}
+      ],
+      "expect": {
+        "links": [],
+        "no_cable": [
+          {"record": "t1", "local_port": "Ethernet1", "reason": "port_ambiguous"}
+        ]
+      }
+    },
+    {
+      "name": "a_port_id_that_is_the_ifname_of_ports_of_one_name_on_two_devices_finds_neither",
+      "needs": [],
+      "require_both_ends": false,
+      "records": [
+        {"key": "t1", "names": ["sw-a"], "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-a", "name": "Ethernet1", "type": "1000base-t", "mac": "00005e005311"}
+         ],
+         "neighbors": [
+           {"local_port": "Ethernet1", "chassis_id": {"text": "00:00:5e:00:53:02"}, "system_name": "sw-b", "port_id": {"text": "et0/0"}, "port_description": ""}
+         ],
+         "unplaced": []},
+        {"key": "t2", "names": ["sw-b"], "lldp_read": true,
+         "interfaces": [
+           {"device": "dev-b", "name": "et0/0", "alt_names": ["switch port 1 of et0/0"], "if_name": "et0/0", "type": "1000base-t", "mac": ""},
+           {"device": "dev-b", "name": "et0/0", "if_name": "et0/0", "type": "1000base-t", "mac": "00005e005327"},
+           {"device": "dev-c", "name": "et0/0", "alt_names": ["switch port 1 of et0/0"], "if_name": "et0/0", "type": "1000base-t", "mac": ""},
+           {"device": "dev-b", "name": "vlan1", "type": "virtual", "mac": "00005e005302"}
+         ],
+         "neighbors": [],
+         "unplaced": []}
+      ],
+      "expect": {
+        "links": [],
+        "no_cable": [
+          {"record": "t1", "local_port": "Ethernet1", "reason": "port_ambiguous"}
+        ]
+      }
+    },
+    {
       "name": "a_description_that_is_a_name_of_the_port_found_does_not_stop_the_find_when_it_is_another_ports_ifname",
       "needs": ["lldp_ids"],
       "require_both_ends": false,

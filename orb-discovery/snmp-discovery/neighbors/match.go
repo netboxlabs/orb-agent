@@ -1361,15 +1361,25 @@ func (m *matcher) nameGroups(rec *Record, text string, on map[string]bool) []int
 }
 
 // nameGroup returns the interfaces a text names, among the ports or among the others:
-// those whose names fit it best. Each has a name with the same nameKey as text.
+// those whose names fit it best. Each has a name with the same nameKey as text. Of ports
+// that have it as their ifName and are one interface in NetBox, the other names count too.
 func (m *matcher) nameGroup(rec *Record, text string, ports bool, on map[string]bool) []int {
+	found := fitBest(rec, text, ports, m.interfaces(rec, []ifLookup{{kind: ifNameKey, text: nameKey(text)}}, func(f Interface) bool {
+		return CanCable(f.Type) == ports && (on == nil || on[f.Device])
+	}))
+	if len(found) > 1 && !slices.ContainsFunc(found, func(i int) bool { return !areOne(&rec.Interfaces[i], &rec.Interfaces[found[0]]) }) {
+		return fitBest(rec, text, false, found)
+	}
+	return found
+}
+
+// fitBest returns those of the interfaces whose names fit the text best (see nameFit).
+func fitBest(rec *Record, text string, port bool, among []int) []int {
 	var found []int
 	best := 1
-	for _, i := range m.interfaces(rec, []ifLookup{{kind: ifNameKey, text: nameKey(text)}}, func(f Interface) bool {
-		return CanCable(f.Type) == ports && (on == nil || on[f.Device])
-	}) {
+	for _, i := range among {
 		f := rec.Interfaces[i]
-		fit := nameFit(text, f.IfName, append([]string{f.Name}, f.AltNames...)...)
+		fit := nameFit(text, f.IfName, port, append([]string{f.Name}, f.AltNames...)...)
 		if fit > best {
 			best, found = fit, nil
 		}

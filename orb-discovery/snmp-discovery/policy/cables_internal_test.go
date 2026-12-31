@@ -1995,6 +1995,18 @@ func TestAnInterfaceLLDPCannotRunOnTakesNoCable(t *testing.T) {
 	), 107, 231, "GigabitEthernet1/0/7--Controlled")
 	delete(secured, oidLLDPLocal+"7.1.2.107")
 	delete(secured, oidLLDPLocal+"7.1.3.107")
+	// The MPLS layer of a port has the port's ifName, and no MAC.
+	routed := func(hears ...lldpHeard) map[string]snmp.PDU {
+		rows := add(add(swB(lldpPort{ifIndex: 7, name: "Te1/0/7", mac: macB7, hears: hears}), 7, 6, "TenGigabitEthernet1/0/7"), 107, 166, "TenGigabitEthernet1/0/7-mpls layer")
+		rows[".1.3.6.1.2.1.31.1.1.1.1.107"] = rows[".1.3.6.1.2.1.31.1.1.1.1.7"]
+		return rows
+	}
+	addressed := add(swB(lldpPort{ifIndex: 7, name: "et-0/0/7", hears: []lldpHeard{toA}}), 107, 1, "et-0/0/7")
+	addressed[".1.3.6.1.2.1.31.1.1.1.1.107"] = addressed[".1.3.6.1.2.1.31.1.1.1.1.7"]
+	withoutMACs := func(rows map[string]snmp.PDU) map[string]snmp.PDU {
+		maps.DeleteFunc(rows, func(oid string, _ snmp.PDU) bool { return strings.HasPrefix(oid, ".1.3.6.1.2.1.2.2.1.6.") })
+		return rows
+	}
 	// The ID of Ethernet7 is "7", which is the name of a layer.
 	labelled := add(swB(
 		lldpPort{ifIndex: 7, name: "Ethernet7", portID: lldpID{subtype: neighbors.PortSubtypeLocal, value: "7"}, hears: []lldpHeard{toA}},
@@ -2033,6 +2045,26 @@ func TestAnInterfaceLLDPCannotRunOnTakesNoCable(t *testing.T) {
 		"the same, named by ifName": {
 			options: "\n        interface_name_source: ifname",
 			rows:    layered(toA), hears: heard("sw-b", chassisB, "1/7"), want: [][2]string{{"sw-a/Ethernet1", "sw-b/1/7"}},
+		},
+		"a layer with the port's ifName, both named by a pattern": {
+			patterns: "\n        interface_patterns: [{match: ^TenGigabitEthernet, type: 10gbase-x-sfpp}]",
+			rows:     routed(toA), hears: heard("sw-b", chassisB, "Te1/0/7"), want: [][2]string{{"sw-a/Ethernet1", "sw-b/TenGigabitEthernet1/0/7"}},
+		},
+		"the same two, heard by one end": {
+			patterns: "\n        interface_patterns: [{match: ^TenGigabitEthernet, type: 10gbase-x-sfpp}]",
+			rows:     routed(), hears: heard("sw-b", chassisB, "Te1/0/7"), want: [][2]string{{"sw-a/Ethernet1", "sw-b/TenGigabitEthernet1/0/7"}},
+		},
+		"the same two, on a device that gives the port no MAC": {
+			patterns: "\n        interface_patterns: [{match: ^TenGigabitEthernet, type: 10gbase-x-sfpp}]",
+			rows:     withoutMACs(routed(toA)), hears: heard("sw-b", chassisB, "Te1/0/7"), want: [][2]string{{"sw-a/Ethernet1", "sw-b/TenGigabitEthernet1/0/7"}},
+		},
+		"the same, without a MAC and heard by one end": {
+			patterns: "\n        interface_patterns: [{match: ^TenGigabitEthernet, type: 10gbase-x-sfpp}]",
+			rows:     withoutMACs(routed()), hears: heard("sw-b", chassisB, "Te1/0/7"), want: [][2]string{{"sw-a/Ethernet1", "sw-b/TenGigabitEthernet1/0/7"}},
+		},
+		// The type other and a name that a built-in pattern knows make an interface a port.
+		"an IP interface with the names of a port": {
+			rows: addressed, hears: heard("sw-b", chassisB, "et-0/0/7"), want: [][2]string{{"sw-a/Ethernet1", "sw-b/et-0/0/7"}},
 		},
 		"an IP interface with the MAC of a port ID": {
 			rows: counted, hears: lldpHeard{chassis: lldpID{value: chassisB}, port: byMAC(macB7), sysName: "sw-b"},
@@ -2088,8 +2120,8 @@ func TestAnInterfaceLLDPCannotRunOnTakesNoCable(t *testing.T) {
 // Only an interface that could carry a cable is taken as virtual. The rules look at LAGs and
 // bridges too, so those keep their type.
 func TestCableTypeOfAnInterfaceLLDPCannotRunOn(t *testing.T) {
-	read := &neighborRead{notEthernet: map[int]bool{1: true, 2: true, 3: true}}
-	for ifIndex, types := range map[int][2]string{1: {"other", "virtual"}, 2: {"lag", "lag"}, 3: {"bridge", "bridge"}, 4: {"other", "other"}} {
+	read := &neighborRead{notEthernet: map[int]bool{1: true, 2: true, 3: true}, portLayers: map[int]bool{5: true, 6: true}}
+	for ifIndex, types := range map[int][2]string{1: {"other", "virtual"}, 2: {"lag", "lag"}, 3: {"bridge", "bridge"}, 4: {"other", "other"}, 5: {"1000base-t", "virtual"}, 6: {"lag", "lag"}} {
 		assert.Equal(t, types[1], read.cableType(ifIndex, &diode.Interface{Type: &types[0]}), "interface %d", ifIndex)
 	}
 }
@@ -3406,6 +3438,135 @@ func TestAPortThatIsNotSentIsNotTakenForOneWithANameLikeIt(t *testing.T) {
 				assert.Equal(t, want, reasons)
 			})
 		}
+	}
+}
+
+// A device can give two ports one ifName, which each of them gives as its port ID. No
+// cable goes to either then, whatever their ifDescr, and none when one is excluded or
+// when the device gives one of them no MAC.
+func TestTwoPortsWithOneIfNameAreNotToldApart(t *testing.T) {
+	const macB8, macB9, ifName = "00:00:5e:00:53:28", "00:00:5e:00:53:29", ".1.3.6.1.2.1.31.1.1.1.1."
+	for _, excluded := range []string{"^none$", "^uplink.primary.$", "^uplink$"} {
+		for _, lldp := range []bool{true, false} {
+			for _, macs := range [][2]string{{macB7, macB8}, {"", macB8}, {macB7, ""}, {"00:00:00:00:00:00", macB8}} {
+				t.Run(fmt.Sprintf("excluded: %s, sw-b gives LLDP-MIB: %t, MACs: %q", excluded, lldp, macs), func(t *testing.T) {
+					chassis, seenAs := chassisB, chassisB
+					if !lldp {
+						chassis, seenAs = "", macB9
+					}
+					b := lldpAgent("sw-b", chassis,
+						lldpPort{ifIndex: 7, name: "uplink(primary)", mac: macs[0], portID: lldpID{value: "uplink"}},
+						lldpPort{ifIndex: 8, name: "uplink", mac: macs[1]},
+						lldpPort{ifIndex: 9, name: "Ethernet9", mac: macB9},
+					)
+					b[ifName+"7"] = b[ifName+"8"]
+					lab := newCableLab(t, cablePolicyExcluding(t, excluded), map[string]map[string]snmp.PDU{
+						hostA: swA(ethernet1(heard("sw-b", seenAs, "uplink"))),
+						hostB: b,
+					})
+					lab.read(0)
+					lab.read(1)
+					lab.pause()
+
+					assert.Empty(t, cablesIn(lab.client.recorded()...))
+					assert.Equal(t, map[string]string{hostA + "/Ethernet1": "port_ambiguous"}, noCableReasons(t, lab.logs))
+				})
+			}
+		}
+	}
+}
+
+// The ports of a small router's switch can have the ifName of the interface they belong to.
+// By that name they are one interface in NetBox, and a port ID with it means that one. By
+// their ifDescr they are interfaces of their own, and the port ID does not tell which it is.
+func TestPortsThatAreOneInterfaceInNetBoxShareItsCable(t *testing.T) {
+	const ifName = ".1.3.6.1.2.1.31.1.1.1.1."
+	for _, tc := range []struct {
+		source string
+		want   [][2]string
+	}{
+		{"auto", [][2]string{{"sw-a/Ethernet1", "sw-b/et0/0"}}},
+		{"ifname", [][2]string{{"sw-a/Ethernet1", "sw-b/et0/0"}}},
+		{"ifdescr", nil},
+	} {
+		for _, lldp := range []bool{true, false} { // what sw-b gives, and if both ends have to
+			t.Run(fmt.Sprintf("%s, sw-b gives LLDP-MIB: %t", tc.source, lldp), func(t *testing.T) {
+				chassis, seenAs := chassisB, chassisB
+				if !lldp {
+					chassis, seenAs = "", macB7
+				}
+				b := lldpAgent("sw-b", chassis, lldpPort{ifIndex: 1, name: "et0/0", mac: macB7, hears: []lldpHeard{heard("sw-a", chassisA, "Ethernet1")}})
+				maps.Copy(b, lldpAgent("sw-b", "", lldpPort{ifIndex: 2, name: "Switch port: 1, interface: et0/0"}, lldpPort{ifIndex: 3, name: "Switch port: 2, interface: et0/0"}))
+				b[ifName+"2"], b[ifName+"3"] = b[ifName+"1"], b[ifName+"1"]
+				options := fmt.Sprintf("\n        cables_require_both_ends: %t\n        interface_name_source: %s", lldp, tc.source)
+				lab := newCableLab(t, cablePolicy(options, bothTargets), map[string]map[string]snmp.PDU{
+					hostA: swA(ethernet1(heard("sw-b", seenAs, "et0/0"))),
+					hostB: b,
+				})
+				assert.Equal(t, tc.want, linksOfBoth(lab))
+			})
+		}
+	}
+}
+
+// The port ID that ports with one ifName give still tells how the device numbers its
+// LLDP ports, and so where a port with a label as its ID is.
+func TestPortsWithOneIfNameShowHowPortsAreNumbered(t *testing.T) {
+	const ifDescr, ifName, ifType = ".1.3.6.1.2.1.2.2.1.2.", ".1.3.6.1.2.1.31.1.1.1.1.", ".1.3.6.1.2.1.2.2.1.3."
+	label := lldpID{subtype: neighbors.PortSubtypeInterfaceAlias, value: "core"}
+	// device gives sw-b with interfaces of these ifDescrs, by ifIndex. Those that start with
+	// "uplink" have that as their ifName. LLDP's ports are those of ids, by their numbers, and
+	// the one with the label hears sw-a.
+	device := func(interfaces map[int]string, ids map[int]lldpID) map[string]snmp.PDU {
+		var ports []lldpPort
+		for n, id := range ids {
+			port := lldpPort{ifIndex: n, portID: id}
+			if id == label {
+				port.hears = []lldpHeard{heard("sw-a", chassisA, "Ethernet1")}
+			}
+			ports = append(ports, port)
+		}
+		rows := swB(ports...)
+		maps.DeleteFunc(rows, func(oid string, _ snmp.PDU) bool {
+			return strings.HasPrefix(oid, ".1.3.6.1.2.1.2.2.") || strings.HasPrefix(oid, ".1.3.6.1.2.1.31.")
+		})
+		for ifIndex, descr := range interfaces {
+			n, name := strconv.Itoa(ifIndex), descr
+			if strings.HasPrefix(descr, "uplink") {
+				name = "uplink"
+			}
+			rows[ifDescr+n] = snmp.PDU{Type: gosnmp.OctetString, Value: descr}
+			rows[ifName+n] = snmp.PDU{Type: gosnmp.OctetString, Value: name}
+			rows[ifType+n] = snmp.PDU{Type: gosnmp.Integer, Value: 6}
+		}
+		return rows
+	}
+	uplink := lldpID{value: "uplink"}
+	for name, tc := range map[string]struct {
+		rows map[string]snmp.PDU
+		want [][2]string
+	}{
+		"by their ifIndexes": {
+			rows: device(map[int]string{1: "uplink", 2: "uplink(primary)", 3: "Ethernet3", 4: "Ethernet4"}, map[int]lldpID{1: uplink, 3: label}),
+			want: [][2]string{{"sw-a/Ethernet1", "sw-b/Ethernet3"}},
+		},
+		// LLDP counts the ports from 1, so its port 4 is Ethernet12.
+		"not by their ifIndexes, though the number of another port is its ifIndex": {
+			rows: device(map[int]string{1: "Ethernet1", 4: "Ethernet4", 10: "uplink", 11: "uplink(primary)", 12: "Ethernet12"},
+				map[int]lldpID{1: {value: "Ethernet1"}, 2: uplink, 3: uplink, 4: label}),
+		},
+		"nor when a third port has that ifName": {
+			rows: device(map[int]string{1: "Ethernet1", 4: "Ethernet4", 10: "uplink", 11: "uplink(primary)", 12: "uplink(backup)", 13: "Ethernet13"},
+				map[int]lldpID{1: {value: "Ethernet1"}, 2: uplink, 3: uplink, 4: label}),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lab := newCableLab(t, cablePolicy("", bothTargets), map[string]map[string]snmp.PDU{
+				hostA: swA(ethernet1(lldpHeard{chassis: lldpID{value: chassisB}, port: label, sysName: "sw-b"})),
+				hostB: tc.rows,
+			})
+			assert.Equal(t, tc.want, linksOfBoth(lab))
+		})
 	}
 }
 

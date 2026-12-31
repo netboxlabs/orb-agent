@@ -14,8 +14,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func sentPort(ifIndex int) LocalInterface {
-	return LocalInterface{IfIndex: ifIndex, Type: "1000base-t", OnRecord: true}
+func sentPort(ifIndex int) LocalInterface { return sentAs(ifIndex, "1000base-t") }
+
+// sentAs is an interface of a type, with a name in NetBox that no other has.
+func sentAs(ifIndex int, typ string) LocalInterface {
+	return LocalInterface{IfIndex: ifIndex, Type: typ, Entry: &Interface{Name: fmt.Sprintf("interface %d", ifIndex)}}
 }
 
 func named(name string) WalkedInterface { return WalkedInterface{Descr: name, Name: name} }
@@ -37,15 +40,39 @@ func TestPlaceLocalPorts(t *testing.T) {
 		assert.Equal(t, map[int]int{3: 40}, placedPorts(d, []LocalInterface{sentPort(40)}, false))
 	})
 
-	t.Run("both names beat one", func(t *testing.T) {
-		d := SNMPData{
-			Interfaces: map[int]WalkedInterface{
-				10: {Descr: "Te1/4", Name: "Te1/4"},
-				11: {Descr: "TenGigabitEthernet1/4-mpls layer", Name: "Te1/4"},
-			},
-			LocPorts: map[int]ID{8: {Subtype: 5, Value: "Te1/4"}},
+	t.Run("a port and its layer", func(t *testing.T) {
+		for _, layer := range []WalkedInterface{{Descr: "TenGigabitEthernet1/4-mpls layer", Name: "Te1/4"}, named("Te1/4")} {
+			for _, port := range []WalkedInterface{{Descr: "TenGigabitEthernet1/4", Name: "Te1/4"}, named("Te1/4"), {Descr: "uplink", Name: "Te1/4"}} {
+				d := SNMPData{Interfaces: map[int]WalkedInterface{10: port, 11: layer}, LocPorts: map[int]ID{8: {Subtype: 5, Value: "Te1/4"}}}
+				mapped := []LocalInterface{sentPort(10), sentAs(11, "virtual")}
+				assert.Equal(t, map[int]int{8: 10}, placedPorts(d, mapped, false), "%+v and %+v", port, layer)
+			}
 		}
-		assert.Equal(t, map[int]int{8: 10}, placedPorts(d, []LocalInterface{sentPort(10), sentPort(11)}, false))
+	})
+
+	t.Run("a port and a VLAN interface with one ifDescr", func(t *testing.T) {
+		d := SNMPData{
+			Interfaces: map[int]WalkedInterface{10: {Descr: "uplink", Name: "Ethernet1"}, 11: {Descr: "uplink", Name: "Vlan1"}, 12: named("Ethernet3")},
+			LocPorts:   map[int]ID{10: {Subtype: 5, Value: "uplink"}, 12: {Subtype: 5, Value: "Ethernet3"}},
+		}
+		mapped := []LocalInterface{sentPort(10), sentAs(11, "virtual"), sentPort(12)}
+		assert.Equal(t, map[int]int{12: 12}, placedPorts(d, mapped, false))
+	})
+
+	t.Run("two ports with one ifName", func(t *testing.T) {
+		for _, descr := range []string{"uplink", "uplink(primary)", "", "Ethernet1"} {
+			d := SNMPData{
+				Interfaces: map[int]WalkedInterface{10: named("uplink"), 11: {Descr: descr, Name: "Uplink"}},
+				LocPorts:   map[int]ID{8: {Subtype: 5, Value: "uplink"}},
+			}
+			assert.Empty(t, placedPorts(d, []LocalInterface{sentPort(10), sentPort(11)}, false), "ifDescr %q", descr)
+			assert.Empty(t, placedPorts(d, []LocalInterface{sentPort(10), {IfIndex: 11, Type: "1000base-t"}}, false), "ifDescr %q, and it is not sent", descr)
+
+			for _, macs := range [][2]string{{mac, "00005e005312"}, {mac, ""}, {"", mac}} {
+				d.Interfaces = map[int]WalkedInterface{10: {Descr: "uplink", Name: "uplink", MAC: macs[0]}, 11: {Descr: descr, Name: "Uplink", MAC: macs[1]}}
+				assert.Empty(t, placedPorts(d, []LocalInterface{sentPort(10), sentPort(11)}, false), "ifDescr %q, MACs %q", descr, macs)
+			}
+		}
 	})
 
 	t.Run("port ids whose names differ only in their letters", func(t *testing.T) {
@@ -88,7 +115,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Interfaces: map[int]WalkedInterface{2: {MAC: mac}},
 			LocPorts:   map[int]ID{4: macID},
 		}
-		sent := []LocalInterface{{IfIndex: 2, Type: "1000base-t", OnRecord: true}}
+		sent := []LocalInterface{sentAs(2, "1000base-t")}
 		assert.Equal(t, map[int]int{4: 2}, placedPorts(d, sent, false))
 	})
 
@@ -98,8 +125,8 @@ func TestPlaceLocalPorts(t *testing.T) {
 			LocPorts:   map[int]ID{4: macID},
 		}
 		sent := []LocalInterface{
-			{IfIndex: 2, Type: "1000base-t", OnRecord: true},
-			{IfIndex: 9, Type: "virtual", OnRecord: true},
+			sentAs(2, "1000base-t"),
+			sentAs(9, "virtual"),
 		}
 		assert.Equal(t, map[int]int{4: 2}, placedPorts(d, sent, false))
 	})
@@ -110,8 +137,8 @@ func TestPlaceLocalPorts(t *testing.T) {
 			LocPorts:   map[int]ID{4: macID},
 		}
 		sent := []LocalInterface{
-			{IfIndex: 2, Type: "1000base-t", OnRecord: true},
-			{IfIndex: 3, Type: "1000base-t", OnRecord: true},
+			sentAs(2, "1000base-t"),
+			sentAs(3, "1000base-t"),
 		}
 		assert.Empty(t, placedPorts(d, sent, false))
 	})
@@ -158,7 +185,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			LocPorts:   map[int]ID{5: macID},
 			Rem:        []RemRow{{PortNum: 6, HasPortNum: true}},
 		}
-		mapped := []LocalInterface{{IfIndex: 5, Type: "virtual", OnRecord: true}, sentPort(6)}
+		mapped := []LocalInterface{sentAs(5, "virtual"), sentPort(6)}
 		assert.Empty(t, placedPorts(d, mapped, false))
 	})
 
@@ -167,7 +194,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Interfaces: map[int]WalkedInterface{5: named("Ethernet5"), 6: named("Ethernet6"), 901: {MAC: mac}},
 			LocPorts:   map[int]ID{5: {Subtype: 5, Value: "Ethernet5"}, 6: macID},
 		}
-		mapped := []LocalInterface{sentPort(5), sentPort(6), {IfIndex: 901, Type: "virtual", OnRecord: true}}
+		mapped := []LocalInterface{sentPort(5), sentPort(6), sentAs(901, "virtual")}
 		assert.Equal(t, map[int]int{5: 5, 6: 6}, placedPorts(d, mapped, false))
 	})
 
@@ -177,10 +204,10 @@ func TestPlaceLocalPorts(t *testing.T) {
 			LocPorts:   map[int]ID{5: {Subtype: 5, Value: "Ethernet5"}, 6: macID},
 			Rem:        []RemRow{{PortNum: 7, HasPortNum: true}},
 		}
-		mapped := []LocalInterface{sentPort(5), sentPort(6), sentPort(7), {IfIndex: 901, Type: "virtual", OnRecord: true}}
+		mapped := []LocalInterface{sentPort(5), sentPort(6), sentPort(7), sentAs(901, "virtual")}
 		assert.Equal(t, map[int]int{5: 5, 6: 901, 7: 7}, placedPorts(d, mapped, false), "it breaks no proof")
 
-		d.Interfaces[902], mapped = WalkedInterface{Name: "Ethernet6.200", MAC: mac}, append(mapped, LocalInterface{IfIndex: 902, Type: "virtual", OnRecord: true})
+		d.Interfaces[902], mapped = WalkedInterface{Name: "Ethernet6.200", MAC: mac}, append(mapped, sentAs(902, "virtual"))
 		assert.Equal(t, map[int]int{5: 5, 7: 7}, placedPorts(d, mapped, false), "two have it")
 
 		d.Interfaces[6] = WalkedInterface{Name: "Ethernet6", MAC: mac}
@@ -193,7 +220,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			LocPorts:   map[int]ID{5: macID},
 			Rem:        []RemRow{{PortNum: 6, HasPortNum: true}},
 		}
-		mapped := []LocalInterface{{IfIndex: 5, Type: "virtual", OnRecord: true}, sentPort(6)}
+		mapped := []LocalInterface{sentAs(5, "virtual"), sentPort(6)}
 		assert.Equal(t, map[int]int{5: 5}, placedPorts(d, mapped, false))
 	})
 
@@ -202,7 +229,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Interfaces: map[int]WalkedInterface{5: named("Ethernet5"), 6: named("Ethernet6"), 901: {Descr: "ip0(192.0.2.1)", Name: "System", MAC: mac}},
 			LocPorts:   map[int]ID{5: {Subtype: 5, Value: "Ethernet5"}, 6: macID},
 		}
-		mapped := []LocalInterface{sentPort(5), sentPort(6), {IfIndex: 901, Type: "virtual", OnRecord: true}}
+		mapped := []LocalInterface{sentPort(5), sentPort(6), sentAs(901, "virtual")}
 		assert.Equal(t, map[int]int{5: 5, 6: 6}, placedPorts(d, mapped, false))
 	})
 
@@ -312,7 +339,7 @@ func TestPlaceLocalPorts(t *testing.T) {
 			Interfaces: map[int]WalkedInterface{2: {MAC: mac}},
 			LocPorts:   map[int]ID{3: macID, 4: macID},
 		}
-		sent := []LocalInterface{{IfIndex: 2, Type: "1000base-t", OnRecord: true}}
+		sent := []LocalInterface{sentAs(2, "1000base-t")}
 		assert.Empty(t, placedPorts(d, sent, false))
 	})
 
@@ -368,6 +395,130 @@ func TestPlaceLocalPorts(t *testing.T) {
 		sent := []LocalInterface{sentPort(5), sentPort(6)}
 		assert.Equal(t, map[int]int{5: 5}, placedPorts(d, sent, false))
 	})
+}
+
+// A port ID that two ports have in common does not tell which of them the LLDP port is, but
+// it tells as well as that of one whether its number is an ifIndex or a bridge port's. One
+// that more of them have can only tell that it is not: a device can call all its ports alike.
+func TestPlaceLocalPortsByAPortIDOfSeveralPorts(t *testing.T) {
+	macs := map[string]string{"uplink": "\x02\x00\x00\x00\x00\x01", "trunk": "\x02\x00\x00\x00\x00\x02"}
+	for state, tc := range map[string]struct {
+		interfaces map[int]string // by ifIndex: "uplink" and "trunk" are what some have in common, others are names
+		virtual    int            // the one that is no port
+		ids        map[int]string // by LLDP port number, the like. Port 3 gives an alias.
+		table      map[int]int
+		want       int // the interface port 3 is placed on, if any
+	}{
+		"one has the number":                                      {map[int]string{1: "uplink", 2: "uplink", 3: "Ethernet3"}, 0, map[int]string{1: "uplink"}, nil, 3},
+		"the other has it":                                        {map[int]string{1: "uplink", 2: "uplink", 3: "Ethernet3"}, 0, map[int]string{2: "uplink"}, nil, 3},
+		"neither has it, but another port's is":                   {map[int]string{1: "Ethernet1", 3: "Ethernet3", 10: "uplink", 11: "uplink"}, 0, map[int]string{1: "Ethernet1", 2: "uplink"}, nil, 0},
+		"the one that has it is no port":                          {map[int]string{1: "uplink", 2: "uplink", 3: "Ethernet3"}, 1, map[int]string{1: "uplink"}, nil, 0},
+		"three have it, one of them the number":                   {map[int]string{1: "uplink", 2: "uplink", 3: "Ethernet3", 4: "uplink"}, 0, map[int]string{1: "uplink"}, nil, 0},
+		"three have it, and another port's is":                    {map[int]string{1: "Ethernet1", 3: "Ethernet3", 2: "uplink", 11: "uplink", 12: "uplink"}, 0, map[int]string{1: "Ethernet1", 2: "uplink"}, nil, 3},
+		"none of three has it, but another's is":                  {map[int]string{1: "Ethernet1", 3: "Ethernet3", 10: "uplink", 11: "uplink", 12: "uplink"}, 0, map[int]string{1: "Ethernet1", 2: "uplink"}, nil, 0},
+		"the table gives one":                                     {map[int]string{101: "uplink", 102: "uplink", 103: "Ethernet3"}, 0, map[int]string{1: "uplink"}, map[int]int{1: 101, 3: 103}, 103},
+		"the table gives the other":                               {map[int]string{101: "uplink", 102: "uplink", 103: "Ethernet3"}, 0, map[int]string{1: "uplink"}, map[int]int{1: 102, 3: 103}, 103},
+		"the table gives neither, but fits a port":                {map[int]string{101: "uplink", 102: "uplink", 103: "Ethernet3", 104: "Ethernet4", 105: "Ethernet5"}, 0, map[int]string{1: "uplink", 4: "Ethernet4"}, map[int]int{1: 105, 3: 103, 4: 104}, 0},
+		"the table has no row for it, but fits one":               {map[int]string{101: "uplink", 102: "uplink", 103: "Ethernet3", 104: "Ethernet4"}, 0, map[int]string{1: "uplink", 4: "Ethernet4"}, map[int]int{3: 103, 4: 104}, 0},
+		"the table gives neither, nor port 3's own":               {map[int]string{1: "uplink", 2: "uplink", 3: "Ethernet3", 6: "Ethernet6"}, 0, map[int]string{1: "uplink"}, map[int]int{1: 6, 3: 6}, 0},
+		"the table gives one of two, and more":                    {map[int]string{101: "uplink", 102: "uplink", 103: "Ethernet3", 105: "Ethernet5"}, 0, map[int]string{1: "uplink"}, map[int]int{1: 102, 3: 103, 5: 105}, 103},
+		"the table gives one of three, and more":                  {map[int]string{101: "uplink", 102: "uplink", 103: "Ethernet3", 104: "uplink", 105: "Ethernet5"}, 0, map[int]string{1: "uplink"}, map[int]int{1: 104, 3: 103, 5: 105}, 0},
+		"the same, but it lists LLDP's ports alone":               {map[int]string{101: "uplink", 102: "uplink", 103: "Ethernet3", 104: "uplink"}, 0, map[int]string{1: "uplink"}, map[int]int{1: 104, 3: 103}, 103},
+		"the same, and it fits a port":                            {map[int]string{101: "uplink", 102: "uplink", 103: "Ethernet3", 104: "uplink", 105: "Ethernet5"}, 0, map[int]string{1: "uplink", 5: "Ethernet5"}, map[int]int{1: 104, 3: 103, 5: 105}, 103},
+		"it gives none of three, but fits a port":                 {map[int]string{101: "uplink", 102: "uplink", 103: "Ethernet3", 104: "uplink", 105: "Ethernet5"}, 0, map[int]string{1: "uplink", 5: "Ethernet5"}, map[int]int{1: 105, 3: 103, 5: 105}, 0},
+		"it has no row for three, but fits a port":                {map[int]string{101: "uplink", 102: "uplink", 103: "Ethernet3", 104: "uplink", 105: "Ethernet5"}, 0, map[int]string{1: "uplink", 5: "Ethernet5"}, map[int]int{3: 103, 5: 105}, 0},
+		"nothing but three, and the table gives one none of them": {map[int]string{101: "uplink", 102: "uplink", 103: "Ethernet3", 104: "uplink"}, 0, map[int]string{1: "uplink", 2: "uplink", 4: "uplink"}, map[int]int{1: 103, 2: 101, 3: 102, 4: 104}, 0},
+		"nothing but three, and another port has one's number":    {map[int]string{3: "Ethernet3", 51: "uplink", 52: "uplink", 53: "uplink", 54: "Ethernet54"}, 0, map[int]string{52: "uplink", 53: "uplink", 54: "uplink"}, nil, 0},
+		"nothing but three, and the table alone gives them":       {map[int]string{1: "Ethernet1", 2: "uplink", 3: "uplink", 4: "Ethernet4", 5: "uplink"}, 0, map[int]string{1: "uplink", 2: "uplink", 4: "uplink"}, map[int]int{1: 2, 2: 3, 3: 4, 4: 5}, 4},
+		"nothing but three, and they have the numbers":            {map[int]string{3: "Ethernet3", 51: "uplink", 52: "uplink", 53: "uplink", 54: "Ethernet54"}, 0, map[int]string{51: "uplink", 52: "uplink", 53: "uplink"}, nil, 3},
+		"it has no row, and one of two is number 0":               {map[int]string{0: "uplink", 102: "uplink", 103: "Ethernet3", 105: "Ethernet5"}, -1, map[int]string{1: "uplink", 5: "Ethernet5"}, map[int]int{3: 103, 5: 105}, 0},
+		"the same for a second two, so it is wrong":               {map[int]string{1: "uplink", 2: "uplink", 3: "Ethernet3", 4: "trunk", 5: "trunk", 6: "Ethernet6"}, 0, map[int]string{1: "uplink", 4: "trunk"}, map[int]int{1: 6, 3: 6, 4: 6}, 3},
+		"the same for two threes, so it is wrong":                 {map[int]string{1: "uplink", 2: "uplink", 3: "Ethernet3", 4: "trunk", 5: "trunk", 6: "Ethernet6", 7: "uplink", 8: "trunk"}, 0, map[int]string{1: "uplink", 4: "trunk", 6: "Ethernet6"}, map[int]int{1: 6, 3: 6, 4: 6}, 3},
+		"the table gives each of two twos its own":                {map[int]string{1: "uplink", 2: "uplink", 3: "Ethernet3", 4: "trunk", 5: "trunk", 6: "Ethernet6"}, 0, map[int]string{1: "uplink", 2: "uplink", 4: "trunk", 5: "trunk"}, map[int]int{1: 1, 2: 2, 3: 6, 4: 4, 5: 5}, 0},
+	} {
+		for _, common := range []string{"ifName", "ifDescr", "ifName and ifDescr", "MAC"} {
+			t.Run(state+", by "+common, func(t *testing.T) {
+				d := SNMPData{Interfaces: map[int]WalkedInterface{}, LocPorts: map[int]ID{3: {Subtype: PortSubtypeInterfaceAlias, Value: "core"}}, BasePorts: tc.table}
+				var mapped []LocalInterface
+				for ifIndex, what := range tc.interfaces {
+					w, own := named(what), fmt.Sprintf("p%d", ifIndex)
+					switch _, shared := macs[what]; {
+					case shared && common == "ifName":
+						w.Descr = own
+					case shared && common == "ifDescr":
+						w.Name = own
+					case shared && common == "MAC":
+						w = WalkedInterface{Descr: own, Name: own, MAC: hex.EncodeToString([]byte(macs[what]))}
+					}
+					d.Interfaces[ifIndex] = w
+					l := sentPort(ifIndex)
+					if ifIndex == tc.virtual {
+						l.Type = "virtual"
+					}
+					mapped = append(mapped, l)
+				}
+				for n, what := range tc.ids {
+					d.LocPorts[n] = ID{Subtype: PortSubtypeInterfaceName, Value: what}
+					if mac, shared := macs[what]; shared && common == "MAC" {
+						d.LocPorts[n] = ID{Subtype: PortSubtypeMAC, Value: mac}
+					}
+				}
+				assert.Equal(t, tc.want, placedPorts(d, mapped, false)[3])
+			})
+		}
+	}
+}
+
+// Ports with one ifName can be one interface in NetBox. An LLDP port with that ID is placed
+// on the one whose ifDescr fits it too, if there is one. What it tells about how the device
+// numbers its LLDP ports is the same as when they are not: its number can be any of theirs.
+func TestPlaceLocalPortsOfPortsThatAreOneInterfaceInNetBox(t *testing.T) {
+	const own, around = "et0/0", "Switch port: 1, interface: et0/0"
+	one := &Interface{Device: "sw", Name: own}
+	for state, tc := range map[string]struct {
+		descrs  [2]string // of interfaces 1 and 2
+		entries [2]*Interface
+		want    map[int]int
+	}{
+		"the first fits":          {[2]string{own, around}, [2]*Interface{one, one}, map[int]int{1: 1, 3: 3}},
+		"the second fits":         {[2]string{around, own}, [2]*Interface{one, one}, map[int]int{1: 2, 3: 3}},
+		"both fit":                {[2]string{own, own}, [2]*Interface{one, one}, map[int]int{3: 3}},
+		"neither fits":            {[2]string{around, around}, [2]*Interface{one, one}, map[int]int{3: 3}},
+		"they have two names":     {[2]string{own, around}, [2]*Interface{one, {Device: "sw", Name: around}}, map[int]int{3: 3}},
+		"they are on two devices": {[2]string{own, around}, [2]*Interface{one, {Device: "sw-2", Name: own}}, map[int]int{3: 3}},
+		"the first is not sent":   {[2]string{around, own}, [2]*Interface{{Device: "sw", Name: own, Unsent: true}, one}, map[int]int{3: 3}},
+		"the second is not sent":  {[2]string{own, around}, [2]*Interface{one, {Device: "sw", Name: own, Unsent: true}}, map[int]int{3: 3}},
+		"the first has no entry":  {[2]string{own, around}, [2]*Interface{nil, one}, map[int]int{3: 3}},
+		"the second has no entry": {[2]string{own, around}, [2]*Interface{one, nil}, map[int]int{3: 3}},
+		"neither of them has one": {[2]string{own, around}, [2]*Interface{}, map[int]int{3: 3}},
+	} {
+		t.Run(state, func(t *testing.T) {
+			d := SNMPData{
+				// The name of the last matches the ID too, but is not it.
+				Interfaces: map[int]WalkedInterface{1: {Descr: tc.descrs[0], Name: own}, 2: {Descr: tc.descrs[1], Name: own}, 3: named("et0/1"), 4: named("Ethernet0/0")},
+				LocPorts:   map[int]ID{1: {Subtype: PortSubtypeInterfaceName, Value: own}, 3: {Subtype: PortSubtypeInterfaceAlias, Value: "core"}},
+			}
+			mapped := []LocalInterface{sentPort(1), sentPort(2), sentPort(3), sentPort(4)}
+			mapped[0].Entry, mapped[1].Entry = tc.entries[0], tc.entries[1]
+			assert.Equal(t, tc.want, placedPorts(d, mapped, false))
+		})
+	}
+}
+
+// The same holds when they are more than two, which prove no numbering.
+func TestAPortIDOfManyPortsOfOneInterfaceInNetBoxProvesNoNumbering(t *testing.T) {
+	d := SNMPData{
+		Interfaces: map[int]WalkedInterface{
+			1: {Descr: "Ethernet1", Name: "Et1"}, 2: {Descr: "Ethernet2", Name: "Et1"}, 4: {Descr: "Ethernet3", Name: "Et1"},
+			5: {Descr: "Ethernet4", Name: "Et1"}, 6: {Descr: "Ethernet5", Name: "Et5"},
+		},
+		LocPorts: map[int]ID{1: {Subtype: PortSubtypeInterfaceName, Value: "Et1"}, 5: {Subtype: PortSubtypeLocal, Value: "5"}},
+	}
+	mapped := []LocalInterface{sentPort(1), sentPort(2), sentPort(4), sentPort(5), sentPort(6)}
+	for i, w := range mapped {
+		mapped[i].Entry = &Interface{Device: "sw", Name: d.Interfaces[w.IfIndex].Name}
+	}
+	assert.Equal(t, map[int]int{1: 1}, placedPorts(d, mapped, false), "5 is not the port with ifIndex 5")
 }
 
 // Ports 4 and 5 prove that a number is an ifIndex. The bridge port table's numbers can be
@@ -427,7 +578,7 @@ func TestPlaceLocalPortsByTheNameOfAnInterfaceWithoutACable(t *testing.T) {
 					LocPorts:   map[int]ID{5: {Subtype: PortSubtypeLocal, Value: tt.id}},
 					Rem:        []RemRow{{PortNum: 6, HasPortNum: true}},
 				}
-				mapped := []LocalInterface{{IfIndex: 5, Type: "lag", OnRecord: true}, sentPort(6), sentPort(7), sentPort(8)}
+				mapped := []LocalInterface{sentAs(5, "lag"), sentPort(6), sentPort(7), sentPort(8)}
 				want := map[int]int{5: 5}
 				if tt.own {
 					want[6] = 6
@@ -517,7 +668,7 @@ func TestPlaceLocalPortsByAWholeNameBeforeAShortOne(t *testing.T) {
 			for n, id := range tt.ids {
 				d.LocPorts[n] = ID{Subtype: PortSubtypeInterfaceName, Value: id}
 			}
-			mapped := []LocalInterface{sentPort(5), sentPort(6), {IfIndex: 7, Type: "lag", OnRecord: true}, sentPort(8), sentPort(9)}
+			mapped := []LocalInterface{sentPort(5), sentPort(6), sentAs(7, "lag"), sentPort(8), sentPort(9)}
 			assert.Equal(t, tt.want, placedPorts(d, mapped, false))
 		})
 	}
@@ -1339,6 +1490,19 @@ func TestNeedsBasePorts(t *testing.T) {
 		"the neighbor is on no port number":             {func(d *SNMPData) { d.Rem[0].HasPortNum = false }, false},
 		"no port's ID finds an interface":               {func(d *SNMPData) { d.LocPorts[1], d.LocPorts[2] = alias, alias }, false},
 		"the number of another port is not its ifIndex": {func(d *SNMPData) { d.LocPorts[2] = name("Ethernet13") }, false},
+		"the same, but its ID is the ifName of two": {func(d *SNMPData) {
+			d.LocPorts[2] = name("Ethernet13")
+			d.Interfaces[14] = WalkedInterface{Descr: "Ethernet13(primary)", Name: "Ethernet13"}
+		}, true},
+		"the same, and it is the ifIndex of one of them": {func(d *SNMPData) {
+			d.LocPorts[2] = name("Ethernet13")
+			d.Interfaces[2] = named("Ethernet13")
+		}, true},
+		// The one with the number can turn out to be no port, and the numbers no ifIndexes.
+		"each ID finds the interface with its number, one of them two": {func(d *SNMPData) {
+			d.LocPorts[1], d.LocPorts[2], d.LocPorts[3] = name("Et1"), name("Et2"), name("Ethernet13")
+			d.Interfaces[3] = named("Ethernet13")
+		}, true},
 
 		// The interface a port ID finds can turn out to be no port, such as a VLAN interface.
 		"the port's ID is short for its interface's name": {func(d *SNMPData) { d.LocPorts[2], d.LocPorts[3] = alias, name("Et3") }, true},
@@ -1365,6 +1529,11 @@ func TestNeedsBasePorts(t *testing.T) {
 			d.Interfaces = map[int]WalkedInterface{11: named("Ethernet1"), 12: named("Ethernet2"), 13: named("Ethernet3")}
 			d.BasePorts = map[int]int{2: 12, 3: 13}
 		}, false},
+		"numbers the table alone can lead from, and a port that gives no ID": {func(d *SNMPData) {
+			d.Interfaces = map[int]WalkedInterface{11: named("Ethernet1"), 12: named("Ethernet2"), 13: named("Ethernet3")}
+			d.LocPorts = map[int]ID{1: alias, 2: alias}
+			d.BasePorts = map[int]int{1: 11, 2: 12}
+		}, true},
 		"the numbers in the IDs, and VLAN interfaces with the same": {func(d *SNMPData) {
 			numbered(d)
 			d.Interfaces[101], d.Interfaces[102], d.Interfaces[103] = named("Vlan1"), named("Vlan2"), named("Vlan3")
@@ -1524,6 +1693,8 @@ func TestPlaceLocalPortsTellsTheSharedPortIDs(t *testing.T) {
 		sharedIDs []ID
 	}{
 		{name: "like the name of another", port: named("Port2"), ids: map[int]ID{2: name("Port2"), 9: name("PortE2")}, sharedIDs: []ID{name("PortE2")}},
+		{name: "like its ifName alone", port: WalkedInterface{Descr: "uplink", Name: "Port2"}, ids: map[int]ID{2: name("Port2"), 9: name("PortE2")}, sharedIDs: []ID{name("PortE2")}},
+		{name: "like its ifDescr alone", port: WalkedInterface{Descr: "Port2", Name: "uplink"}, ids: map[int]ID{2: name("Port2"), 9: name("PortE2")}, sharedIDs: []ID{name("PortE2")}},
 		{name: "both only like it", port: named("Port2"), ids: map[int]ID{8: name("Po2"), 9: name("PortE2")}, sharedIDs: []ID{name("Po2"), name("PortE2")}},
 		{name: "a name and a number", port: named("Port2"), ids: map[int]ID{2: number("5"), 5: name("5"), 9: name("Port2")}, placed: map[int]int{9: 2}, sharedIDs: []ID{number("5"), name("5")}},
 		{name: "in another case", port: named("Port2"), ids: map[int]ID{2: name("Port2"), 9: name("port2 ")}, sharedIDs: []ID{name("Port2"), name("port2 ")}},

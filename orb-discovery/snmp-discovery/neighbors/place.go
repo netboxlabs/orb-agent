@@ -11,11 +11,11 @@ import (
 )
 
 // LocalInterface is an interface this read mapped, by its ifIndex: the type
-// it was given and whether the record of the read has it.
+// it was given and its entry in the record of the read, nil when that has none.
 type LocalInterface struct {
-	IfIndex  int
-	Type     string
-	OnRecord bool
+	IfIndex int
+	Type    string
+	Entry   *Interface
 }
 
 // PlaceLocalPorts gives, for each LLDP local port number it can place, the
@@ -35,7 +35,7 @@ func PlaceLocalPorts(d SNMPData, mapped []LocalInterface, numberIsIfIndex bool) 
 
 	if read := valueRule(d, byIndex, tied, numberIsIfIndex); read != nil {
 		for _, n := range byValue {
-			if ifIndex, ok := read(n); ok && byIndex[ifIndex].OnRecord {
+			if ifIndex, ok := read(n); ok && byIndex[ifIndex].Entry != nil {
 				placed[n] = ifIndex
 			}
 		}
@@ -50,33 +50,39 @@ func PlaceLocalPorts(d SNMPData, mapped []LocalInterface, numberIsIfIndex bool) 
 // the device seems to show (see valueRule). A row of a port LLDP does not list is left
 // out of this, though without it the table can seem to list the same ports as LLDP.
 //
-// The types of the interfaces are not known here. One that a port ID finds, other than
-// by its own name, can turn out to be a VLAN interface, and the port to go by step 3. That
-// is of no matter when each ID finds the interface with its number, as on many hosts.
+// The types of the interfaces are not known here, and each passes for a port. One that a
+// port ID finds, other than by its own name, can turn out to be a VLAN interface, and the
+// port to go by step 3. That is of no matter when each ID finds the interface with its
+// number, as on many hosts.
 func NeedsBasePorts(d SNMPData) bool {
 	numbers := portNumbers(d)
 	_, tied, byValue := placeByID(d, numbers, nil)
 	proofs := len(numbers) - len(byValue) // port IDs that can show their number to be an ifIndex
+	own := 0                              // port IDs that find the interface with their number and no other
 	byNumber, lost := map[int]bool{}, false
 	for n := range numbers {
-		ifIndex, found := tied[n]
-		sure := found && isOwnName(d.LocPorts[n].Value, d.Interfaces[ifIndex])
-		if found && ifIndex != n {
-			if sure {
+		found, sure := tied[n], false
+		if found.count == 1 {
+			sure = isOwnName(d.LocPorts[n].Value, d.Interfaces[found.first])
+			switch {
+			case found.byIndex:
+				own++
+			case sure:
 				return false // the table alone places a number then, by a row it has
+			default:
+				proofs--
 			}
-			proofs--
 		}
 		byNumber[n] = !sure
 		_, inTable := d.BasePorts[n]
 		lost = lost || !inTable
 	}
-	if len(tied) == len(numbers) && proofs == len(numbers) {
+	if own == len(numbers) {
 		return false // read as ifIndexes, the numbers lead to the same interfaces
 	}
 	// Where the table has rows, a port can stand apart for want of its own.
 	apart := len(d.BasePorts) > 0 && len(withoutApart(d, nil)) < len(d.LocPorts)
-	if proofs == 0 && !apart && numbering(d, nil) == nil {
+	if proofs == 0 && !apart && numbering(d, nil, true, true) == nil {
 		return false // nothing to prove a number by, even if every interface is a port
 	}
 	return lost && slices.ContainsFunc(d.Rem, func(r RemRow) bool { return r.HasPortNum && byNumber[r.PortNum] })
@@ -97,10 +103,10 @@ func portNumbers(d SNMPData) map[int]struct{} {
 	return numbers
 }
 
-// placeByID runs steps 1 and 2: what the port IDs place, the one interface each
-// tied its number to, sent or not, and the numbers they leave to step 3.
-func placeByID(d SNMPData, numbers map[int]struct{}, mapped map[int]LocalInterface) (placed, tied map[int]int, byValue []int) {
-	placed, tied = map[int]int{}, map[int]int{}
+// placeByID runs steps 1 and 2: what the port IDs place, the one interface or the
+// ports each tied its number to, sent or not, and the numbers they leave to step 3.
+func placeByID(d SNMPData, numbers map[int]struct{}, mapped map[int]LocalInterface) (placed map[int]int, tied map[int]evidence, byValue []int) {
+	placed, tied = map[int]int{}, map[int]evidence{}
 	walked := indexWalked(d)
 	finds := portFinds{byName: map[string]pick{}, byMAC: map[string]pick{}}
 	for n := range numbers {
@@ -139,22 +145,48 @@ type portFinds struct {
 	byMAC  map[string]pick
 }
 
-// pick is what a lookup found: how many (two standing for two or more) and
-// the first of them.
+// pick is what a lookup found: how many interfaces, the first and the last of them, how
+// well they fit a name (see nameFit), and whether all of them are ports. one says that the
+// first is the one to take, as there is no other or as they are one interface in NetBox.
 type pick struct {
-	count int
-	first int
+	count, first, last int
+	fit                int
+	ports, one         bool
 }
 
-// add counts an interface once, however often it is given.
-func (p *pick) add(ifIndex int) {
+// add counts an interface once, though the index can list it twice in a row.
+func (p *pick) add(ifIndex int, port bool) {
 	switch {
 	case p.count == 0:
-		p.first = ifIndex
-	case p.first == ifIndex:
+		p.first, p.ports = ifIndex, true
+	case p.last == ifIndex:
 		return
 	}
-	p.count = min(p.count+1, 2)
+	p.count, p.last, p.ports = p.count+1, ifIndex, p.ports && port
+	p.one = p.count == 1
+}
+
+// offer adds an interface that fits a name as well as those found so far, and in their
+// place one that fits better.
+func (p *pick) offer(ifIndex, fit int, port bool) {
+	if fit > p.fit {
+		*p = pick{fit: fit}
+	}
+	if fit == p.fit {
+		p.add(ifIndex, port)
+	}
+}
+
+// evidence is what a port ID found, and whether one of these has the number for its
+// ifIndex, or is the one the bridge port table gives for the number.
+type evidence struct {
+	pick
+	byIndex, byTable bool
+}
+
+func evidenceOf(found pick, n int, d SNMPData, has func(ifIndex int) bool) evidence {
+	bp, ok := d.BasePorts[n]
+	return evidence{pick: found, byIndex: has(n), byTable: ok && has(bp)}
 }
 
 func indexWalked(d SNMPData) walkedIndex {
@@ -176,25 +208,20 @@ func indexWalked(d SNMPData) walkedIndex {
 // placeByName is step 1. It reports whether the port ID settled the number. An
 // interface that cannot carry a cable is the port only when the ID is its own name,
 // as a LAG's can be. Otherwise the ID can be a port's label, so step 3 goes first.
-func placeByName(n int, id ID, d SNMPData, walked walkedIndex, finds portFinds, mapped map[int]LocalInterface, placed, tied map[int]int) bool {
+func placeByName(n int, id ID, d SNMPData, walked walkedIndex, finds portFinds, mapped map[int]LocalInterface, placed map[int]int, tied map[int]evidence) bool {
 	found, seen := finds.byName[id.Value]
 	if !seen {
-		found = findByName(id.Value, d, walked)
+		found = findByName(id.Value, d, walked, mapped)
 		finds.byName[id.Value] = found
 	}
-	switch found.count {
-	case 0:
-		return false
-	case 1:
-		if mapped[found.first].OnRecord {
-			placed[n] = found.first
-		}
-		if !CanCable(mapped[found.first].Type) && !isOwnName(id.Value, d.Interfaces[found.first]) {
-			return false
-		}
-		tied[n] = found.first
+	if found.one && mapped[found.first].Entry != nil {
+		placed[n] = found.first
 	}
-	return true
+	if found.ports || found.count == 1 && isOwnName(id.Value, d.Interfaces[found.first]) {
+		tied[n] = evidenceOf(found, n, d, func(ifIndex int) bool { return fitOf(id.Value, ifIndex, d, mapped) == found.fit })
+		return true
+	}
+	return found.count > 1
 }
 
 // isOwnName says whether value is the whole name of the interface, with a letter or a dot in it.
@@ -204,19 +231,37 @@ func isOwnName(value string, w WalkedInterface) bool {
 }
 
 // findByName picks among the walked interfaces whose ifDescr and ifName fit the name best.
-func findByName(value string, d SNMPData, walked walkedIndex) pick {
-	best, found := 1, pick{}
-	for _, ifIndex := range walked.byName[nameKey(value)] {
+func findByName(value string, d SNMPData, walked walkedIndex, mapped map[int]LocalInterface) pick {
+	named, found := walked.byName[nameKey(value)], pick{fit: 1}
+	for _, ifIndex := range named {
+		found.offer(ifIndex, fitOf(value, ifIndex, d, mapped), CanCable(mapped[ifIndex].Type))
+	}
+	if found.count < 2 {
+		return found
+	}
+	// Ports with that ifName can be one interface in NetBox. It is the one then whose ifDescr
+	// fits best too.
+	best := pick{fit: 1}
+	for _, ifIndex := range named {
+		if fitOf(value, ifIndex, d, mapped) < found.fit {
+			continue
+		}
+		if !areOne(mapped[ifIndex].Entry, mapped[found.first].Entry) {
+			return found
+		}
 		w := d.Interfaces[ifIndex]
-		fit := nameFit(value, w.Name, w.Descr, w.Name)
-		if fit > best {
-			best, found = fit, pick{}
-		}
-		if fit == best {
-			found.add(ifIndex)
-		}
+		best.offer(ifIndex, nameFit(value, w.Name, false, w.Descr, w.Name), true)
+	}
+	if best.one {
+		found.first, found.one = best.first, true
 	}
 	return found
+}
+
+// fitOf is how well the names of a walked interface fit the name (see nameFit).
+func fitOf(value string, ifIndex int, d SNMPData, mapped map[int]LocalInterface) int {
+	w := d.Interfaces[ifIndex]
+	return nameFit(value, w.Name, CanCable(mapped[ifIndex].Type), w.Descr, w.Name)
 }
 
 // placeByMAC is step 2. It reports whether the port ID settled the number.
@@ -225,7 +270,7 @@ func findByName(value string, d SNMPData, walked walkedIndex) pick {
 // send may be the one the ID names. An address that only a VLAN interface or a LAG
 // has tells no more than one that no interface has. That of a sub-interface places the
 // port there, but the number is not the sub-interface's.
-func placeByMAC(n int, id ID, d SNMPData, walked walkedIndex, finds portFinds, mapped map[int]LocalInterface, placed, tied map[int]int) bool {
+func placeByMAC(n int, id ID, d SNMPData, walked walkedIndex, finds portFinds, mapped map[int]LocalInterface, placed map[int]int, tied map[int]evidence) bool {
 	mac, ok := id.MAC(PortSubtypeMAC)
 	if !ok || mac == zeroMACText {
 		// No address to look for: the ID points nowhere, so the number goes by value.
@@ -236,18 +281,15 @@ func placeByMAC(n int, id ID, d SNMPData, walked walkedIndex, finds portFinds, m
 		found = findByMAC(mac, d, walked, mapped)
 		finds.byMAC[mac] = found
 	}
-	switch found.count {
-	case 0:
-		return false
-	case 1:
-		if mapped[found.first].OnRecord {
-			placed[n] = found.first
-		}
-		if CanCable(mapped[found.first].Type) {
-			tied[n] = found.first
-		}
+	if found.count == 1 && mapped[found.first].Entry != nil {
+		placed[n] = found.first
 	}
-	return true
+	if found.ports {
+		tied[n] = evidenceOf(found, n, d, func(ifIndex int) bool {
+			return d.Interfaces[ifIndex].MAC == mac && CanCable(mapped[ifIndex].Type)
+		})
+	}
+	return found.count > 0
 }
 
 // findByMAC picks among the ports with the address or, when there are none, the
@@ -257,9 +299,9 @@ func findByMAC(mac string, d SNMPData, walked walkedIndex, mapped map[int]LocalI
 	for _, ifIndex := range walked.byMAC[mac] {
 		switch w := d.Interfaces[ifIndex]; {
 		case CanCable(mapped[ifIndex].Type):
-			ports.add(ifIndex)
+			ports.add(ifIndex, true)
 		case strings.Contains(cmp.Or(w.Name, w.Descr), "."):
-			units.add(ifIndex)
+			units.add(ifIndex, false)
 		}
 	}
 	if ports.count > 0 {
@@ -272,27 +314,28 @@ func findByMAC(mac string, d SNMPData, walked walkedIndex, mapped map[int]LocalI
 // whose numbers are ifIndexes, every number is one. Otherwise the numbers steps
 // 1 and 2 tied to an interface are the proof: when each equals its interface's
 // ifIndex, a number is an ifIndex; when the bridge port table maps each to its
-// interface, the table gives a number's ifIndex. A number read as an ifIndex that the
-// table maps to another interface is not placed, since the device has not shown which
-// reading holds, unless the table does the same to two tied numbers. With none tied, see
-// numbering. Without a proof it is nil, and nothing is placed.
-func valueRule(d SNMPData, mapped map[int]LocalInterface, tied map[int]int, numberIsIfIndex bool) reading {
+// interface, the table gives a number's ifIndex. For one tied to several ports, any of
+// them will do, but more than two are no proof, since a device can call most of its ports
+// alike. A number read as an ifIndex that the table maps to another interface is not
+// placed, since the device has not shown which reading holds, unless the table does the
+// same to two tied numbers. With none tied, or no proof among them, see numbering, which
+// keeps to what those tied leave open. Without a proof it is nil, and nothing is placed.
+func valueRule(d SNMPData, mapped map[int]LocalInterface, tied map[int]evidence, numberIsIfIndex bool) reading {
 	if numberIsIfIndex {
 		return itself
 	}
-	if len(tied) == 0 {
-		return numbering(d, mapped)
-	}
-	isIfIndex, isBasePort, notTable := true, true, 0
-	for n, ifIndex := range tied {
-		isIfIndex = isIfIndex && n == ifIndex
-		bp, ok := d.BasePorts[n]
-		isBasePort = isBasePort && ok && bp == ifIndex
-		if ok && bp != ifIndex {
+	proven, isIfIndex, isBasePort, notTable := false, true, true, 0
+	for n, found := range tied {
+		proven = proven || found.count <= 2
+		isIfIndex = isIfIndex && found.byIndex
+		isBasePort = isBasePort && found.byTable
+		if _, ok := d.BasePorts[n]; ok && !found.byTable {
 			notTable++
 		}
 	}
 	switch {
+	case !proven:
+		return numbering(d, mapped, isIfIndex, isBasePort)
 	case isIfIndex && notTable > 1:
 		return itself
 	case isIfIndex:
@@ -303,10 +346,11 @@ func valueRule(d SNMPData, mapped map[int]LocalInterface, tied map[int]int, numb
 	return nil
 }
 
-// numbering is step 3 for a device none of whose port IDs names an interface. It
+// numbering is step 3 for a device none of whose port IDs proves a numbering. It
 // reads the port IDs as ifIndexes, else the LLDP port numbers as ifIndexes, else those
-// as bridge port numbers. A reading has to give each LLDP port a port that can carry a
-// cable, and needs a proof. One that stands apart (withoutApart) can be left out.
+// as bridge port numbers, as far as the IDs that several ports have leave these two open.
+// A reading has to give each LLDP port a port that can carry a cable, and needs a proof.
+// One that stands apart (withoutApart) can be left out.
 //
 // Port IDs are proven when they are too high for a count of the ports (beyondCount)
 // and the table gives none of the ports another interface. LLDP port numbers that high
@@ -316,7 +360,7 @@ func valueRule(d SNMPData, mapped map[int]LocalInterface, tied map[int]int, numb
 // not tell otherwise. All others need the port IDs to prove them (idsAgree). So do
 // numbers of any size that all are ports' ifIndexes, when the table gives one of these
 // ports another interface.
-func numbering(d SNMPData, mapped map[int]LocalInterface) reading {
+func numbering(d SNMPData, mapped map[int]LocalInterface, canBeIfIndex, canBeBasePort bool) reading {
 	ids, direct, table := unlessTable(d, byID(d)), unlessTable(d, itself), byTable(d)
 	highIDs := func(d SNMPData) bool { return givesPorts(d, mapped, ids) && beyondCount(d, mapped, ids) }
 	all := d // the port apart can have such an ID too
@@ -326,14 +370,14 @@ func numbering(d SNMPData, mapped map[int]LocalInterface) reading {
 	}
 	high := beyondCount(d, mapped, itself)
 	two, same, lag := tableLists(d, mapped)
-	doubt := givesPorts(d, mapped, itself) && !givesPorts(d, mapped, direct)
+	doubt := canBeIfIndex && givesPorts(d, mapped, itself) && !givesPorts(d, mapped, direct)
 	if doubt {
 		direct, high, same = itself, false, false // the port IDs alone can prove it
 	}
 	switch {
-	case givesPorts(d, mapped, direct) && (high && two || idsAgree(d, mapped, direct, high || same && lag, doubt)):
+	case canBeIfIndex && givesPorts(d, mapped, direct) && (high && two || idsAgree(d, mapped, direct, high || same && lag, doubt)):
 		return direct
-	case givesPorts(d, mapped, table) && (high || idsAgree(d, mapped, table, same, doubt)):
+	case canBeBasePort && givesPorts(d, mapped, table) && (high || idsAgree(d, mapped, table, same, doubt)):
 		return table
 	}
 	return nil
@@ -467,7 +511,7 @@ func idsAgree(d SNMPData, mapped map[int]LocalInterface, read reading, likely, d
 			if CanCable(l.Type) {
 				key := numbersKey(numbersIn(name(d.Interfaces[ifIndex])))
 				holders := ports[key]
-				holders.add(ifIndex)
+				holders.add(ifIndex, true)
 				ports[key] = holders
 			}
 		}
@@ -574,7 +618,7 @@ func namesInterface(id ID, w WalkedInterface) (like, whole bool) {
 	if mac, isMAC := id.MAC(PortSubtypeMAC); isMAC {
 		return mac == w.MAC, true
 	}
-	return nameFit(id.Value, w.Name, w.Descr, w.Name) > 0, sameName(id.Value, w.Name) || sameName(id.Value, w.Descr)
+	return PortNamesMatch(id.Value, w.Name) || PortNamesMatch(id.Value, w.Descr), sameName(id.Value, w.Name) || sameName(id.Value, w.Descr)
 }
 
 // idText is what two port IDs that name one thing have in common.

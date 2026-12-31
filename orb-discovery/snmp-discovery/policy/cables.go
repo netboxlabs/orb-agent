@@ -362,6 +362,7 @@ type neighborRead struct {
 	stack           mapping.StackPlaces
 	namedOtherwise  map[int]bool             // by ifIndex (see mapping.NamedOtherwise)
 	notEthernet     map[int]bool             // by ifIndex (see mapping.ObjectIDMapper.NotEthernet)
+	portLayers      map[int]bool             // by ifIndex (see mapping.PortLayers)
 	untyped         map[int]bool             // by ifIndex (see mapping.ObjectIDMapper.Untyped)
 	ifIndexByIface  map[*diode.Interface]int // interfaces as mapped
 	ifIndexByIP     map[*diode.IPAddress]int // the interface each address entity is assigned to
@@ -468,6 +469,7 @@ func (r *Runner) readNeighbors(log *slog.Logger, oids, lldp mapping.ObjectIDValu
 		stack:           mapping.StackPlacesFrom(entities, oids, ifIndexByIface),
 		namedOtherwise:  mapping.NamedOtherwise(oids, r.config.Options.InterfaceNameSourceMode()),
 		notEthernet:     notEthernet,
+		portLayers:      mapping.PortLayers(oids),
 		untyped:         untyped,
 		ifIndexByIface:  ifIndexByIface,
 		ifIndexByIP:     ifIndexByIP,
@@ -541,7 +543,7 @@ func sentInterfaces(entities []diode.Entity, read *neighborRead) map[int]*diode.
 // cableType is the type the cable rules take an interface for: the one it is sent
 // with, or "virtual" for one that could carry a cable but that LLDP does not run on.
 func (r *neighborRead) cableType(ifIndex int, iface *diode.Interface) string {
-	if r.notEthernet[ifIndex] && neighbors.CanCable(iface.GetType()) {
+	if (r.notEthernet[ifIndex] || r.portLayers[ifIndex]) && neighbors.CanCable(iface.GetType()) {
 		return "virtual"
 	}
 	return iface.GetType()
@@ -612,8 +614,11 @@ func buildNeighborRecord(entities []diode.Entity, read *neighborRead) (rec neigh
 	mapped := make([]neighbors.LocalInterface, 0, len(sent)+len(unsent))
 	for _, all := range [2]map[int]*diode.Interface{sent, unsent} {
 		for ifIndex, iface := range all {
-			_, onRecord := at[ifIndex]
-			mapped = append(mapped, neighbors.LocalInterface{IfIndex: ifIndex, Type: read.cableType(ifIndex, iface), OnRecord: onRecord})
+			l := neighbors.LocalInterface{IfIndex: ifIndex, Type: read.cableType(ifIndex, iface)}
+			if i, onRecord := at[ifIndex]; onRecord {
+				l.Entry = &rec.Interfaces[i]
+			}
+			mapped = append(mapped, l)
 		}
 	}
 	placed, shared := neighbors.PlaceLocalPorts(read.data, mapped, read.numberIsIfIndex) // LLDP local port number -> ifIndex

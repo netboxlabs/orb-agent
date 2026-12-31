@@ -70,15 +70,17 @@ func TestPortNamesMatch(t *testing.T) {
 	}
 }
 
-// A port ID that names several interfaces is the ifName of one first, then another whole
-// name of one, then a short form. A name that does not match counts against an interface,
-// and one it does not have does not.
+// A port ID that names several interfaces is the ifName of a port first, whatever else that
+// is called. Then it is the ifName of another interface, then another whole name of one, then
+// a short form. A name that does not match counts against an interface, and one it does not
+// have does not.
 func TestNameFitRanksInterfaces(t *testing.T) {
 	type names struct {
 		ifName string
 		others []string
 	}
 	groups := [][]names{ // the best first
+		{{"Ethernet5", []string{"Ethernet5"}}, {" ETHERNET5", []string{"etp1"}}, {"Ethernet5", []string{"Et5", "etp1"}}, {"Ethernet5", nil}}, // ports
 		{{"Ethernet5", []string{"Ethernet5"}}, {" ETHERNET5", []string{"Et5"}}, {"Ethernet5", []string{""}}, {"Ethernet5", nil}},
 		{{"Ethernet5", []string{"etp1"}}, {"Ethernet5", []string{"Et5", "etp1"}}},
 		{{"Et5", []string{"Ethernet5"}}, {"", []string{"ethernet5 "}}, {"", []string{"Ethernet5", "Et5"}}},
@@ -89,15 +91,18 @@ func TestNameFitRanksInterfaces(t *testing.T) {
 	}
 	above := math.MaxInt
 	for at, group := range groups {
-		best := nameFit("Ethernet5", group[0].ifName, append(group[0].others, group[0].ifName)...)
+		best := nameFit("Ethernet5", group[0].ifName, at == 0, append(group[0].others, group[0].ifName)...)
 		assert.Less(t, best, above, "group %d", at)
 		for _, n := range group {
-			assert.Equal(t, best, nameFit("Ethernet5", n.ifName, append(n.others, n.ifName)...), "%q", n)
-			assert.Equal(t, best, nameFit(" eTHERNET5 ", n.ifName, append([]string{n.ifName}, n.others...)...), "%q the other way round", n)
+			for _, port := range []bool{at == 0, at != 1 && at != 2} { // only its ifName tells a port from another interface
+				assert.Equal(t, best, nameFit("Ethernet5", n.ifName, port, append(n.others, n.ifName)...), "%q, port: %t", n, port)
+				assert.Equal(t, best, nameFit(" eTHERNET5 ", n.ifName, port, append([]string{n.ifName}, n.others...)...), "%q the other way round, port: %t", n, port)
+			}
 		}
 		above = best
 	}
 	assert.Zero(t, above, "names that do not match")
+	assert.Zero(t, nameFit(" ", "", true, "Ethernet5", ""), "a blank text names nothing")
 }
 
 // Two names the port name rule calls the same have the same nameKey, which

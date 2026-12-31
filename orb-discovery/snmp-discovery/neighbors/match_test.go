@@ -121,6 +121,18 @@ func scanNameGroup(rec *Record, text string, ports bool, on map[string]bool) []i
 	all := func(f Interface) bool {
 		return !some(f, func(n string) bool { return strings.TrimSpace(n) != "" && !fits(n) })
 	}
+	// Ports with that ifName are found together, unless they are all one interface in NetBox.
+	named := scanWhere(rec, func(f Interface) bool {
+		return ports && CanCable(f.Type) && (on == nil || on[f.Device]) && is(f.IfName)
+	})
+	one := true
+	for _, i := range named {
+		f, first := rec.Interfaces[i], rec.Interfaces[named[0]]
+		one = one && !f.Unsent && f.Device == first.Device && f.Name == first.Name
+	}
+	if !one {
+		return named
+	}
 	tests := [...]func(Interface) bool{
 		func(f Interface) bool { return is(f.IfName) && all(f) },
 		func(f Interface) bool { return is(f.IfName) },
@@ -222,6 +234,20 @@ func indexes(found []int) []int {
 		return nil
 	}
 	return found
+}
+
+func TestEntriesThatAreOneInterfaceInNetBox(t *testing.T) {
+	port := &Interface{Device: "sw", Name: "et0/0", IfName: "et0/0", MAC: "020000000001"}
+	assert.True(t, areOne(port, &Interface{Device: "sw", Name: "et0/0", AltNames: []string{"Switch port: 1"}}))
+	for state, other := range map[string]*Interface{
+		"no entry":       nil,
+		"not sent":       {Device: "sw", Name: "et0/0", Unsent: true},
+		"another name":   {Device: "sw", Name: "et0/1"},
+		"another device": {Device: "sw-2", Name: "et0/0"},
+	} {
+		assert.False(t, areOne(port, other), state)
+		assert.False(t, areOne(other, port), state)
+	}
 }
 
 func TestInterfaceLookupsFindWhatAScanWould(t *testing.T) {
