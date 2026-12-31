@@ -45,7 +45,7 @@ jobs:
           set -o pipefail
           pytest --junitxml=pytest.xml --cov-report=term-missing:skip-covered --cov=${{ inputs.python-module }}/ | tee pytest-coverage.txt
       - name: Pytest coverage comment
-        uses: MishaKav/pytest-coverage-comment@4cfb48edc8f875ac019afdcfd97c48d78ad2b723 # v1.13.1
+        uses: MishaKav/pytest-coverage-comment@d53394554e0efd725797e51f94621a8fddac72ad # v1.13.2
         if: github.event.pull_request.head.repo.full_name == github.repository
         with:
           pytest-coverage-path: orb-discovery/${{ inputs.app-name }}/pytest-coverage.txt
