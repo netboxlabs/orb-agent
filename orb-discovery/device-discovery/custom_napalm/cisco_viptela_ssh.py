@@ -313,10 +313,7 @@ class ViptelaSSHDriver(_napalm_base.NetworkDriver):
             if mac == "-":
                 mac = ""
 
-            # Suppress speed for loopback interfaces so the translation layer
-            # does not fall back to speed-based type detection (which would
-            # yield '1000base-t' for Viptela loopbacks whose name is lowercase
-            # and therefore does not match the built-in '^Loopback\d+' pattern).
+            # A loopback has no rate, so its speed must not give it a port's type.
             is_loopback = row.get("port_type", "").strip().lower() == "loopback"
 
             interfaces[name] = {

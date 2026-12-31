@@ -26,7 +26,7 @@ DEFAULT_INTERFACE_PATTERNS = [
     InterfacePattern(match=r"^et-\d+/\d+/\d+$", type="40gbase-x-qsfpp"),
     InterfacePattern(match=r"^xe-\d+/\d+/\d+", type="10gbase-x-sfpp"),
     InterfacePattern(match=r"^ge-\d+/\d+/\d+", type="1000base-t"),
-    # Nokia SR OS
+    # Nokia SR Linux
     InterfacePattern(match=r"^ethernet-\d+/\d+", type="1000base-t"),
     # LAG/Port-Channel (Cross-vendor)
     # These match whole names only: a member port or a layer stacked on a LAG
@@ -39,7 +39,7 @@ DEFAULT_INTERFACE_PATTERNS = [
     ),
     InterfacePattern(match=r"^(po|ch|sa|Ag|BUNDLE-|(Bridge|Route)-Aggregation)\d+$", type="lag"),
     # Loopback Interfaces (Virtual)
-    InterfacePattern(match=r"^Loopback\d+", type="virtual"),
+    InterfacePattern(match=r"(?i)^(in)?loopback ?\d+", type="virtual"),
     InterfacePattern(match=r"^lo\d*$", type="virtual"),
     # VLAN/SVI Interfaces (Virtual)
     # Case-insensitive because the same interface is spelled differently across

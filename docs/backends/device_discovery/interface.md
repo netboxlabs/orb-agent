@@ -25,6 +25,8 @@ Interface types are determined using the following priority order (first match w
    - If no user pattern matches and no driver type applies, built-in vendor patterns are checked
    - Provides zero-configuration support for common network equipment (Cisco, Juniper, Arista, Nokia, etc.)
    - Most specific (longest) built-in match is used
+   - A port that reports a higher speed than its name states is typed [by that speed](#speed-based-detection): `ethernet-1/1` at 100 Gbps is `100gbase-x-qsfp28`. A lower speed changes nothing, so a gigabit port that negotiated 100 Mbps stays `1000base-t`. Junos names ports of any rate `et-`, so for these a lower speed counts too
+   - A port that reports no speed is typed by its name. Some platforms, such as Nokia SR Linux and Check Point Gaia, report none while the link is down. Where the type should not follow the link, set it with a user pattern
 
 **5. Speed-Based Detection**
    - If nothing above matches, interface speed (from NAPALM) is used to determine type
@@ -130,23 +132,20 @@ When no user patterns are configured (or none match), the system automatically a
 **Juniper:**
 - `ge-*` → `1000base-t` (Gigabit Ethernet)
 - `xe-*` → `10gbase-x-sfpp` (10 Gigabit Ethernet)
-- `et-*` → `40gbase-x-qsfpp` (40 Gigabit Ethernet), except the lanes of a split port (`et-0/0/1:0`), which are typed by their speed
+- `et-*` → the type of the speed the port reports. Without a speed it is `40gbase-x-qsfpp`, or `defaults.if_type` for the lane of a split port (`et-0/0/1:0`)
 - `ae0`, `ae1`, … → `lag` (Link Aggregation)
 - `lo*` → `virtual` (Loopback)
 
-**Nokia SR OS:**
+**Nokia SR Linux:**
 - `ethernet-*` → `1000base-t`
 
-**Arista:**
-- `Ethernet*` → `1000base-t`
-
 **Virtual/Logical Interfaces:**
-- `Loopback*`, `Lo*` → `virtual`
+- `Loopback0` in any spelling, `lo`, `lo0` → `virtual`
 - `Vlan*`, `vlan*` → `virtual`
-- `Tunnel*`, `Tu*` → `virtual`
+- `Tunnel*` → `virtual`
 
 **Management Interfaces:**
-- `Management*`, `Mg*`, `mgmt*` → `1000base-t`
+- `Management1`, `management`, `mgmt0` → `1000base-t`
 - `fxp*` → `1000base-t` (Juniper management)
 
 **Linux Interfaces:**
@@ -157,13 +156,13 @@ These patterns match the whole name, so a layer on top of a LAG, such as `ae1-mp
 
 - `Port-Channel`, `PortChannel`, `LAG`, `LAGG`, `Trk`, `Bond`, `Eth-Trunk`, `AggregatePort`, `Link Aggregate` or `Link-Aggregation`, in any letter case, and a number, with or without a space or hyphen between them → `lag`: `Port-Channel1`, `Port-channel 1`, `lag10`, `lag 1/1`, `bond0`
 - `Po`, `po`, `ae`, `Bundle-Ether`, `BUNDLE-`, `Bridge-Aggregation`, `Route-Aggregation`, `ch`, `sa` or `Ag`, and a number → `lag`: `Po1`, `ae0`, `Bundle-Ether100`, `Bridge-Aggregation1`
-- `Port-channel` or `Po`, a number and a letter → `lag`: `Port-channel1A`, `Po1A`
+- `Port-channel` or `Po`, a number and a capital letter → `lag`: `Port-channel1A`, `Po1A`
 
 > **A LAG that has a cable in NetBox.** NetBox refuses the type `lag` for an interface with a cable. Earlier releases gave some aggregates, such as `bond0`, another type. If you connected a cable to one, delete that cable, or keep the other type with a pattern in [`interface_patterns`](#user-defined-interface-patterns). Until then NetBox refuses the aggregate, and with it its subinterfaces, its IP addresses and, where the agent sends [LAG membership](./README.md#lag-membership), its member ports. If the agent polls the device at one of those addresses, NetBox refuses changes to the device itself too, such as a new platform. Everything else is still updated.
 
 ## Speed-Based Detection
 
-When no patterns match, the system uses interface speed (in Mbps from NAPALM) to determine the type:
+When no patterns match, or a port is faster than its name says, the system uses interface speed (in Mbps from NAPALM) to determine the type:
 
 | Speed (Mbps) | Interface Type |
 |--------------|----------------|
@@ -171,16 +170,18 @@ When no patterns match, the system uses interface speed (in Mbps from NAPALM) to
 | ≤ 1000 | `1000base-t` |
 | ≤ 2500 | `2.5gbase-t` |
 | ≤ 5000 | `5gbase-t` |
-| ≤ 10000 | `10gbase-x-sfpp` |
+| ≤ 10000 | `10gbase-t` |
 | ≤ 25000 | `25gbase-x-sfp28` |
 | ≤ 40000 | `40gbase-x-qsfpp` |
 | ≤ 50000 | `50gbase-x-sfp56` |
 | ≤ 100000 | `100gbase-x-qsfp28` |
 | ≤ 200000 | `200gbase-x-qsfp56` |
-| ≤ 400000 | `400gbase-x-qsfp112` |
-| > 400000 | `800gbase-x-qsfp-dd` |
+| ≤ 400000 | `400gbase-x-qsfpdd` |
+| > 400000 | `800gbase-x-qsfpdd` |
 
-**Note:** Speed-based detection is **skipped** if any pattern (user or built-in) matches the interface name, or if the driver reported a valid type, even if the speed suggests a different type.
+**Note:** Speed-based detection is **skipped** if a user pattern matches the interface name, or if the driver reported a valid type, even if the speed suggests a different type. A speed of 10 or less, or above 800000, does not change the type of a built-in pattern.
+
+A 10 Gbps port typed by its speed is `10gbase-t` whether it is copper or an SFP+ cage: the speed does not say which. Earlier releases sent `10gbase-x-sfpp`. With [`discover_modules: full`](./README.md#modules--modulebays), such a port is `10gbase-x-sfpp` if it holds an optic, or has the type of its XFP, X2 or XENPAK cage. An optic whose part number names a QSFP, OSFP or CFP cage changes nothing. To type other such ports as SFP+, add a [user pattern](#user-defined-interface-patterns). It applies to every interface it matches, at any speed.
 
 ## Complete Matching Flow Example
 
@@ -200,6 +201,7 @@ defaults:
 | `GigabitEthernet0/0` | No | `^Gi.*` ✓ | - | - | 1000 | `10gbase-x-sfpp` | Tier 2: User pattern |
 | `LAG1` (Ciena SAOS) | No | ✗ | `lag` | - | - | `lag` | Tier 3: Driver-reported type |
 | `TenGigabitEthernet1/0/1` | No | ✗ | - | `^(TenGig\|Te).*` ✓ | 10000 | `10gbase-x-sfpp` | Tier 4: Built-in |
+| `ethernet-1/1` | No | ✗ | - | `^ethernet-\d+/\d+` ✓ | 100000 | `100gbase-x-qsfp28` | Tier 4: Built-in, faster than its name says |
 | `Ethernet1` | No | ✗ | - | ✗ | 25000 | `25gbase-x-sfp28` | Tier 5: Speed |
 | `UnknownInt0` | No | ✗ | - | ✗ | 0 | `other` | Tier 6: Default |
 
@@ -216,7 +218,7 @@ defaults:
 **Automatic Results:**
 - Cisco `GigabitEthernet0/0` → `1000base-t`
 - Juniper `ge-0/0/0` → `1000base-t`
-- Arista `Ethernet1` → `1000base-t`
+- Arista `Ethernet1` → typed by its speed
 - Any `Loopback0` → `virtual`
 - Any `ae0` → `lag`
 - Generic interfaces with speed data → Speed-based detection
