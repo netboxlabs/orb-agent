@@ -309,6 +309,7 @@ func TestParseMemberID(t *testing.T) {
 		{"fortyGigE 2/24/1", 2, true},
 		{"Rack-Switch S6860 XNI VFL 2/1/54", 2, true},
 		{"Switch NI 2/2/4A", 2, true},
+		{"Switch S6860 GNI 2/1/4", 2, true},
 		{"2/2/4D", 2, true},
 		{"2/2/4AB", 0, false},
 
@@ -320,6 +321,10 @@ func TestParseMemberID(t *testing.T) {
 		{"Tunnel0/0/1", 0, false},
 		{"MgmtEth0/RP0/CPU0/0", 0, false},
 		{"unit 2 port 1/0/1", 0, false},
+		{"uplink to core 3/0/1", 0, false}, // a label gives the port at the other end
+		{"to core GigabitEthernet 3/0/1", 0, false},
+		{"site-a UNI 3/0/1", 0, false},
+		{"Switch NI VFL VFL 2/1/54", 0, false},
 		{"99999999999999999999/0/1", 0, false},
 
 		// Non-digit suffix → leave name alone, then no match (Vlan10.foo, etc.).

@@ -22,10 +22,12 @@ const (
 // memberPortRe reads the member from the name of a port, where it is the first
 // number: after a type, if there is one, come three numbers ("Gi2/0/24", "xe-2/0/1",
 // "10GE2/0/1", "2/1/24"), or four in a chassis with slots ("Te2/1/0/5"). A space can
-// follow the type ("fortyGigE 2/24/1"), or a description in its place ("Switch NI 2/1/4").
+// follow the type ("fortyGigE 2/24/1"). More words can come before the types NI, GNI and
+// XNI ("Switch NI 2/1/4"). After any other words the numbers can be those of the port at
+// the far end ("uplink to core 3/0/1").
 // The lane of a split port has a number more ("Hu2/6/0/1/1"), a letter ("2/2/4A") or a
 // number after a colon ("et-1/0/1:0"). Last is the number of a subinterface.
-var memberPortRe = regexp.MustCompile(`^(?:\d*[A-Za-z][A-Za-z-]*|(?:[A-Za-z][\w-]* )+)?(\d+)(?:/\d+){2,4}[A-Z]?(?::\d+)?(?:\.\d+)?$`)
+var memberPortRe = regexp.MustCompile(`^(?:\d*[A-Za-z][A-Za-z-]* ?|(?:[A-Za-z][\w-]* )+[GX]?NI (?:VFL )?)?(\d+)(?:/\d+){2,4}[A-Z]?(?::\d+)?(?:\.\d+)?$`)
 
 // Names that must route to master regardless of trailing digits.
 //
