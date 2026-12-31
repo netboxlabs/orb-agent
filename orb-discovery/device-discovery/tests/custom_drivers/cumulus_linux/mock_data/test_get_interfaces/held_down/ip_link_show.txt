@@ -1,0 +1,11 @@
+1: swp1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc pfifo_fast state UP mode DEFAULT group default qlen 1000
+    link/ether 00:00:5e:00:53:01 brd ff:ff:ff:ff:ff:ff
+2: vni10: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 9216 qdisc noqueue master bridge state DOWN mode DEFAULT group default qlen 1000 protodown on
+    link/ether 00:00:5e:00:53:02 brd ff:ff:ff:ff:ff:ff
+    alias VLAN 10, protodown on failover
+3: vni20: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 9216 qdisc noqueue master bridge state DOWN mode DEFAULT group default qlen 1000
+    link/ether 00:00:5e:00:53:03 brd ff:ff:ff:ff:ff:ff protodown on 
+4: vni30: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 9216 qdisc noqueue master bridge state DOWN mode DEFAULT group default qlen 1000
+    link/ether 00:00:5e:00:53:04 brd ff:ff:ff:ff:ff:ff protodown on protodown_reason <mlag>
+5: swp2: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc pfifo_fast state UP mode DEFAULT group default qlen 1000
+    link/ether 00:00:5e:00:53:05 brd ff:ff:ff:ff:ff:ff

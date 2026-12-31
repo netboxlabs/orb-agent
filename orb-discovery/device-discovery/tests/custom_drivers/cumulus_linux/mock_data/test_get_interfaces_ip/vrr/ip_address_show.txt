@@ -1,0 +1,56 @@
+1: bridge: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc noqueue state UP group default qlen 1000
+    link/ether 00:00:5e:00:53:01 brd ff:ff:ff:ff:ff:ff
+2: vlan20@bridge: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc noqueue state UP group default qlen 1000
+    link/ether 00:00:5e:00:53:01 brd ff:ff:ff:ff:ff:ff
+    inet 203.0.113.2/26 scope global vlan20
+       valid_lft forever preferred_lft forever
+3: vlan20-v0@vlan20: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc noqueue state UP group default qlen 1000
+    link/ether 00:00:5e:00:01:14 brd ff:ff:ff:ff:ff:ff
+    inet 203.0.113.1/26 metric 1024 scope global vlan20-v0
+       valid_lft forever preferred_lft forever
+    inet6 2001:db8:20::1/64 metric 1024 scope global
+       valid_lft forever preferred_lft forever
+4: vlan20-v1@vlan20: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc noqueue state UP group default qlen 1000
+    link/ether 02:00:5e:00:53:20 brd ff:ff:ff:ff:ff:ff
+    inet 203.0.113.60/26 metric 1024 scope global vlan20-v1
+       valid_lft forever preferred_lft forever
+5: vlan20-v4only@vlan20: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc noqueue state UP group default qlen 1000
+    link/ether 00:00:5e:00:53:03 brd ff:ff:ff:ff:ff:ff
+    inet 203.0.113.3/26 scope global vlan20-v4only
+       valid_lft forever preferred_lft forever
+6: bridge.30@bridge: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc noqueue state UP group default qlen 1000
+    link/ether 00:00:5e:00:53:01 brd ff:ff:ff:ff:ff:ff
+    inet 203.0.113.66/26 scope global bridge.30
+       valid_lft forever preferred_lft forever
+7: bridge-30-v0@bridge.30: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc noqueue state UP group default qlen 1000
+    link/ether 02:00:5e:00:53:30 brd ff:ff:ff:ff:ff:ff
+    inet 203.0.113.65/26 metric 1024 scope global bridge-30-v0
+       valid_lft forever preferred_lft forever
+8: site-v0@bridge.30: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc noqueue state UP group default qlen 1000
+    link/ether 00:00:5e:00:53:02 brd ff:ff:ff:ff:ff:ff
+    inet 203.0.113.193/26 scope global site-v0
+       valid_lft forever preferred_lft forever
+9: bridge-v1@bridge: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc noqueue state UP group default qlen 1000
+    link/ether 00:00:5e:00:53:40 brd ff:ff:ff:ff:ff:ff
+    inet 203.0.113.129/26 scope global bridge-v1
+       valid_lft forever preferred_lft forever
+10: vlan50@bridge: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc noqueue state UP group default qlen 1000
+    link/ether 00:00:5e:00:53:01 brd ff:ff:ff:ff:ff:ff
+11: vlan50-v0@vlan50: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc noqueue state UP group default qlen 1000
+    link/ether 02:00:5e:00:53:50 brd ff:ff:ff:ff:ff:ff
+12: site-gw-lab10@bridge.30: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc noqueue state UP group default qlen 1000
+    link/ether 00:00:5e:00:53:04 brd ff:ff:ff:ff:ff:ff
+    inet 203.0.113.225/28 scope global site-gw-lab10
+       valid_lft forever preferred_lft forever
+13: vlan20-v40@vlan20: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc noqueue state UP group default qlen 1000
+    link/ether 00:00:5e:00:53:01 brd ff:ff:ff:ff:ff:ff
+    inet 203.0.113.241/28 scope global vlan20-v40
+       valid_lft forever preferred_lft forever
+14: vlan20-v41@vlan20: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc noqueue state UP group default qlen 1000
+    link/ether 00:00:5e:00:53:01 brd ff:ff:ff:ff:ff:ff
+    inet 203.0.113.209/28 scope global vlan20-v41
+       valid_lft forever preferred_lft forever
+15: vlan20-v2@vlan20: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc noqueue state UP group default qlen 1000
+    link/ether 00:00:5e:00:01:14 brd ff:ff:ff:ff:ff:ff
+    inet 203.0.113.61/26 metric 1024 scope global vlan20-v2
+       valid_lft forever preferred_lft forever

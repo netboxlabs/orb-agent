@@ -717,7 +717,7 @@ The tables below show which fields are populated automatically from the device v
 
 | Field | Source | Notes |
 |-------|--------|-------|
-| Address (with prefix length) | `get_interfaces_ip()` | Auto-collected; IPv4 and IPv6, except IPv6 link-locals (see below) |
+| Address (with prefix length) | `get_interfaces_ip()` | Auto-collected; IPv4 and IPv6, except IPv6 link-locals and, on Junos and Cumulus Linux, gateway addresses that routers share (see below) |
 | Assigned interface | — | Automatically linked to the interface |
 | Role | **Not collected** | Must be set via `defaults.ipaddress.role` |
 | VRF | `get_network_instances()` when `options.discover_vrfs: true` | Otherwise set via `defaults.ipaddress.vrf` (a discovered VRF wins over the defaults — see [VRFs](#vrfs)) |
@@ -740,6 +740,10 @@ policies:
 No prefix is derived from a link-local address either way (see [Prefix](#prefix)), and `emit_ip_addresses: false` still sends no address at all.
 
 Discovery does not delete what it stops sending: link-local addresses that earlier runs sent stay in NetBox until you delete them, for example by filtering IP addresses on the parent prefix `fe80::/10` and the devices this policy discovers.
+
+Gateway addresses that several routers share are not sent for Junos (VRRP) and Cumulus Linux (VRRP and VRR), and no prefix is derived from them. The interfaces that hold them are still sent. Diode matches an IP address by its address and VRF, so each router's run would move a shared address to its own interface, also away from an FHRP group you assigned it to. Other drivers can still send such an address, and so can these two when it is configured as the interface's own, as an anycast gateway can be.
+
+A shared address that an earlier release sent stays in NetBox where the last run put it, until you assign it to an FHRP group or delete it.
 
 ### Prefix
 

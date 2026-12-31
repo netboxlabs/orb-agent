@@ -1,0 +1,6 @@
+3: vlan10@bridge: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 qdisc noqueue master red state UP mode DEFAULT group default qlen 1000
+    link/ether 00:00:5e:00:53:01 brd ff:ff:ff:ff:ff:ff
+4: vrrp4-3-1@vlan10: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 9216 qdisc noqueue master red state DOWN mode DEFAULT group default qlen 1000 protodown on
+    link/ether 00:00:5e:00:01:01 brd ff:ff:ff:ff:ff:ff
+5: vrrp6-3-1@vlan10: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 9216 qdisc noqueue master red state DOWN mode DEFAULT group default qlen 1000
+    link/ether 00:00:5e:00:02:01 brd ff:ff:ff:ff:ff:ff protodown on protodown_reason <vrrp>
