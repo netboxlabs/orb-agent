@@ -19,6 +19,8 @@ Output payload shape (consumed by translate)::
         "domain": "1" | None,
     }
 
+A member of a modular chassis has ``"slots": [12, 23]`` too; see ``ChassisMember``.
+
 Returning ``None`` (no valid members after validation) signals the
 translate layer to keep the existing single-Device path.
 """
@@ -68,9 +70,15 @@ class ChassisMember:
     priority: int | None = None
     mac: str | None = None
     state: str | None = None
+    # The first and the last line card slot of a modular member, where port names
+    # start with the slot ("xe-12/0/0") and not with the member's id.
+    slots: list[int] | None = None
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        member = asdict(self)
+        if self.slots is None:
+            del member["slots"]
+        return member
 
 
 def to_payload(members: list[ChassisMember], domain: str | None = None) -> dict | None:
@@ -98,106 +106,86 @@ def to_payload(members: list[ChassisMember], domain: str | None = None) -> dict 
 
 # Module-level compiled regexes — defined once at import.
 
-# 1) Cisco IOS / IOS-XE: canonical long form (and short form for defense in depth).
-#    Captures the leading switch id from "<word><digits>/<digits>/<digits>[.<sub>]".
-#    Allows 3-tuple (Catalyst stack) and rejects 4-tuple (FEX-style 101/1/0/1).
+# The lane of a split port ("et-1/0/1:0"), before the subinterface if there is one.
+_LANE_RE = re.compile(r":\d+(?=(?:\.\d+)?$)")
+
+# 1) Cisco IOS / IOS-XE, long and short names: "<type><member>/<slot>/<port>[.<sub>]" on
+#    a Catalyst stack, and "<type><member>/<slot>/<subslot>/<port>" on a pair of chassis
+#    in StackWise Virtual, including ``Gi`` for a Catalyst 9500 with 1G uplinks. A split
+#    port has one number more, that of the lane. ``Ethernet``/``Eth`` is left out: on
+#    NX-OS its first number is a FEX.
 _CISCO_IOS_RE = re.compile(
     r"""
     ^                                       # anchor
-    (?:Gi(?:gabitEthernet)?                 # Gi or GigabitEthernet
+    (?:Fa(?:stEthernet)?                    # Fa or FastEthernet
+       | Gi(?:gabitEthernet)?               # Gi or GigabitEthernet
        | Te(?:nGigabitEthernet)?            # Te or TenGigabitEthernet
        | Fo(?:rtyGigabitEthernet)?          # Fo or FortyGigabitEthernet
        | Hu(?:ndredGigE|ndredGigabitEthernet)?  # Hu, HundredGigE, or HundredGigabitEthernet
        | TwentyFiveGigE | Twe               # 25G mGig
        | TwoGigabitEthernet | Tw            # 2.5G mGig (Catalyst 9300/9400)
        | FiveGigabitEthernet | Fi           # 5G mGig
+       | Fif(?:tyGigE|tyGigabitEthernet)?   # as Hu
+       | TwoH(?:undredGigE|undredGigabitEthernet)?
+       | Fou(?:rHundredGigE|rHundredGigabitEthernet)?
+       | Ap(?:pGigabitEthernet)?            # app hosting, one or two per member
     )
     (\d+)                                   # member id
-    /\d+/\d+                                # slot/port — exactly two more
+    (?:/\d+){2,4}                           # slot, subslot, port, lane
     (?:\.\d+)?                              # optional subinterface suffix
-    $                                       # anchor — rejects 4-tuples like 101/1/0/1
-    """,
-    re.VERBOSE,
-)
-
-# 2) NX-OS FEX-style 4-tuple (Eth101/1/0/1) — explicit reject so the Cisco
-#    regex doesn't leak into a permissive match. FEX is NX-OS only and uses
-#    the bare ``Ethernet``/``Eth`` prefix; IOS / IOS-XE never carry FEX, so
-#    ``Gi``/``GigabitEthernet`` 4-tuples are NOT FEX and must not be rejected
-#    here (Cat 9500 SVL with 1G FRU uplinks emits e.g.
-#    ``GigabitEthernet1/2/0/43`` — leading digit is the SVL switch id).
-_FEX_4TUPLE_RE = re.compile(r"^(?:Ethernet|Eth)\d+/\d+/\d+/\d+(?:\.\d+)?$")
-
-# 2b) Cisco IOS / IOS-XE 4-tuple — Catalyst 9400/9500 StackWise Virtual.
-#     Captures the leading switch id from "<word><digits>/<digits>/<digits>/<digits>".
-#     Includes ``Gi``/``GigabitEthernet`` for Cat 9500 SVL with 1G FRU
-#     uplinks — those interfaces are 4-tuple, leading digit is the switch
-#     (member) id. No collision with FEX: FEX uses ``Ethernet``/``Eth``
-#     only (NX-OS), and ``_FEX_4TUPLE_RE`` rejects those before this regex
-#     runs.
-_CISCO_IOS_4TUPLE_RE = re.compile(
-    r"""
-    ^                                       # anchor
-    (?:Te(?:nGigabitEthernet)?              # Te or TenGigabitEthernet
-       | Fo(?:rtyGigabitEthernet)?          # Fo or FortyGigabitEthernet
-       | Hu(?:ndredGigE|ndredGigabitEthernet)?  # Hu, HundredGigE, or HundredGigabitEthernet
-       | TwentyFiveGigE | Twe               # 25G mGig
-       | TwoGigabitEthernet | Tw            # 2.5G mGig
-       | FiveGigabitEthernet | Fi           # 5G mGig
-       | GigabitEthernet | Gi               # 1G — Cat 9500 SVL FRU uplinks
-    )
-    (\d+)                                   # switch (member) id
-    /\d+/\d+/\d+                            # slot/subslot/port — exactly three more
-    (?:\.\d+)?                              # optional subinterface
     $                                       # anchor
     """,
     re.VERBOSE,
 )
 
-# 3) Junos / Aruba CX — leading digit-cluster followed by /<digit>/<digit>.
-_JUNOS_RE = re.compile(r"^(?:[a-z]{2}-)?(\d+)/\d+/\d+(?:\.\d+)?$")
+# 2) Junos / Aruba CX — leading digit-cluster followed by /<digit>/<digit>. The link
+#    between Junos members is left out: on two modular chassis both ends can be
+#    ``vcp-1/0/1``, whatever slots the members have.
+_JUNOS_RE = re.compile(r"^(?:(?!vcp-)[a-z]{2,3}-)?(\d+)/\d+/\d+(?:\.\d+)?$")
 
-# 4) HP / H3C Comware expanded interface names — the hp_comware driver expands
+# 3) HP / H3C Comware expanded interface names — the hp_comware driver expands
 #    `XGE1/0/49` → `Ten-GigabitEthernet1/0/49` and similar in get_interfaces(),
-#    so translate sees the hyphenated full forms. These do not match the Cisco
-#    regex (which expects `Te`/`TenGigabitEthernet` / `Fo`/`FortyGigabitEthernet`
-#    without hyphens), so we cover them explicitly. `GigabitEthernet1/0/1` and
-#    `HundredGigE3/0/1` already match the Cisco regex via the `Gi` / `Hu`
-#    short-prefix branches and are intentionally NOT duplicated here.
-#    `M-GigabitEthernet` is the Comware management interface — left as None.
+#    so translate sees the full forms. `GigabitEthernet1/0/1` and the names from
+#    `FiftyGigE` to `FourHundredGigE` match the Cisco regex and are intentionally
+#    NOT duplicated here. `M-GigabitEthernet` is the Comware management
+#    interface — left as None.
+#    A chassis with slots has four numbers: `Ten-GigabitEthernet1/3/0/25`.
 _COMWARE_RE = re.compile(
     r"""
     ^
-    (?:Ten-GigabitEthernet
+    (?:Smartrate-Ethernet
+     | Ten-GigabitEthernet
      | Twenty-FiveGigE
      | FortyGigE
-     | FiftyGigE
-     | TwoHundredGigE
-     | FourHundredGigE
     )
-    (\d+)/\d+/\d+(?:\.\d+)?
+    (\d+)(?:/\d+){2,3}(?:\.\d+)?
     $
     """,
     re.VERBOSE,
 )
 
-# 5) Huawei VRP-specific Ethernet prefixes (batch 6 — iStack support).
+# 4) Huawei VRP-specific Ethernet prefixes (batch 6 — iStack support).
 #    Covers `XGigabitEthernet` (Huawei full-form 10G — NOT matched by the
-#    Cisco `Te`/`TenGigabitEthernet` branch) and the Huawei numeric-speed
-#    abbreviations (`10GE`, `25GE`, `40GE`, `50GE`, `100GE`, `200GE`, `400GE`)
-#    that VRP may emit in `display interface brief`. `GigabitEthernet1/0/1`
-#    already resolves via the Cisco `Gi` short-prefix branch.
+#    Cisco `Te`/`TenGigabitEthernet` branch) and the short names of other
+#    switches: `GE`, `XGE`, the multigigabit `MultiGE`, and `10GE` to `800GE`.
+#    `GigabitEthernet1/0/1` already resolves via the Cisco `Gi` short-prefix
+#    branch. A chassis with slots has four numbers.
 _HUAWEI_RE = re.compile(
     r"""
     ^
     (?:XGigabitEthernet
-     | (?:10|25|40|50|100|200|400)GE
+     | (?:10|25|40|50|100|200|400|800|X|Multi)?GE
     )
-    (\d+)/\d+/\d+(?:\.\d+)?
+    (\d+)(?:/\d+){2,3}(?:\.\d+)?
     $
     """,
     re.VERBOSE,
 )
+
+
+# A fabric or port extender of a stack counts from here, and is no member of it
+# ("GigabitEthernet101/1/0/5", "GigabitEthernet100/0/2").
+_FIRST_EXTENDER_ID = 100
 
 
 def parse_member_id(if_name: str) -> int | None:
@@ -208,49 +196,33 @@ def parse_member_id(if_name: str) -> int | None:
       - Cisco IOS canonical and short forms: GigabitEthernet1/0/1 -> 1, Gi2/0/1 -> 2
       - mGig families on Catalyst 9300/9400: TwoGigabitEthernet, FiveGigabitEthernet,
         TwentyFiveGigE (and Tw/Fi/Twe short aliases)
+      - Catalyst chassis in StackWise Virtual: TenGigabitEthernet2/1/0/5 -> 2
       - Subinterfaces: GigabitEthernet1/0/1.100 -> 1
-      - Junos FPC-style: et-0/0/0 -> 0, ge-1/0/0 -> 1
+      - Lanes of a split port: et-1/0/1:0 -> 1, HundredGigE2/6/0/1/1 -> 2
+      - Junos FPC-style: et-0/0/0 -> 0, ge-1/0/0 -> 1, mge-2/0/0 -> 2. On a modular
+        chassis this is a line card slot, and the member's ``slots`` tell whose
       - Aruba CX bare digits: 1/1/1 -> 1
-      - HP / H3C Comware hyphenated speed prefixes (batch 4 — IRF):
+      - HP / H3C Comware speed prefixes (batch 4 — IRF):
         Ten-GigabitEthernet1/0/49 -> 1, Twenty-FiveGigE2/0/1 -> 2,
         FortyGigE1/0/1 -> 1, FiftyGigE2/0/1 -> 2,
         TwoHundredGigE1/0/1 -> 1, FourHundredGigE2/0/1 -> 2
       - Huawei VRP (batch 6 — iStack): XGigabitEthernet1/0/49 -> 1,
-        10GE1/0/1 -> 1, 25GE2/0/1 -> 2, 40GE/50GE/100GE/200GE/400GE
+        GE1/0/1 -> 1, 10GE1/0/1 -> 1, 25GE2/0/1 -> 2, and so on to 800GE, XGE, MultiGE
 
     Returns None for SVIs / loopback / tunnel / mgmt, LAG / bundle members,
-    FEX 3/4-tuples, NX-OS ``Ethernet``/``Eth`` (out of scope for batch 1),
-    ProCurve / ArubaOS-Switch port shorthand, and malformed input.
+    the ports of a fabric or port extender, NX-OS ``Ethernet``/``Eth`` (out of
+    scope for batch 1), ProCurve / ArubaOS-Switch port shorthand, and malformed input.
     """
     if not if_name:
         return None
 
-    # Reject FEX 4-tuple before any positive match.
-    if _FEX_4TUPLE_RE.match(if_name):
-        return None
+    # A lane is on the member of the port it was split from.
+    if_name = _LANE_RE.sub("", if_name)
 
-    # Cisco SVL 4-tuple BEFORE the 3-tuple Cisco regex — the 4-tuple regex
-    # is anchored on the slash count, so the 3-tuple regex would not match
-    # a 4-tuple name anyway, but ordering this match first keeps the
-    # match-by-specificity convention obvious to readers.
-    m = _CISCO_IOS_4TUPLE_RE.match(if_name)
-    if m:
-        return int(m.group(1))
-
-    m = _CISCO_IOS_RE.match(if_name)
-    if m:
-        return int(m.group(1))
-
-    m = _COMWARE_RE.match(if_name)
-    if m:
-        return int(m.group(1))
-
-    m = _HUAWEI_RE.match(if_name)
-    if m:
-        return int(m.group(1))
-
-    m = _JUNOS_RE.match(if_name)
-    if m:
-        return int(m.group(1))
+    for name_re in (_CISCO_IOS_RE, _COMWARE_RE, _HUAWEI_RE, _JUNOS_RE):
+        m = name_re.match(if_name)
+        if m:
+            member_id = int(m.group(1))
+            return member_id if member_id < _FIRST_EXTENDER_ID else None
 
     return None

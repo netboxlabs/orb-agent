@@ -1,0 +1,41 @@
+<virtual-chassis-information>
+  <preprovisioned-virtual-chassis-information>
+    <virtual-chassis-id>0000.5e00.5300</virtual-chassis-id>
+  </preprovisioned-virtual-chassis-information>
+  <member-list style="slot-range">
+    <member>
+      <member-status>Prsnt</member-status>
+      <member-id>0</member-id>
+      <fpc-slot-range>(FPC   0- 11)</fpc-slot-range>
+      <member-serial-number>JN0000000AFA</member-serial-number>
+      <member-model>mx240</member-model>
+      <member-priority>129</member-priority>
+      <member-mixed-mode>NA</member-mixed-mode>
+      <member-route-mode>VC</member-route-mode>
+      <member-role>Master*</member-role>
+      <neighbor-list>
+        <neighbor>
+          <neighbor-id>1</neighbor-id>
+          <neighbor-interface>vcp-1/0/1</neighbor-interface>
+        </neighbor>
+      </neighbor-list>
+    </member>
+    <member>
+      <member-status>Prsnt</member-status>
+      <member-id>1</member-id>
+      <fpc-slot-range>(FPC  12- 23)</fpc-slot-range>
+      <member-serial-number>JN0000000AFB</member-serial-number>
+      <member-model>mx240</member-model>
+      <member-priority>129</member-priority>
+      <member-mixed-mode>NA</member-mixed-mode>
+      <member-route-mode>VC</member-route-mode>
+      <member-role>Backup</member-role>
+      <neighbor-list>
+        <neighbor>
+          <neighbor-id>0</neighbor-id>
+          <neighbor-interface>vcp-1/0/1</neighbor-interface>
+        </neighbor>
+      </neighbor-list>
+    </member>
+  </member-list>
+</virtual-chassis-information>

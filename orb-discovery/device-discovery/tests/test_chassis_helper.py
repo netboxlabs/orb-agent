@@ -56,6 +56,12 @@ def test_chassis_member_to_dict_full():
     }
 
 
+def test_chassis_member_to_dict_with_slots():
+    """The slots of a modular member are part of the dict; the other members have no such key."""
+    m = ChassisMember(id=1, serial="FOC1234", slots=[12, 23])
+    assert m.to_dict() == {**ChassisMember(id=1, serial="FOC1234").to_dict(), "slots": [12, 23]}
+
+
 def test_to_payload_drops_members_without_serial(caplog):
     """Members without a serial are dropped (and a warning logged) before payload is built."""
     members = [
@@ -188,19 +194,25 @@ def test_to_payload_preserves_domain():
         ("Trk1",                     None),
         ("lag1",                     None),
 
-        # NX-OS FEX 3/4-tuple — must NOT extract 101 as a member id.
-        # FEX is NX-OS-only and always uses bare Ethernet/Eth.
+        # The ports of a fabric or port extender, which counts from 100 on and is
+        # no member — must NOT extract 101 as a member id.
         ("Eth101/1/1",               None),
         ("Ethernet101/1/1",          None),
         ("Ethernet101/1/0/1",        None),
         ("Eth101/1/0/1",             None),
+        ("GigabitEthernet100/0/1",   None),
+        ("GigabitEthernet101/1/0/5", None),
+        ("Ten-GigabitEthernet101/0/49", None),
+        ("10GE101/1/0/2",            None),
+        ("101/1/1",                  None),
+        ("GigabitEthernet99/0/1",    99),
 
         # Cisco IOS 4-tuple — Catalyst 9400/9500 StackWise Virtual. The
         # leading integer is the switch (member) id, followed by
-        # slot/subslot/port. The FEX reject pattern fires first on the
-        # bare ``Ethernet``/``Eth`` prefixes (NX-OS-only) so all other
-        # Cisco IOS prefixes are valid SVL — including ``Gi``/
-        # ``GigabitEthernet`` for Cat 9500 SVL with 1G FRU uplinks.
+        # slot/subslot/port. The bare ``Ethernet``/``Eth`` prefixes
+        # (NX-OS-only) are not read, and all other Cisco IOS prefixes
+        # are valid SVL — including ``Gi``/``GigabitEthernet`` for
+        # Cat 9500 SVL with 1G FRU uplinks.
         ("HundredGigE1/2/0/1",       1),
         ("HundredGigE2/3/0/24",      2),
         ("Hu1/2/0/1",                1),
@@ -226,6 +238,67 @@ def test_to_payload_preserves_domain():
         ("Gi1/2/0/43",               1),
         ("Gi2/3/0/1",                2),
         ("GigabitEthernet2/3/0/1.100", 2),
+        # 100M ports of an older stack; with two numbers it is no stack's.
+        ("FastEthernet2/0/24",       2),
+        ("Fa1/0/24",                 1),
+        ("FastEthernet0/1",          None),
+        # 50G and faster, in every spelling, and the app-hosting port.
+        ("FiftyGigE2/0/10",          2),
+        ("FiftyGigE2/1/0/40",        2),
+        ("FiftyGigabitEthernet2/0/10", 2),
+        ("Fif2/0/10",                2),
+        ("TwoHundredGigE2/1/0/49",   2),
+        ("TwoHundredGigabitEthernet2/1/0/49", 2),
+        ("TwoH2/1/0/49",             2),
+        ("FourHundredGigE2/0/32",    2),
+        ("FourHundredGigabitEthernet2/0/32", 2),
+        ("Fou2/1/0/25/2",            2),
+        ("AppGigabitEthernet2/0/1",  2),
+        ("AppGigabitEthernet2/1/0/1", 2),
+        ("Ap2/0/1",                  2),
+        # A fifth number is the lane of a split port.
+        ("HundredGigE2/6/0/1/1",     2),
+        ("FiftyGigE2/1/0/33/2",      2),
+        ("TwoHundredGigE2/1/0/9/1",  2),
+        ("FourHundredGigE1/1/0/25/2", 1),
+        ("TwentyFiveGigE2/1/0/33/4.100", 2),
+        ("HundredGigE2/6/0/1/1/1",   None),
+
+        # A chassis with slots in an IRF stack (Comware).
+        ("Ten-GigabitEthernet2/3/0/25", 2),
+        ("Twenty-FiveGigE1/2/0/25.100", 1),
+
+        # Multigigabit ports, and the short form of a 10G one (Junos, Huawei VRP).
+        ("mge-7/0/1",                7),
+        ("mge-1/0/1.0",              1),
+        ("Smartrate-Ethernet2/0/1",  2),
+        ("MultiGE1/0/5",             1),
+        ("XGE2/0/1",                 2),
+        # The other names of Huawei VRP: 1G and 800G ports, and a chassis with slots.
+        ("GE2/0/1",                  2),
+        ("GE1/0/1.100",              1),
+        ("800GE2/0/1",               2),
+        ("10GE2/1/0/1",              2),
+        # The internal port of a Junos member.
+        ("pfe-1/0/0",                1),
+        # Not a port of a member: the link between the members, a management port.
+        ("vcp-255/1/0",              None),
+        ("vcp-1/0/1",                None),
+        ("MEth0/0/1",                None),
+
+        # The lane of a split port, and a subinterface on one.
+        ("et-1/0/1:0",               1),
+        ("xe-1/0/48:3.100",          1),
+        ("2/1/49:1",                 2),
+        ("Ten-GigabitEthernet2/0/49:1", 2),
+        ("Twenty-FiveGigE2/3/0/25:4", 2),
+        ("10GE2/0/1:1",              2),
+        ("2/1/3:200",                2),
+        ("1:5",                      None),
+        ("2:1/0/1",                  None),
+        ("Ethernet1/49:1",           None),
+        ("Eth101/1/1:1",             None),
+        ("ae0:1",                    None),
 
         # ProCurve / ArubaOS-Switch port shorthand — deferred to batch 3, return None
         ("A1",                       None),

@@ -242,6 +242,113 @@ def test_subinterface_lands_on_same_member_as_parent():
     assert by_name["GigabitEthernet2/0/1"].device.name == "core-sw-2"
 
 
+@pytest.mark.parametrize("port", ["et-{}/0/1", "HundredGigE{}/6/0/1"])
+def test_lanes_of_a_split_port_land_on_the_member_of_the_port(port):
+    """Each lane goes where the port it was split from is, and so does what runs on it."""
+    data = _base_data(_two_member_payload())
+    info = data["interface"]["Vlan10"]
+    lane = ":0" if port.startswith("et-") else "/1"
+    names = [port.format(member) + suffix for member in (1, 2) for suffix in ("", lane, f"{lane}.100")]
+    data["interface"] = dict.fromkeys(names, info)
+
+    sent = {e.interface.name: e.interface for e in translate_data(data) if e.HasField("interface")}
+
+    assert {name: i.device.name for name, i in sent.items()} == {
+        name: f"core-sw-{1 if name in names[:3] else 2}" for name in names
+    }
+    for name in names[2::3]:
+        assert sent[name].parent.name == name.removesuffix(".100")
+        assert sent[name].parent.device.name == sent[name].device.name
+
+
+def _modular_payload(*slots):
+    """Modular chassis with the line card slots each of them has."""
+    return {
+        "members": [
+            {"id": mid, "serial": f"JN00000000{mid}", "model": "mx240", "role": "member",
+             "priority": 129, "mac": None, "state": "Prsnt", "slots": member_slots}
+            for mid, member_slots in enumerate(slots)
+        ],
+        "domain": None,
+    }
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [([0, 11], [12, 23]), ([0, 19], [20, 39]), ([0, 2], [3, 5])],
+)
+def test_ports_of_modular_chassis_land_on_the_member_with_the_slot(caplog, first, second):
+    """The first number of such a port is a line card slot, though it can be the id of another member too."""
+    data = _base_data(_modular_payload(first, second))
+    info = data["interface"]["Vlan10"]
+    ports = ("xe-{}/1/0", "et-{}/0/1", "et-{}/0/1:0", "et-{}/0/1:0.100", "pfe-{}/0/0")
+    expected = {"ae0": "core-sw-0"}
+    for member, slots in enumerate((first, second)):
+        for slot in (slots[0], slots[0] + 1, slots[1]):
+            expected |= dict.fromkeys((port.format(slot) for port in ports), f"core-sw-{member}")
+    data["interface"] = dict.fromkeys(expected, info)
+    data["interface_ip"] = {
+        f"et-{slots[0]}/0/1:0.100": {"ipv4": {f"192.0.2.{member}": {"prefix_length": 31}}}
+        for member, slots in enumerate((first, second))
+    }
+
+    entities = list(translate_data(data))
+
+    assert {e.interface.name: e.interface.device.name for e in entities if e.HasField("interface")} == expected
+    assert {
+        e.ip_address.address: e.ip_address.assigned_object_interface.device.name
+        for e in entities if e.HasField("ip_address")
+    } == {"192.0.2.0/31": "core-sw-0", "192.0.2.1/31": "core-sw-1"}
+    assert not [r for r in caplog.records if "skipping" in r.message]
+
+
+def test_port_in_a_slot_of_no_known_member_is_skipped(caplog):
+    """A slot is never taken for a member's id: slot 1 is one of member 0, which has no serial."""
+    payload = _modular_payload([0, 11], [12, 23], [24, 35])
+    payload["members"][0]["serial"] = ""
+    data = _base_data(payload)
+    data["interface"] = dict.fromkeys(("xe-1/0/0", "xe-12/0/0", "xe-35/0/0", "xe-36/0/0"), data["interface"]["Vlan10"])
+
+    with caplog.at_level("WARNING", logger="device_discovery.translate_chassis"):
+        entities = list(translate_data(data))
+
+    assert {e.interface.name: e.interface.device.name for e in entities if e.HasField("interface")} == {
+        "xe-12/0/0": "core-sw-1", "xe-35/0/0": "core-sw-2",
+    }
+    skipped = [r.message for r in caplog.records if "skipping" in r.message]
+    assert len(skipped) == 2
+    assert "'xe-1/0/0' references unknown line card slot 1 " in skipped[0]
+    assert "'xe-36/0/0' references unknown line card slot 36 " in skipped[1]
+
+
+def test_member_without_slots_beside_one_with_them_gets_no_port(caplog):
+    """Its id says nothing then: slot 1 is one of member 0, which has no serial."""
+    payload = _modular_payload([0, 11], None, [24, 35])
+    payload["members"][0]["serial"] = ""
+    data = _base_data(payload)
+    data["interface"] = dict.fromkeys(("xe-1/0/0", "xe-24/0/0", "ae0"), data["interface"]["Vlan10"])
+
+    with caplog.at_level("WARNING", logger="device_discovery.translate_chassis"):
+        entities = list(translate_data(data))
+
+    assert {e.interface.name: e.interface.device.name for e in entities if e.HasField("interface")} == {
+        "xe-24/0/0": "core-sw-2", "ae0": "core-sw-1",
+    }
+    skipped = [r.message for r in caplog.records if "skipping" in r.message]
+    assert len(skipped) == 1
+    assert "'xe-1/0/0' references unknown line card slot 1 " in skipped[0]
+
+
+@pytest.mark.parametrize("slots", [[12], [12, "23"], [23, 12], [True, 23], [-1, 23], "12-23", 12])
+def test_validation_drops_a_member_with_malformed_slots(slots):
+    """A slot range translate can't read drops the member, as any other bad field does."""
+    data = _base_data(_modular_payload([0, 11], [12, 23], slots))
+
+    serials = [e.device.serial for e in translate_data(data) if e.HasField("device")]
+
+    assert serials == ["JN000000000", "JN000000001"]
+
+
 def test_member_devices_have_no_asset_tag():
     """Non-master members must NOT inherit defaults.device.asset_tag (high-precedence matcher collision)."""
     data = _base_data(_two_member_payload())
@@ -447,6 +554,16 @@ def test_unknown_member_id_is_skipped_with_warning(caplog):
         "unknown member id 9" in r.message and "skipping" in r.message
         for r in caplog.records
     ), "expected a WARNING explicitly stating the interface was skipped"
+
+
+def test_port_numbered_between_two_members_is_skipped():
+    """A port belongs to the member with exactly its number: here member 2 is not known."""
+    payload = _two_member_payload()
+    payload["members"][1]["id"] = 3
+
+    names = {e.interface.name for e in translate_data(_base_data(payload)) if e.HasField("interface")}
+
+    assert names == {"GigabitEthernet1/0/1", "Vlan10", "Port-channel1"}
 
 
 def test_validation_drops_duplicate_ids_and_serials(caplog):
