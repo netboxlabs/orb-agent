@@ -307,6 +307,10 @@ func TestParseMemberID(t *testing.T) {
 		{"TenGigabitEthernet 2/0/1", 2, true},
 		{"gigabitEthernet 2/0/28.100", 2, true},
 		{"fortyGigE 2/24/1", 2, true},
+		{"Ethernet 2/0/1", 2, true},
+		{"tengigabitethernet 2/0/1", 2, true},
+		{"Ten-GigabitEthernet 2/0/1", 2, true},
+		{"10GigabitEthernet 2/0/1", 2, true},
 		{"Rack-Switch S6860 XNI VFL 2/1/54", 2, true},
 		{"Switch NI 2/2/4A", 2, true},
 		{"Switch S6860 GNI 2/1/4", 2, true},
@@ -321,7 +325,10 @@ func TestParseMemberID(t *testing.T) {
 		{"Tunnel0/0/1", 0, false},
 		{"MgmtEth0/RP0/CPU0/0", 0, false},
 		{"unit 2 port 1/0/1", 0, false},
-		{"uplink to core 3/0/1", 0, false}, // a label gives the port at the other end
+		{"uplink 3/0/1", 0, false}, // a label gives the port at the other end
+		{"edge 3/0/1", 0, false},
+		{"edge2-GigabitEthernet 3/0/1", 0, false},
+		{"uplink to core 3/0/1", 0, false},
 		{"to core GigabitEthernet 3/0/1", 0, false},
 		{"site-a UNI 3/0/1", 0, false},
 		{"Switch NI VFL VFL 2/1/54", 0, false},
