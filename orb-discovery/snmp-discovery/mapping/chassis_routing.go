@@ -19,27 +19,20 @@ const (
 	oidIfEntryIfIndexNoDot = "1.3.6.1.2.1.2.2.1.1."
 )
 
-// Cisco IOS / IOS-XE / NX-OS stack-style names that begin with a known
-// physical-port type prefix followed by digits/0/digits (or digits/digits).
-// Captures the leading member id.
-var cisco3TupleRe = regexp.MustCompile(
-	`^(?:Gi(?:gabitEthernet)?|Te(?:nGigE|nGigabitEthernet)?|Twe(?:ntyFiveGigE|ntyFiveGigabitEthernet)?|Fo(?:rtyGigE|rtyGigabitEthernet)?|Hu(?:ndredGigE|ndredGigabitEthernet)?|Tw(?:oGigabitEthernet)?|Fi(?:veGigabitEthernet)?|mGig|Fa(?:stEthernet)?|Et(?:hernet)?)(\d+)/\d+/\d+$`)
-
-// Junos FPC pattern (xe-X/Y/Z, ge-X/Y/Z, et-X/Y/Z, mge-X/Y/Z, ...).
-var junosFpcRe = regexp.MustCompile(`^[a-z]{2,4}-(\d+)/\d+/\d+$`)
-
-// Aruba CX / HP/H3C Comware "X/Y/Z" numeric form (no alpha prefix).
-var numeric3TupleRe = regexp.MustCompile(`^(\d+)/\d+/\d+$`)
-
-// HP/H3C dashed long form.
-var h3cDashRe = regexp.MustCompile(`^(?:Ten-GigabitEthernet|Forty-GigabitEthernet|Hundred-GigabitEthernet)(\d+)/\d+/\d+$`)
+// memberPortRe reads the member from the name of a port, where it is the first
+// number: after a type, if there is one, come three numbers ("Gi2/0/24", "xe-2/0/1",
+// "10GE2/0/1", "2/1/24"), or four in a chassis with slots ("Te2/1/0/5"). A space can
+// follow the type ("fortyGigE 2/24/1"), or a description in its place ("Switch NI 2/1/4").
+// The lane of a split port has a number more ("Hu2/6/0/1/1"), a letter ("2/2/4A") or a
+// number after a colon ("et-1/0/1:0"). Last is the number of a subinterface.
+var memberPortRe = regexp.MustCompile(`^(?:\d*[A-Za-z][A-Za-z-]*|(?:[A-Za-z][\w-]* )+)?(\d+)(?:/\d+){2,4}[A-Z]?(?::\d+)?(?:\.\d+)?$`)
 
 // Names that must route to master regardless of trailing digits.
 //
 // Do NOT add 2-tuple physical-port prefixes (e.g. "FastEthernet0/0").
 // `strings.HasPrefix` would also swallow legitimate stack 3-tuple
 // names like "FastEthernet0/0/0" (member 0, slot 0, port 0). Non-stack
-// 2-tuple physical ports fail to parse a member id via cisco3TupleRe
+// 2-tuple physical ports fail to parse a member id via memberPortRe
 // and routeInterface's fallback routes them to master anyway.
 var masterOnlyPrefixes = []string{
 	"Vlan", "Loopback", "Lo", "Port-channel", "Po",
@@ -47,42 +40,25 @@ var masterOnlyPrefixes = []string{
 	"mgmt", "Management", "ManagementEthernet",
 }
 
-// ParseMemberID extracts the leading stack-member id from ifName per
-// the vendor conventions listed in chassis_routing.go (Cisco IOS/IOS-XE
-// stack 3-tuple incl. mGig families; Junos FPC; Aruba CX / Comware
-// numeric 3-tuple; HP/H3C dashed long form). Returns ok=false for
-// LAGs, SVIs, loopbacks, tunnels, BVIs, Bundle-Ether, Null, and mgmt
-// interfaces — callers should route those to master.
+// ParseMemberID extracts the stack-member id from ifName, the name of a
+// physical port or of a subinterface or lane of one (see memberPortRe).
+// Returns ok=false for names of two numbers or fewer, LAGs, SVIs,
+// loopbacks, tunnels, BVIs, Bundle-Ether, Null, and mgmt interfaces —
+// callers should route those to master. The id can be no member's, as in
+// "MEth0/0/1" or in the name of a FEX port ("Gi101/1/0/1"): callers should
+// route these to master too.
 func ParseMemberID(ifName string) (int, bool) {
-	if ifName == "" {
-		return 0, false
-	}
 	for _, p := range masterOnlyPrefixes {
 		if strings.HasPrefix(ifName, p) {
 			return 0, false
 		}
 	}
-	// Strip subinterface suffix (e.g., "Gi2/0/1.100" -> "Gi2/0/1",
-	// "xe-2/0/0.0" -> "xe-2/0/0") so the leading member id is reachable
-	// by the parent-interface regexes below.
-	name := ifName
-	if idx := strings.LastIndexByte(name, '.'); idx > 0 {
-		unit := name[idx+1:]
-		allDigits := unit != "" && strings.IndexFunc(unit, func(r rune) bool {
-			return r < '0' || r > '9'
-		}) == -1
-		if allDigits {
-			name = name[:idx]
-		}
+	m := memberPortRe.FindStringSubmatch(ifName)
+	if m == nil {
+		return 0, false
 	}
-	for _, re := range []*regexp.Regexp{cisco3TupleRe, h3cDashRe, junosFpcRe, numeric3TupleRe} {
-		if m := re.FindStringSubmatch(name); m != nil {
-			if id, err := strconv.Atoi(m[1]); err == nil {
-				return id, true
-			}
-		}
-	}
-	return 0, false
+	id, err := strconv.Atoi(m[1])
+	return id, err == nil
 }
 
 // chassisRouter answers "which member owns ifIndex N?" by combining
