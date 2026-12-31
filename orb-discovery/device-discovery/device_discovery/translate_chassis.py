@@ -210,16 +210,18 @@ def _route_interfaces_by_member(
 
     grouped_interfaces: dict[int, dict] = {m["id"]: {} for m in members}
     grouped_ips: dict[int, dict] = {m["id"]: {} for m in members}
-    numbered_by = "line card slot" if any(m.get("slots") for m in members) else "member id"
+    # Where one member has line card slots, the number is a slot and never a member id.
+    slots = {m["id"]: m["slots"] for m in members if m.get("slots")}
+    numbers = slots or {m["id"]: (m["id"], m["id"]) for m in members}
+    numbered_by = "line card slot" if slots else "member id"
 
     def _route(if_name: str, kind: str) -> int | None:
         number = parse_member_id(if_name)
         if number is None:
             return members[0]["id"]
-        for m in members:
-            first, last = m.get("slots") or (m["id"], m["id"])
+        for member_id, (first, last) in numbers.items():
             if first <= number <= last:
-                return m["id"]
+                return member_id
         logger.warning(
             "chassis stack %r: %s %r references unknown %s %d "
             "(member dropped during validation or absent from chassis_members); "

@@ -283,6 +283,7 @@ def test_to_payload_preserves_domain():
         ("pfe-1/0/0",                1),
         # Not a port of a member: the link between the members, a management port.
         ("vcp-255/1/0",              None),
+        ("vcp-1/0/1",                None),
         ("MEth0/0/1",                None),
 
         # The lane of a split port, and a subinterface on one.

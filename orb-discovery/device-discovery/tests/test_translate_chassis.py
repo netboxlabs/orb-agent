@@ -321,6 +321,24 @@ def test_port_in_a_slot_of_no_known_member_is_skipped(caplog):
     assert "'xe-36/0/0' references unknown line card slot 36 " in skipped[1]
 
 
+def test_member_without_slots_beside_one_with_them_gets_no_port(caplog):
+    """Its id says nothing then: slot 1 is one of member 0, which has no serial."""
+    payload = _modular_payload([0, 11], None, [24, 35])
+    payload["members"][0]["serial"] = ""
+    data = _base_data(payload)
+    data["interface"] = dict.fromkeys(("xe-1/0/0", "xe-24/0/0", "ae0"), data["interface"]["Vlan10"])
+
+    with caplog.at_level("WARNING", logger="device_discovery.translate_chassis"):
+        entities = list(translate_data(data))
+
+    assert {e.interface.name: e.interface.device.name for e in entities if e.HasField("interface")} == {
+        "xe-24/0/0": "core-sw-2", "ae0": "core-sw-1",
+    }
+    skipped = [r.message for r in caplog.records if "skipping" in r.message]
+    assert len(skipped) == 1
+    assert "'xe-1/0/0' references unknown line card slot 1 " in skipped[0]
+
+
 @pytest.mark.parametrize("slots", [[12], [12, "23"], [23, 12], [True, 23], [-1, 23], "12-23", 12])
 def test_validation_drops_a_member_with_malformed_slots(slots):
     """A slot range translate can't read drops the member, as any other bad field does."""

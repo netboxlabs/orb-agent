@@ -138,8 +138,10 @@ _CISCO_IOS_RE = re.compile(
     re.VERBOSE,
 )
 
-# 2) Junos / Aruba CX — leading digit-cluster followed by /<digit>/<digit>.
-_JUNOS_RE = re.compile(r"^(?:[a-z]{2,3}-)?(\d+)/\d+/\d+(?:\.\d+)?$")
+# 2) Junos / Aruba CX — leading digit-cluster followed by /<digit>/<digit>. The link
+#    between Junos members is left out: on two modular chassis both ends can be
+#    ``vcp-1/0/1``, whatever slots the members have.
+_JUNOS_RE = re.compile(r"^(?:(?!vcp-)[a-z]{2,3}-)?(\d+)/\d+/\d+(?:\.\d+)?$")
 
 # 3) HP / H3C Comware expanded interface names — the hp_comware driver expands
 #    `XGE1/0/49` → `Ten-GigabitEthernet1/0/49` and similar in get_interfaces(),
@@ -182,8 +184,7 @@ _HUAWEI_RE = re.compile(
 
 
 # A fabric or port extender of a stack counts from here, and is no member of it
-# ("GigabitEthernet101/1/0/5", "GigabitEthernet100/0/2"). Neither is the link
-# between Junos members ("vcp-255/1/0").
+# ("GigabitEthernet101/1/0/5", "GigabitEthernet100/0/2").
 _FIRST_EXTENDER_ID = 100
 
 
