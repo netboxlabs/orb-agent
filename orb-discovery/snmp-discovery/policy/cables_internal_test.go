@@ -968,6 +968,53 @@ func TestQueryTargetNeighborsOfAnotherDeviceAreNotRead(t *testing.T) {
 	}
 }
 
+// A vendor's tables can include the name, and another device can answer for them
+// too: the neighbor walk is compared with the name the crawl began with.
+func TestQueryTargetComparesTheNameTheCrawlBeganWith(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sysName   string // of the device the crawl reads
+		wantError string
+	}{
+		"a name":  {sysName: "sw-a", wantError: `another device answered: sysName "sw-b" after "sw-a"`},
+		"no name": {wantError: `another device answered: sysName "sw-b" after ""`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			crawled := swA()
+			if tc.sysName == "" {
+				delete(crawled, oidSysName)
+			}
+			crawled[oidSysObjectID] = snmp.PDU{Type: gosnmp.ObjectIdentifier, Value: ".1.3.6.1.4.1.9.1.1"}
+			swB := lldpAgent("sw-b", chassisB, ethernet1(heard("sw-c", chassisC, "Ethernet3")))
+			w := &sharedAddress{devices: []map[string]snmp.PDU{crawled, swB}} // swB from the vendor's tables on
+			logs := &lockedBuffer{}
+			r, _ := newPolicyRunner(t, neighborPolicy, w.dial, &recordingClient{}, jsonLogger(logs))
+			r.mappingConfig = &config.Mapping{Entries: append(slices.Clone(r.mappingConfig.Entries),
+				config.MappingEntry{OID: oidSysName, Entity: "device", Field: "name", Vendor: "cisco"})}
+			logs.Reset()
+
+			entities, read, err := queryNeighbors(t, r)
+			require.NoError(t, err)
+			require.Equal(t, 4, w.sessions, "the crawl's, the vendor's, a table's second read and the neighbor walk's")
+			var names []string
+			for _, e := range entities {
+				if d, ok := e.(*diode.Device); ok {
+					var sent string
+					if d.GetName() != nil {
+						sent = *d.GetName()
+					}
+					names = append(names, sent)
+				}
+			}
+			assert.Equal(t, []string{tc.sysName}, names)
+			require.NotNil(t, read)
+			assert.False(t, read.lldpRead)
+			records := recordsWithMessage(t, logs, neighborWalkFailed)
+			require.Len(t, records, 1)
+			assert.Equal(t, tc.wantError, records[0]["error"])
+		})
+	}
+}
+
 // A second read can reach the other device of a shared address. Rows the crawl
 // did not have are not this device's then, and it is left without cables. The
 // same rows settle the table, whoever gave them.

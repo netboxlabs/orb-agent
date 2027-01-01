@@ -1149,7 +1149,11 @@ func (r *Runner) queryTarget(ctx context.Context, entry int, target config.Targe
 					log.Warn("phase 2 walk failed; continuing with generic only", "vendor", vendor, "error", res.err)
 				default:
 					for k, v := range res.oids {
-						oids[k] = v
+						// Another device can have answered: the name stays that of
+						// the one the crawl began with (see walkNeighbors).
+						if k != oidSysName {
+							oids[k] = v
+						}
 					}
 				}
 			}
