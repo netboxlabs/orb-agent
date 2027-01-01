@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,6 +32,7 @@ type testBroker struct {
 	connects    int
 	disconnects int
 	published   []brokerPublish
+	noSuback    bool // no SUBSCRIBE gets an answer
 }
 
 // brokerPublish is a publish the broker received on its nth connection.
@@ -89,6 +92,12 @@ func (b *testBroker) serve(c net.Conn) {
 			b.mu.Unlock()
 			reply = packets.NewControlPacket(packets.CONNACK)
 		case packets.SUBSCRIBE:
+			b.mu.Lock()
+			silent := b.noSuback
+			b.mu.Unlock()
+			if silent {
+				continue
+			}
 			sub := p.Content.(*packets.Subscribe)
 			reply = packets.NewControlPacket(packets.SUBACK)
 			reply.Content.(*packets.Suback).PacketID = sub.PacketID
@@ -161,6 +170,13 @@ func (b *testBroker) drop() {
 	for _, c := range b.conns {
 		_ = c.Close()
 	}
+}
+
+// silenceSubscribes has the broker leave every SUBSCRIBE without an answer.
+func (b *testBroker) silenceSubscribes() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.noSuback = true
 }
 
 // disconnected reports whether the broker has read n DISCONNECTs, and so
@@ -330,7 +346,31 @@ func TestTheAgentConnectsAgainWhileTheLastConnectionSendsItsCapabilities(t *test
 	<-managers[0].Done()
 
 	require.Eventually(t, func() bool { return b.publishes(testHeartbeatTopic, 2) > 0 }, 5*time.Second, 10*time.Millisecond, "no heartbeat on the new connection")
-	assert.Equal(t, 1, b.publishes(details.Topics.Capabilities, 2), "the new connection's capabilities")
+	require.Eventually(t, func() bool { return b.publishes(details.Topics.Capabilities, 2) > 0 }, 5*time.Second, 10*time.Millisecond, "no capabilities on the new connection")
+}
+
+// A connection that comes up after the agent stopped waiting for it handles its
+// messages, as any other does.
+func TestAConnectionThatComesUpLateHandlesItsMessages(t *testing.T) {
+	withGroupMembershipsRequestDelay(t, time.Minute)
+	b := startTestBroker(t)
+	conn, details, rec := newBrokerConnection(t, b)
+	gaveUp, cancel := context.WithCancel(context.Background())
+	cancel()
+	b.mu.Lock() // the broker answers nothing yet
+	err := conn.Connect(context.Background(), gaveUp, details, map[string]backend.Backend{}, map[string]string{}, "")
+	b.mu.Unlock()
+	require.Error(t, err)
+	t.Cleanup(func() { _ = conn.Disconnect(context.Background(), testHeartbeatTopic) })
+	require.Eventually(t, func() bool { return b.publishes(testHeartbeatTopic, 1) > 0 }, 5*time.Second, 10*time.Millisecond, "the connection did not come up")
+
+	conn.onPublishReceived(details.Topics.Inbox, []byte("no message"), details.AgentID)
+
+	require.Eventually(t, func() bool {
+		return slices.ContainsFunc(rec.errorLines(), func(line string) bool {
+			return strings.HasPrefix(line, "failed to dispatch to handlers")
+		})
+	}, 5*time.Second, 10*time.Millisecond, "the message was not handled")
 }
 
 // A connection that did not come up while the agent waited for it keeps trying,

@@ -543,13 +543,14 @@ func (fleetManager *FleetConfigManager) startConnection(ctx context.Context, cfg
 		"telemetry_topic", topics.Telemetry)
 
 	connectionDetails := fleet.ConnectionDetails{
-		MQTTURL:  jwtClaims.MqttURL,
-		Token:    token.AccessToken,
-		AgentID:  jwtClaims.AgentID,
-		Topics:   *topics,
-		ClientID: cfg.OrbAgent.ConfigManager.Sources.Fleet.ClientID,
-		Zone:     jwtClaims.Zone,
-		TLS:      fleetManager.tlsPolicy,
+		MQTTURL:        jwtClaims.MqttURL,
+		Token:          token.AccessToken,
+		TokenExpiresAt: fleetManager.authTokenManager.GetTokenExpiryTime(),
+		AgentID:        jwtClaims.AgentID,
+		Topics:         *topics,
+		ClientID:       cfg.OrbAgent.ConfigManager.Sources.Fleet.ClientID,
+		Zone:           jwtClaims.Zone,
+		TLS:            fleetManager.tlsPolicy,
 	}
 	configYaml, err := fleetManager.configToSafeString(cfg)
 	if err != nil {
@@ -569,14 +570,12 @@ func (fleetManager *FleetConfigManager) startConnection(ctx context.Context, cfg
 }
 
 // runResetHandler processes signals from resetChan, performing a clean MQTT disconnect followed
-// by reconnect using the latest stored connection details. It uses connCtx (not monitorCtx) as
-// the disconnect timeout parent so the offline heartbeat goroutine still has a live context,
-// but the disconnect is cut short when monitorCtx ends, since Stop() cancels monitorCtx and
-// waits for this handler before its own disconnect. monitorCtx bounds the AwaitConnection wait
-// during reconnect, so Stop() is never blocked by an in-flight reset when the broker is
-// unreachable. A signal received once shutdown began is dropped: the supervisor is stopped
-// before the config manager, so a reset finishing during that stop can still signal, and a
-// disconnect and reconnect during teardown would only delay it.
+// by reconnect using the latest stored connection details. Stop() cancels monitorCtx and waits
+// for this handler before its own disconnect, so monitorCtx bounds both the disconnect and the
+// AwaitConnection wait during reconnect: Stop() is never blocked by an in-flight reset when the
+// broker is unreachable. A signal received once shutdown began is dropped: the supervisor is
+// stopped before the config manager, so a reset finishing during that stop can still signal,
+// and a disconnect and reconnect during teardown would only delay it.
 func (fleetManager *FleetConfigManager) runResetHandler(timeout time.Duration) {
 	for {
 		select {
@@ -594,7 +593,7 @@ func (fleetManager *FleetConfigManager) runResetHandler(timeout time.Duration) {
 
 // resetConnection disconnects the agent and connects it again with the newest
 // connection details, once a token refresh that is replacing the connection has
-// ended.
+// ended. An agent it cannot connect is left to a token refresh.
 func (fleetManager *FleetConfigManager) resetConnection(timeout time.Duration) {
 	fleetManager.connMu.Lock()
 	defer fleetManager.connMu.Unlock()
@@ -603,20 +602,8 @@ func (fleetManager *FleetConfigManager) resetConnection(timeout time.Duration) {
 		return
 	}
 	fleetManager.logger.Info("agent reset requested, reconnecting MQTT connection")
-	details := fleetManager.connectionDetails
 
-	if fleetManager.otlpBridge != nil {
-		fleetManager.otlpBridge.ClearPublisher()
-	}
-
-	// Disconnect first. Use connCtx for timeout so the offline heartbeat
-	// inside Disconnect() still has a live parent context.
-	disconnectCtx, cancel := context.WithTimeout(fleetManager.connCtx, timeout)
-	stopWatch := context.AfterFunc(fleetManager.monitorCtx, cancel)
-	err := fleetManager.connection.Disconnect(disconnectCtx, details.Topics.Heartbeat)
-	stopWatch()
-	cancel()
-	if err != nil {
+	if err := fleetManager.disconnect(fleetManager.monitorCtx, timeout); err != nil {
 		fleetManager.logger.Error("failed to disconnect during reset", "error", err)
 	}
 	// Shutdown that began during the disconnect ends the reset here: a
@@ -626,27 +613,53 @@ func (fleetManager *FleetConfigManager) resetConnection(timeout time.Duration) {
 		fleetManager.logger.Info("shutdown began during the reset's disconnect, not reconnecting")
 		return
 	}
-	// Once it has lapsed, the stored details carry a token the broker refuses.
-	// The reconnect worker connects again once Fleet accepts the credentials.
-	if fleetManager.credentialsRefused.Load() && fleetManager.authTokenManager.IsTokenExpired() {
-		fleetManager.logger.Info("agent reset: not reconnecting while Fleet refuses the agent's credentials")
+	// The broker refuses an expired token for as long as Connect waits. The
+	// reconnect worker connects the agent with a new one, once Fleet accepts
+	// its credentials.
+	details := fleetManager.connectionDetails
+	if time.Now().After(details.TokenExpiresAt) {
+		fleetManager.logger.Info("agent reset: not reconnecting with an expired token, asking for a new one")
+		fleetManager.askForTokenRefresh()
 		return
 	}
 
 	// Reconnect: connCtx governs the new connection's lifetime; monitorCtx
 	// bounds the AwaitConnection wait so Stop() isn't blocked if the broker
 	// is unreachable during the reset.
-	err = fleetManager.connection.Connect(fleetManager.connCtx, fleetManager.monitorCtx, details, fleetManager.backends, fleetManager.labels, fleetManager.configYaml)
+	err := fleetManager.connection.Connect(fleetManager.connCtx, fleetManager.monitorCtx, details, fleetManager.backends, fleetManager.labels, fleetManager.configYaml)
 	if err != nil {
 		fleetManager.logger.Error("failed to reconnect during reset", "error", err)
+		// The client keeps trying, with a token the broker may have refused.
+		fleetManager.askForTokenRefresh()
 	}
 }
 
+// askForTokenRefresh signals the reconnect worker, which connects the agent
+// with a new token. A signal that is waiting already asks for the same.
+func (fleetManager *FleetConfigManager) askForTokenRefresh() {
+	select {
+	case fleetManager.reconnectChan <- struct{}{}:
+	default:
+	}
+}
+
+// disconnect disconnects the agent. ctx ends when shutdown begins, which cuts
+// the disconnect short, since Stop waits for the caller. The offline heartbeat
+// Disconnect sends does not depend on ctx. The caller holds connMu.
+func (fleetManager *FleetConfigManager) disconnect(ctx context.Context, timeout time.Duration) error {
+	if fleetManager.otlpBridge != nil {
+		fleetManager.otlpBridge.ClearPublisher()
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return fleetManager.connection.Disconnect(ctx, fleetManager.connectionDetails.Topics.Heartbeat)
+}
+
 // runReconnectWorker processes signals from reconnectChan, retrying token refresh with exponential
-// backoff. After all retries are exhausted it disconnects the MQTT connection (Fix 2) so the server
-// sees the agent as Offline rather than Stale, then schedules a fast re-signal (Fix 3) so recovery
-// does not have to wait for the next full monitor tick. Timing parameters are injected so tests can
-// use millisecond-scale values without slowing the test suite.
+// backoff. After all retries are exhausted it disconnects the MQTT connection if its token is about
+// to expire (Fix 2), so the server sees the agent as Offline rather than Stale, then schedules a fast
+// re-signal (Fix 3) so recovery does not have to wait for the next full monitor tick. Timing parameters
+// are injected so tests can use millisecond-scale values without slowing the test suite.
 //
 // Fleet refusing the credentials (an *fleet.AuthError, HTTP 401/403) ends the attempts at once,
 // since retrying cannot fix them: the worker logs one ERROR naming the refusal and retries without
@@ -676,6 +689,9 @@ func (fleetManager *FleetConfigManager) runReconnectWorker(ctx context.Context, 
 			if lastErr = fleetManager.refreshAndReconnect(ctx, timeout); lastErr == nil {
 				break
 			}
+			if ctx.Err() != nil {
+				return // shutdown began: Stop closes the connection
+			}
 			if errors.As(lastErr, &authErr) {
 				break
 			}
@@ -699,7 +715,9 @@ func (fleetManager *FleetConfigManager) runReconnectWorker(ctx context.Context, 
 		if authErr != nil {
 			fleetManager.credentialsRefused.Store(true)
 			wait := refusedRetryDelay
-			untilLapse := time.Until(fleetManager.authTokenManager.GetTokenExpiryTime())
+			fleetManager.connMu.Lock()
+			untilLapse := time.Until(fleetManager.connectionDetails.TokenExpiresAt)
+			fleetManager.connMu.Unlock()
 			lapsed := untilLapse <= 0
 			if !lapsed {
 				wait = min(wait, untilLapse)
@@ -710,7 +728,7 @@ func (fleetManager *FleetConfigManager) runReconnectWorker(ctx context.Context, 
 				"retry_in", wait)
 			if lapsed && !refusalDisconnected {
 				refusalDisconnected = true
-				if err := fleetManager.disconnectAfterFailedRefresh(timeout); err != nil {
+				if err := fleetManager.disconnectAfterFailedRefresh(ctx, timeout); err != nil {
 					fleetManager.logger.Error("failed to disconnect after Fleet refused the credentials", "error", err)
 				}
 			}
@@ -731,11 +749,7 @@ func (fleetManager *FleetConfigManager) runReconnectWorker(ctx context.Context, 
 		refusalDisconnected = false
 
 		if lastErr != nil {
-			fleetManager.logger.Error("all refresh and reconnect attempts exhausted, disconnecting agent",
-				"error", lastErr)
-			if err := fleetManager.disconnectAfterFailedRefresh(timeout); err != nil {
-				fleetManager.logger.Error("failed to disconnect after exhausted retries", "error", err)
-			}
+			fleetManager.giveUpRefreshing(ctx, timeout, lastErr)
 			time.AfterFunc(retryDelay, func() {
 				if ctx.Err() != nil {
 					return
@@ -750,20 +764,38 @@ func (fleetManager *FleetConfigManager) runReconnectWorker(ctx context.Context, 
 	}
 }
 
-// disconnectAfterFailedRefresh disconnects the agent once refreshing its token
-// has failed, so Fleet sees it Offline rather than Stale. connCtx (not the
-// worker's monitorCtx-derived ctx) is the timeout parent so the disconnect
-// isn't dead-on-arrival if Stop() has already cancelled monitorCtx
-// concurrently.
-func (fleetManager *FleetConfigManager) disconnectAfterFailedRefresh(timeout time.Duration) error {
+// giveUpRefreshing disconnects the agent after its last attempt to refresh its
+// token and reconnect failed with cause, unless the token it has is good for
+// longer: the token endpoint can be down while the agent is connected, or its
+// client connects it again after a reset that could not. Shutdown can begin
+// while this waits for a reset, and the connection is then left to Stop.
+func (fleetManager *FleetConfigManager) giveUpRefreshing(ctx context.Context, timeout time.Duration, cause error) {
 	fleetManager.connMu.Lock()
 	defer fleetManager.connMu.Unlock()
-	if fleetManager.otlpBridge != nil {
-		fleetManager.otlpBridge.ClearPublisher()
+	if ctx.Err() != nil {
+		return
 	}
-	disconnectCtx, disconnectCancel := context.WithTimeout(fleetManager.connCtx, timeout)
-	defer disconnectCancel()
-	return fleetManager.connection.Disconnect(disconnectCtx, fleetManager.connectionDetails.Topics.Heartbeat)
+	if time.Until(fleetManager.connectionDetails.TokenExpiresAt) > fleetManager.tokenReconnectBuffer() {
+		fleetManager.logger.Error("all refresh and reconnect attempts exhausted, keeping the connection while its token is valid",
+			"error", cause)
+		return
+	}
+	fleetManager.logger.Error("all refresh and reconnect attempts exhausted, disconnecting agent", "error", cause)
+	if err := fleetManager.disconnect(ctx, timeout); err != nil {
+		fleetManager.logger.Error("failed to disconnect after exhausted retries", "error", err)
+	}
+}
+
+// disconnectAfterFailedRefresh disconnects the agent once refreshing its token
+// has failed, so Fleet sees it Offline rather than Stale. Shutdown can begin
+// while it waits for a reset, and the connection is then left to Stop.
+func (fleetManager *FleetConfigManager) disconnectAfterFailedRefresh(ctx context.Context, timeout time.Duration) error {
+	fleetManager.connMu.Lock()
+	defer fleetManager.connMu.Unlock()
+	if ctx.Err() != nil {
+		return nil
+	}
+	return fleetManager.disconnect(ctx, timeout)
 }
 
 // BindSecretsManager binds a fleet secrets manager to the MQTT connection
@@ -893,13 +925,14 @@ func (fleetManager *FleetConfigManager) refreshAndReconnect(ctx context.Context,
 
 	// Update connection details
 	newConnectionDetails := fleet.ConnectionDetails{
-		MQTTURL:  jwtClaims.MqttURL,
-		Token:    token.AccessToken,
-		AgentID:  jwtClaims.AgentID,
-		Topics:   *topics,
-		ClientID: fleetManager.config.OrbAgent.ConfigManager.Sources.Fleet.ClientID,
-		Zone:     jwtClaims.Zone,
-		TLS:      fleetManager.tlsPolicy,
+		MQTTURL:        jwtClaims.MqttURL,
+		Token:          token.AccessToken,
+		TokenExpiresAt: fleetManager.authTokenManager.GetTokenExpiryTime(),
+		AgentID:        jwtClaims.AgentID,
+		Topics:         *topics,
+		ClientID:       fleetManager.config.OrbAgent.ConfigManager.Sources.Fleet.ClientID,
+		Zone:           jwtClaims.Zone,
+		TLS:            fleetManager.tlsPolicy,
 	}
 
 	// A reset that is replacing the connection ends first. Shutdown can begin
@@ -911,6 +944,12 @@ func (fleetManager *FleetConfigManager) refreshAndReconnect(ctx context.Context,
 		return err
 	}
 	fleetManager.connectionDetails = newConnectionDetails
+	// A signal sent until now asked for this, as a reset it waited for does
+	// when it could not connect the agent.
+	select {
+	case <-fleetManager.reconnectChan:
+	default:
+	}
 
 	// Clear the OTLP bridge publisher before tearing down the old MQTT connection
 	// so the writer goroutine stops publishing into a dead connection manager and
@@ -968,11 +1007,7 @@ func (fleetManager *FleetConfigManager) monitorTokenExpiry() {
 		checkInterval = time.Duration(*fleetManager.config.OrbAgent.ConfigManager.Sources.Fleet.TokenExpiryCheckInterval) * time.Second
 	}
 
-	// Reconnect buffer: default 2 minutes before expiry, configurable via config
-	reconnectBuffer := 2 * time.Minute
-	if fleetManager.config.OrbAgent.ConfigManager.Sources.Fleet.TokenReconnectBuffer != nil && *fleetManager.config.OrbAgent.ConfigManager.Sources.Fleet.TokenReconnectBuffer > 0 {
-		reconnectBuffer = time.Duration(*fleetManager.config.OrbAgent.ConfigManager.Sources.Fleet.TokenReconnectBuffer) * time.Second
-	}
+	reconnectBuffer := fleetManager.tokenReconnectBuffer()
 
 	ticker := time.NewTicker(checkInterval)
 	defer ticker.Stop()
@@ -990,6 +1025,15 @@ func (fleetManager *FleetConfigManager) monitorTokenExpiry() {
 			fleetManager.checkTokenExpiry(reconnectBuffer)
 		}
 	}
+}
+
+// tokenReconnectBuffer is how long before its token expires the agent connects
+// with a new one: 2 minutes unless the config says otherwise.
+func (fleetManager *FleetConfigManager) tokenReconnectBuffer() time.Duration {
+	if seconds := fleetManager.config.OrbAgent.ConfigManager.Sources.Fleet.TokenReconnectBuffer; seconds != nil && *seconds > 0 {
+		return time.Duration(*seconds) * time.Second
+	}
+	return 2 * time.Minute
 }
 
 // checkTokenExpiry is one tick of the token expiry monitor: it signals the
