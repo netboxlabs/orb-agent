@@ -1807,52 +1807,17 @@ func TestFleetConfigManager_ReconnectWorker_AfterFuncSuppressedOnContextCancel(t
 }
 
 // TestFleetConfigManager_ResetGoroutine_UsesLatestConnectionDetails verifies that the reset
-// goroutine reads the current fleetManager.connectionDetails rather than the stale closure
-// values captured at Start() time.
+// goroutine reads the current fleetManager.connectionDetails rather than the values it had
+// when Start() ran.
 func TestFleetConfigManager_ResetGoroutine_UsesLatestConnectionDetails(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
-	mockPMgr := &mockPolicyManagerForFleet{}
-
 	mockConn := &fleet.MockMQTTConnection{}
-	mgr := newFleetConfigManagerWithConnection(logger, mockPMgr, &mockBackendState{}, mockConn)
+	mgr := newResetHandlerManager(t, mockConn)
+	mgr.connectionDetails.Token = "initial-token"
+	go mgr.runResetHandler(5 * time.Second)
 
-	// Simulate Start() having stored an initial set of connection details.
-	initialDetails := fleet.ConnectionDetails{
-		Token: "initial-token",
-		Topics: fleet.TokenResponseTopics{
-			Heartbeat: "agents/test-agent/heartbeat",
-		},
-	}
-	mgr.connectionDetails = initialDetails
-	mgr.backends = make(map[string]backend.Backend)
-	mgr.labels = map[string]string{"env": "test"}
-	mgr.configYaml = "initial-config"
-
-	// Launch the reset goroutine (mirrors what Start() does, including the connMu snapshot).
-	timeout := 5 * time.Second
-	go func() {
-		for range mgr.resetChan {
-			mgr.connMu.RLock()
-			details := mgr.connectionDetails
-			mgr.connMu.RUnlock()
-
-			disconnectCtx, cancel := context.WithTimeout(context.Background(), timeout)
-			_ = mgr.connection.Disconnect(disconnectCtx, details.Topics.Heartbeat)
-			cancel()
-			connectCtx := context.Background()
-			_ = mgr.connection.Connect(connectCtx, connectCtx, details, mgr.backends, mgr.labels, mgr.configYaml)
-		}
-	}()
-
-	// Simulate a successful token refresh updating connectionDetails on the struct.
-	refreshedDetails := fleet.ConnectionDetails{
-		Token: "refreshed-token",
-		Topics: fleet.TokenResponseTopics{
-			Heartbeat: "agents/test-agent/heartbeat",
-		},
-	}
+	// What a token refresh stores.
 	mgr.connMu.Lock()
-	mgr.connectionDetails = refreshedDetails
+	mgr.connectionDetails.Token = "refreshed-token"
 	mgr.connMu.Unlock()
 
 	// Signal a reset and wait for the goroutine to call Connect.
@@ -2325,8 +2290,8 @@ func TestFleetConfigManager_RefreshAndReconnect_KeepsSkipTLS(t *testing.T) {
 
 	require.NoError(t, fleetManager.refreshAndReconnect(context.Background(), time.Second))
 
-	fleetManager.connMu.RLock()
-	defer fleetManager.connMu.RUnlock()
+	fleetManager.connMu.Lock()
+	defer fleetManager.connMu.Unlock()
 	assert.True(t, fleetManager.connectionDetails.TLS.ClientConfig().InsecureSkipVerify,
 		"a token refresh should reconnect to MQTT with the Fleet source's skip_tls")
 }
@@ -2378,8 +2343,8 @@ func TestFleetConfigManager_CABundle_CoversTokenEndpointAndMQTT(t *testing.T) {
 	assert.NoError(t, err, "the MQTT roots should be the bundle's")
 
 	require.NoError(t, fleetManager.refreshAndReconnect(context.Background(), time.Second))
-	fleetManager.connMu.RLock()
-	defer fleetManager.connMu.RUnlock()
+	fleetManager.connMu.Lock()
+	defer fleetManager.connMu.Unlock()
 	assert.NotNil(t, fleetManager.connectionDetails.TLS.ClientConfig().RootCAs, "a token refresh should keep the bundle's roots")
 }
 
@@ -2553,8 +2518,8 @@ func TestFleetConfigManager_RefreshAndReconnect_CABundle_RefusedBrokerKeepsConne
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "ca_bundle")
-	fleetManager.connMu.RLock()
-	defer fleetManager.connMu.RUnlock()
+	fleetManager.connMu.Lock()
+	defer fleetManager.connMu.Unlock()
 	assert.Equal(t, "mqtts://test.example.com:8883", fleetManager.connectionDetails.MQTTURL,
 		"the connection details stay those of the working session")
 }

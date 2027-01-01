@@ -51,9 +51,11 @@ type FleetConfigManager struct {
 	// backends were handed them.
 	otlpBridgeGRPCPort int
 	otlpBridgeHTTPPort int
-	// connMu guards connectionDetails, which is written by refreshAndReconnect and read
-	// concurrently by the reset goroutine and the reconnect worker.
-	connMu            sync.RWMutex
+	// connMu is held while the reset handler or the reconnect worker replaces
+	// or closes the connection, so the two, which run on goroutines of their
+	// own, never do it at once. It guards connectionDetails too: whichever
+	// comes second connects with the newest.
+	connMu            sync.Mutex
 	connectionDetails fleet.ConnectionDetails
 	// tlsPolicy is how the Fleet source's skip_tls and ca_bundle say to trust
 	// the token endpoint and the MQTT broker. Start sets it, before anything
@@ -585,55 +587,58 @@ func (fleetManager *FleetConfigManager) runResetHandler(timeout time.Duration) {
 			if !ok {
 				return
 			}
-			if fleetManager.monitorCtx.Err() != nil {
-				fleetManager.logger.Info("reset handler stopped; dropping a reset signal received during shutdown")
-				return
-			}
-			fleetManager.logger.Info("agent reset requested, reconnecting MQTT connection")
-
-			// Snapshot connection details under the read lock so we get a consistent view
-			// even if the reconnect worker is concurrently writing after a token refresh.
-			fleetManager.connMu.RLock()
-			details := fleetManager.connectionDetails
-			fleetManager.connMu.RUnlock()
-
-			if fleetManager.otlpBridge != nil {
-				fleetManager.otlpBridge.ClearPublisher()
-			}
-
-			// Disconnect first. Use connCtx for timeout so the offline heartbeat
-			// inside Disconnect() still has a live parent context.
-			disconnectCtx, cancel := context.WithTimeout(fleetManager.connCtx, timeout)
-			stopWatch := context.AfterFunc(fleetManager.monitorCtx, cancel)
-			err := fleetManager.connection.Disconnect(disconnectCtx, details.Topics.Heartbeat)
-			stopWatch()
-			cancel()
-			if err != nil {
-				fleetManager.logger.Error("failed to disconnect during reset", "error", err)
-			}
-			// Shutdown that began during the disconnect ends the reset here:
-			// a reconnect would create a connection during teardown, for
-			// Stop to disconnect again.
-			if fleetManager.monitorCtx.Err() != nil {
-				fleetManager.logger.Info("reset handler stopped; shutdown began during the reset's disconnect")
-				return
-			}
-			// Once it has lapsed, the stored details carry a token the broker
-			// refuses. The reconnect worker connects again once Fleet accepts
-			// the credentials.
-			if fleetManager.credentialsRefused.Load() && fleetManager.authTokenManager.IsTokenExpired() {
-				fleetManager.logger.Info("agent reset: not reconnecting while Fleet refuses the agent's credentials")
-				continue
-			}
-
-			// Reconnect: connCtx governs the new connection's lifetime; monitorCtx
-			// bounds the AwaitConnection wait so Stop() isn't blocked if the broker
-			// is unreachable during the reset.
-			err = fleetManager.connection.Connect(fleetManager.connCtx, fleetManager.monitorCtx, details, fleetManager.backends, fleetManager.labels, fleetManager.configYaml)
-			if err != nil {
-				fleetManager.logger.Error("failed to reconnect during reset", "error", err)
-			}
+			fleetManager.resetConnection(timeout)
 		}
+	}
+}
+
+// resetConnection disconnects the agent and connects it again with the newest
+// connection details, once a token refresh that is replacing the connection has
+// ended.
+func (fleetManager *FleetConfigManager) resetConnection(timeout time.Duration) {
+	fleetManager.connMu.Lock()
+	defer fleetManager.connMu.Unlock()
+	if fleetManager.monitorCtx.Err() != nil {
+		fleetManager.logger.Info("dropping a reset signal received during shutdown")
+		return
+	}
+	fleetManager.logger.Info("agent reset requested, reconnecting MQTT connection")
+	details := fleetManager.connectionDetails
+
+	if fleetManager.otlpBridge != nil {
+		fleetManager.otlpBridge.ClearPublisher()
+	}
+
+	// Disconnect first. Use connCtx for timeout so the offline heartbeat
+	// inside Disconnect() still has a live parent context.
+	disconnectCtx, cancel := context.WithTimeout(fleetManager.connCtx, timeout)
+	stopWatch := context.AfterFunc(fleetManager.monitorCtx, cancel)
+	err := fleetManager.connection.Disconnect(disconnectCtx, details.Topics.Heartbeat)
+	stopWatch()
+	cancel()
+	if err != nil {
+		fleetManager.logger.Error("failed to disconnect during reset", "error", err)
+	}
+	// Shutdown that began during the disconnect ends the reset here: a
+	// reconnect would create a connection during teardown, for Stop to
+	// disconnect again.
+	if fleetManager.monitorCtx.Err() != nil {
+		fleetManager.logger.Info("shutdown began during the reset's disconnect, not reconnecting")
+		return
+	}
+	// Once it has lapsed, the stored details carry a token the broker refuses.
+	// The reconnect worker connects again once Fleet accepts the credentials.
+	if fleetManager.credentialsRefused.Load() && fleetManager.authTokenManager.IsTokenExpired() {
+		fleetManager.logger.Info("agent reset: not reconnecting while Fleet refuses the agent's credentials")
+		return
+	}
+
+	// Reconnect: connCtx governs the new connection's lifetime; monitorCtx
+	// bounds the AwaitConnection wait so Stop() isn't blocked if the broker
+	// is unreachable during the reset.
+	err = fleetManager.connection.Connect(fleetManager.connCtx, fleetManager.monitorCtx, details, fleetManager.backends, fleetManager.labels, fleetManager.configYaml)
+	if err != nil {
+		fleetManager.logger.Error("failed to reconnect during reset", "error", err)
 	}
 }
 
@@ -751,15 +756,14 @@ func (fleetManager *FleetConfigManager) runReconnectWorker(ctx context.Context, 
 // isn't dead-on-arrival if Stop() has already cancelled monitorCtx
 // concurrently.
 func (fleetManager *FleetConfigManager) disconnectAfterFailedRefresh(timeout time.Duration) error {
-	fleetManager.connMu.RLock()
-	heartbeatTopic := fleetManager.connectionDetails.Topics.Heartbeat
-	fleetManager.connMu.RUnlock()
+	fleetManager.connMu.Lock()
+	defer fleetManager.connMu.Unlock()
 	if fleetManager.otlpBridge != nil {
 		fleetManager.otlpBridge.ClearPublisher()
 	}
 	disconnectCtx, disconnectCancel := context.WithTimeout(fleetManager.connCtx, timeout)
 	defer disconnectCancel()
-	return fleetManager.connection.Disconnect(disconnectCtx, heartbeatTopic)
+	return fleetManager.connection.Disconnect(disconnectCtx, fleetManager.connectionDetails.Topics.Heartbeat)
 }
 
 // BindSecretsManager binds a fleet secrets manager to the MQTT connection
@@ -898,11 +902,15 @@ func (fleetManager *FleetConfigManager) refreshAndReconnect(ctx context.Context,
 		TLS:      fleetManager.tlsPolicy,
 	}
 
-	// Store updated connection details under write lock so the reset goroutine and
-	// reconnect worker always observe a fully initialised value.
+	// A reset that is replacing the connection ends first. Shutdown can begin
+	// during that wait, and a connection made then would be one more for Stop
+	// to close.
 	fleetManager.connMu.Lock()
+	defer fleetManager.connMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	fleetManager.connectionDetails = newConnectionDetails
-	fleetManager.connMu.Unlock()
 
 	// Clear the OTLP bridge publisher before tearing down the old MQTT connection
 	// so the writer goroutine stops publishing into a dead connection manager and
@@ -1037,9 +1045,9 @@ func (fleetManager *FleetConfigManager) Stop(ctx context.Context) error {
 	// Send a clean MQTT DISCONNECT only when Start() successfully connected.
 	// Swap to false so a second Stop() call does not attempt a second Disconnect.
 	if fleetManager.connected.Swap(false) {
-		fleetManager.connMu.RLock()
+		fleetManager.connMu.Lock()
 		heartbeatTopic := fleetManager.connectionDetails.Topics.Heartbeat
-		fleetManager.connMu.RUnlock()
+		fleetManager.connMu.Unlock()
 
 		if heartbeatTopic != "" {
 			disconnectCtx, cancel := context.WithTimeout(ctx, 3*time.Second)

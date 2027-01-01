@@ -108,6 +108,10 @@ type MockMQTTConnection struct {
 	// OnDisconnect, when set, runs inside Disconnect with its context, so a
 	// test can hold the disconnect until that context ends.
 	OnDisconnect func(ctx context.Context)
+	// OnConnect and OnReconnect, when set, run inside Connect and Reconnect
+	// with the details to connect with.
+	OnConnect   func(details ConnectionDetails)
+	OnReconnect func(details ConnectionDetails)
 
 	// guarded by mu — written from the goroutine under test, read from test goroutines
 	connectCalled      bool
@@ -152,6 +156,9 @@ func (m *MockMQTTConnection) Connect(_ context.Context, _ context.Context, detai
 	m.connectCalled = true
 	m.lastConnectDetails = details
 	m.mu.Unlock()
+	if m.OnConnect != nil {
+		m.OnConnect(details)
+	}
 	return m.ConnectError
 }
 
@@ -167,7 +174,10 @@ func (m *MockMQTTConnection) Disconnect(ctx context.Context, _ string) error {
 }
 
 // Reconnect reconnects to the MQTT broker
-func (m *MockMQTTConnection) Reconnect(_ context.Context, _ context.Context, _ ConnectionDetails, _ map[string]backend.Backend, _ map[string]string, _ string, _ time.Duration) error {
+func (m *MockMQTTConnection) Reconnect(_ context.Context, _ context.Context, details ConnectionDetails, _ map[string]backend.Backend, _ map[string]string, _ string, _ time.Duration) error {
+	if m.OnReconnect != nil {
+		m.OnReconnect(details)
+	}
 	return m.ReconnectError
 }
 

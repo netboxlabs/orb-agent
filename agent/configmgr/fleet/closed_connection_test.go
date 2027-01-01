@@ -295,6 +295,44 @@ func TestAHeartbeatOfTheLastConnectionFailsWhileTheAgentConnectsAgain(t *testing
 	assert.Equal(t, 2, b.connections())
 }
 
+// slowBackend gives its status once answers is closed.
+type slowBackend struct {
+	backend.Backend
+	answers chan struct{}
+}
+
+func (be slowBackend) GetRunningStatus() (backend.RunningStatus, string, error) {
+	<-be.answers
+	return backend.Unknown, "", nil
+}
+
+// The agent connects again although the last connection, which still collects
+// its capabilities, did not end in time. That one sends them on a goroutine of
+// its own, so the two share no count of failures: run with -race.
+func TestTheAgentConnectsAgainWhileTheLastConnectionSendsItsCapabilities(t *testing.T) {
+	withGroupMembershipsRequestDelay(t, 10*time.Millisecond)
+	b := startTestBroker(t)
+	conn, details, _ := newBrokerConnection(t, b)
+	var managers []*autopaho.ConnectionManager
+	withNewConnectionManager(t, func(start func() (*autopaho.ConnectionManager, error)) (*autopaho.ConnectionManager, error) {
+		cm, err := start()
+		managers = append(managers, cm)
+		return cm, err
+	})
+	slow := slowBackend{answers: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, conn.Connect(context.Background(), ctx, details, map[string]backend.Backend{"slow": slow}, map[string]string{}, ""))
+	time.AfterFunc(100*time.Millisecond, func() { close(slow.answers) })
+
+	require.NoError(t, conn.Reconnect(context.Background(), ctx, details, map[string]backend.Backend{}, map[string]string{}, "", 10*time.Millisecond))
+	t.Cleanup(func() { _ = conn.Disconnect(context.Background(), testHeartbeatTopic) })
+	<-managers[0].Done()
+
+	require.Eventually(t, func() bool { return b.publishes(testHeartbeatTopic, 2) > 0 }, 5*time.Second, 10*time.Millisecond, "no heartbeat on the new connection")
+	assert.Equal(t, 1, b.publishes(details.Topics.Capabilities, 2), "the new connection's capabilities")
+}
+
 // A connection that did not come up while the agent waited for it keeps trying,
 // until the agent disconnects it or connects again.
 func TestAConnectionThatDidNotComeUpIsClosed(t *testing.T) {

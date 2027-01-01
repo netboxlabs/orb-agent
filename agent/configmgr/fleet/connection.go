@@ -68,7 +68,6 @@ type MQTTConnection struct {
 	dispatchWorkerDone       chan struct{}
 	dispatchMu               sync.Mutex // guards shuttingDown + dispatchQueue close
 	shuttingDown             bool
-	capabilitiesFailCount    int
 	groupMembershipFailCount atomic.Int32 // the group memberships request and Reconnect run on different goroutines
 	heartbeatFailCount       atomic.Int32 // the heartbeats and the offline one publish on different goroutines
 	mu                       sync.Mutex
@@ -184,6 +183,9 @@ type ConnectionDetails struct {
 }
 
 // MQTTConnector defines the interface for MQTT connection operations.
+//
+// Connect, Disconnect and Reconnect replace the one connection there is, so the
+// caller never runs two of them at once.
 //
 // Connect and Reconnect take two distinct contexts:
 //   - ctx (lifecycle): the parent of the context passed to
@@ -372,8 +374,9 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 	connection.heartbeatsCancel = heartbeatsCancel
 	// connDown ends what runs for the connection that is up, when it goes
 	// down. autopaho runs OnConnectionUp and OnConnectionDown on one
-	// goroutine, so it needs no lock.
+	// goroutine, so neither it nor capabilitiesFailCount needs a lock.
 	var connDown context.CancelFunc
+	var capabilitiesFailCount int
 
 	// Reinitialize dispatch channels after validation and teardown.
 	connection.dispatchMu.Lock()
@@ -448,26 +451,26 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 					Retain:  false,
 				})
 				if err != nil {
-					connection.capabilitiesFailCount++
+					capabilitiesFailCount++
 					connection.logger.Error("failed to publish capabilities",
 						"error", err,
-						"fail_count", connection.capabilitiesFailCount)
+						"fail_count", capabilitiesFailCount)
 
 					// After 1 retry (2 failures), trigger reconnect
-					if connection.capabilitiesFailCount >= 2 {
+					if capabilitiesFailCount >= 2 {
 						connection.logger.Warn("capabilities publish failed twice, triggering JWT refresh and reconnect")
 						select {
 						case connection.reconnectChan <- struct{}{}:
 						default:
 							connection.logger.Debug("reconnect already in progress")
 						}
-						connection.capabilitiesFailCount = 0
+						capabilitiesFailCount = 0
 					}
 					return err
 				}
 
 				// Reset counter on success
-				connection.capabilitiesFailCount = 0
+				capabilitiesFailCount = 0
 				connection.logger.Debug("capabilities sent",
 					"topic", details.Topics.Capabilities,
 					"payload", string(payload),
@@ -561,7 +564,6 @@ func (connection *MQTTConnection) Reconnect(ctx context.Context, waitCtx context
 	}
 
 	// Reset failure counters
-	connection.capabilitiesFailCount = 0
 	connection.groupMembershipFailCount.Store(0)
 	connection.heartbeatFailCount.Store(0)
 
