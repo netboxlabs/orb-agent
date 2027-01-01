@@ -207,6 +207,11 @@ func AttachLagMembership(
 				"member", strDeref(member.Name), "aggregate", strDeref(agg.Name))
 			continue
 		}
+		if agg.Device == nil {
+			logger.Warn("lag: aggregate interface is on a dropped chassis row; skipping member",
+				"member", strDeref(member.Name), "aggregate", strDeref(agg.Name))
+			continue
+		}
 		if agg.Type == nil || *agg.Type != netboxLagType {
 			logger.Warn("lag: aggregate interface is not typed lag; skipping member",
 				"member", strDeref(member.Name), "aggregate", strDeref(agg.Name),

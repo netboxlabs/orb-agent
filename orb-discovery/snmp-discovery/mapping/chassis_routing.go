@@ -2,10 +2,13 @@ package mapping
 
 import (
 	"log/slog"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/netboxlabs/diode-sdk-go/diode"
 )
 
 const (
@@ -197,6 +200,15 @@ func newChassisRouter(inv ChassisInventory, oids ObjectIDValueMap, logger *slog.
 			return a.entInt - b.entInt
 		})
 		r.ifIndexToEnt[ifIdx] = rows[0].ent
+		// One of several units, such as a management port or a LAG, is not
+		// on a dropped one when another is a member.
+		if _, isMember, ok := r.chassisOf(rows[0].ent); ok && !isMember {
+			onMember := slices.IndexFunc(rows, func(row aliasRow) bool {
+				_, isMember, _ := r.chassisOf(row.ent)
+				return isMember
+			})
+			r.ifIndexToEnt[ifIdx] = rows[max(onMember, 0)].ent
+		}
 	}
 	return r
 }
@@ -210,21 +222,95 @@ func (r *chassisRouter) routeIfIndex(ifIndex int) (int, bool) {
 	if !ok {
 		return 0, false
 	}
+	id, _, ok := r.chassisOf(ent)
+	return id, ok
+}
+
+// chassisOf walks the containedIn chain from ent to an inventoried chassis
+// row. It gives its id, and whether it is that of a member or a dropped one.
+func (r *chassisRouter) chassisOf(ent string) (id int, isMember, ok bool) {
 	// Bounded walk: at most 32 hops up the containedIn chain.
 	for hop := 0; hop < 32; hop++ {
 		if id, isMember := r.memberByEntIdx[ent]; isMember {
-			return id, true
+			return id, true, true
 		}
 		// Also surface dropped chassis rows so the caller's skip-with-warn
 		// path fires instead of falling through to ParseMemberID.
 		if id, isDropped := r.droppedByEntIdx[ent]; isDropped {
-			return id, true
+			return id, false, true
 		}
 		parent, has := r.containedIn[ent]
 		if !has || parent == "" || parent == "0" || parent == ent {
-			return 0, false
+			return 0, false, false
 		}
 		ent = parent
 	}
-	return 0, false
+	return 0, false, false
+}
+
+// unitOf gives the number of the unit an interface is on: that of the chassis
+// entAliasMappingTable puts it on, which needs no name, or the one in its name. It
+// can be that of no member.
+func (r *chassisRouter) unitOf(iface *diode.Interface, ifIndex int) (int, bool) {
+	if ifIndex > 0 {
+		if id, ok := r.routeIfIndex(ifIndex); ok {
+			return id, true
+		}
+	}
+	return ParseMemberID(strDeref(iface.Name))
+}
+
+// withoutPortsOf leaves the interfaces of units out of entities, with one warning for
+// each unit. Their subinterfaces go with them, and so do their addresses, even as the
+// primary address of the device. One that is left out has no device then: nothing that
+// is sent may name it.
+func (r *chassisRouter) withoutPortsOf(units map[int]struct{}, entities []diode.Entity, ifIndexByIface map[*diode.Interface]int) []diode.Entity {
+	out := map[*diode.Interface]bool{} // whether each is left out
+	for _, e := range entities {
+		if iface := interfaceOf(e); iface != nil {
+			out[iface] = false
+		}
+	}
+	// By name, which puts a port before its subinterfaces.
+	byName := func(a, b *diode.Interface) int { return strings.Compare(strDeref(a.Name), strDeref(b.Name)) }
+
+	kept, unitOfPort, count := map[string]bool{}, map[string]int{}, map[int]int{}
+	for _, iface := range slices.SortedFunc(maps.Keys(out), byName) {
+		name := strDeref(iface.Name)
+		id, ok := r.unitOf(iface, ifIndexByIface[iface])
+		if port := ExtractParentInterfaceName(name); !ok && port != "" && !kept[port] {
+			id, ok = unitOfPort[port]
+		}
+		if _, listed := units[id]; !ok || !listed {
+			kept[name] = true
+			continue
+		}
+		out[iface], unitOfPort[name] = true, id
+		count[id]++
+		iface.Device = nil
+		r.logger.Debug("interface of a dropped chassis row skipped", "ifName", name, "member_id", id)
+	}
+	for _, id := range slices.Sorted(maps.Keys(count)) {
+		r.logger.Warn("interfaces of a dropped chassis row skipped", "member_id", id, "interfaces", count[id])
+	}
+
+	device := CurrentDeviceFrom(entities)
+	sent := make([]diode.Entity, 0, len(entities))
+	for _, e := range entities {
+		if !out[interfaceOf(e)] {
+			sent = append(sent, e)
+		} else if ip, isIP := e.(*diode.IPAddress); isIP {
+			unsetPrimary(device, ip)
+		}
+	}
+	return sent
+}
+
+// unsetPrimary keeps device from naming ip as a primary address of its own.
+func unsetPrimary(device *diode.Device, ip *diode.IPAddress) {
+	for _, primary := range []**diode.IPAddress{&device.PrimaryIp4, &device.PrimaryIp6} {
+		if *primary != nil && strDeref((*primary).Address) == strDeref(ip.Address) {
+			*primary = nil
+		}
+	}
 }

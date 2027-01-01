@@ -403,12 +403,12 @@ func TestRouteInterface_AliasTablePathPrecedesEmptyName(t *testing.T) {
 	ifaceNoName := &diode.Interface{Name: nil}
 	ifIndexByIface := map[*diode.Interface]int{ifaceNoName: 10201}
 
-	got := routeInterface(ifaceNoName, ifIndexByIface, router, inv, memberByID, logger)
+	got := routeInterface(ifaceNoName, ifIndexByIface, router, inv, memberByID)
 	assert.Equal(t, 2, got, "alias-table should route nameless iface to member 2, not master")
 
 	// Empty string Name path — same behavior.
 	ifaceEmpty := &diode.Interface{Name: strPtr("")}
 	ifIndexByIface[ifaceEmpty] = 10201
-	got = routeInterface(ifaceEmpty, ifIndexByIface, router, inv, memberByID, logger)
+	got = routeInterface(ifaceEmpty, ifIndexByIface, router, inv, memberByID)
 	assert.Equal(t, 2, got, "alias-table should route empty-name iface to member 2")
 }

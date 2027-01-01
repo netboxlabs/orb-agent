@@ -69,6 +69,9 @@ type ChassisInventory struct {
 	Members           []ChassisMember
 	DroppedIDs        map[int]struct{}
 	DroppedEntIndexes map[string]int // entPhysicalIndex -> dropped member id
+	// Vacant holds those of DroppedIDs that no row tells a serial number, a name or a
+	// model of: units the device could have and has not.
+	Vacant map[int]struct{}
 }
 
 // IsStack reports whether the inventory should trigger VC emission.
@@ -121,7 +124,8 @@ func isStackContainerParent(oids ObjectIDValueMap, idx string) bool {
 // Returns members sorted ascending by ID. Member ids are derived
 // set-wide by assignMemberIDs (one scheme for all members:
 // parentRelPos → entPhysicalName trailing int → port-descendant number
-// → ordinal).
+// → ordinal). A row without a serial number is no member, and its unit
+// is a dropped one where the row tells its number (see unitNumber).
 func extractInventory(oids ObjectIDValueMap, logger *slog.Logger) ChassisInventory {
 	candidates := []string{}
 	for oid, v := range oids {
@@ -134,40 +138,45 @@ func extractInventory(oids ObjectIDValueMap, logger *slog.Logger) ChassisInvento
 		idx := strings.TrimPrefix(oid, oidEntPhysicalClass)
 		candidates = append(candidates, idx)
 	}
+	// Sort by entPhysicalIndex first so assignMemberIDs' set-wide
+	// ordinal tier (used when neither the parentRelPos column nor
+	// entPhysicalName is usable for the whole set) assigns
+	// deterministic walk-order ids.
+	slices.SortFunc(candidates, func(a, b string) int {
+		ai, _ := strconv.Atoi(a)
+		bi, _ := strconv.Atoi(b)
+		return ai - bi
+	})
 
 	members := make([]ChassisMember, 0, len(candidates))
+	var noSerial []ChassisMember
 	for _, idx := range candidates {
 		contained := trimSNMPString(oids[oidEntPhysicalContainedIn+idx].Value)
 		if contained != "0" && !isStackContainerParent(oids, contained) {
 			continue
 		}
-		serial := trimSNMPString(oids[oidEntPhysicalSerialNum+idx].Value)
-		if serial == "" {
-			logger.Warn("chassis row dropped: empty serial",
-				"entPhysicalIndex", idx)
-			continue
-		}
 		parentRel, _ := strconv.Atoi(trimSNMPString(oids[oidEntPhysicalParentRel+idx].Value))
-		members = append(members, ChassisMember{
+		row := ChassisMember{
 			EntPhysicalIndex: idx,
-			Serial:           serial,
+			Serial:           trimSNMPString(oids[oidEntPhysicalSerialNum+idx].Value),
 			Model:            trimSNMPString(oids[oidEntPhysicalModelName+idx].Value),
 			EntName:          trimSNMPString(oids[oidEntPhysicalName+idx].Value),
 			ParentRelPos:     parentRel,
 			AssetTag:         trimSNMPString(oids[oidEntPhysicalAssetID+idx].Value),
-		})
+		}
+		if row.Serial == "" {
+			logger.Warn("chassis row dropped: empty serial",
+				"entPhysicalIndex", idx)
+			noSerial = append(noSerial, row)
+			continue
+		}
+		members = append(members, row)
 	}
 
-	// Sort by entPhysicalIndex first so assignMemberIDs' set-wide
-	// ordinal tier (used when neither the parentRelPos column nor
-	// entPhysicalName is usable for the whole set) assigns
-	// deterministic walk-order ids.
-	slices.SortFunc(members, func(a, b ChassisMember) int {
-		ai, _ := strconv.Atoi(a.EntPhysicalIndex)
-		bi, _ := strconv.Atoi(b.EntPhysicalIndex)
-		return ai - bi
-	})
 	collectDescendantIDs(members, oids)
+	if len(members) > 1 && len(noSerial) > 0 {
+		collectDescendantIDsFrom(noSerial, oids, childIndexFromOIDs(oids))
+	}
 	assignMemberIDs(members, logger)
 	// Dedup pass 1: drop later-occurring duplicates of the same serial,
 	// keep the lowest-id occurrence. Track dropped ids and their
@@ -226,13 +235,51 @@ func extractInventory(oids ObjectIDValueMap, logger *slog.Logger) ChassisInvento
 		}
 		survivors = append(survivors, group[0])
 	}
-	members = survivors
+	members = sortByID(survivors)
+
+	vacant := map[int]struct{}{}
+	for _, row := range noSerial {
+		id, ok := unitNumber(row, members)
+		if !ok {
+			continue
+		}
+		if _, listed := dropped[id]; row.EntName != "" || row.Model != "" {
+			delete(vacant, id)
+		} else if !listed {
+			vacant[id] = struct{}{}
+		}
+		dropped[id] = struct{}{}
+		droppedEnts[row.EntPhysicalIndex] = id
+	}
 
 	return ChassisInventory{
-		Members:           sortByID(members),
+		Members:           members,
 		DroppedIDs:        dropped,
 		DroppedEntIndexes: droppedEnts,
+		Vacant:            vacant,
 	}
+}
+
+// unitNumber gives the number of a row that is no member, by its position, its name or
+// its ports: the first of these that gives the members their ids, and the row a number
+// that none of them has as its id or in its name.
+func unitNumber(row ChassisMember, members []ChassisMember) (int, bool) {
+	byPosition := func(rows ...ChassisMember) []int { ids, _ := parentRelIDs(rows); return ids }
+	byName := func(rows ...ChassisMember) []int { ids, _ := nameIDs(rows); return ids }
+	byPorts := func(rows ...ChassisMember) []int { ids, _ := descendantIDs(rows); return ids }
+	isID := func(id int, m ChassisMember) bool { return id == m.ID }
+	for _, numbers := range []func(...ChassisMember) []int{byPosition, byName, byPorts} {
+		own := numbers(row)
+		if len(own) == 0 || !slices.EqualFunc(numbers(members...), members, isID) {
+			continue
+		}
+		if !slices.ContainsFunc(members, func(m ChassisMember) bool {
+			return isID(own[0], m) || slices.Contains(byName(m), own[0])
+		}) {
+			return own[0], true
+		}
+	}
+	return 0, false
 }
 
 // ChassisInventoryFromOIDs returns the parsed ChassisInventory for the
@@ -1089,7 +1136,8 @@ func refusedMasterSerial(inv ChassisInventory, oids ObjectIDValueMap) string {
 //     the model is not pinned and no other chassis row is reported, the
 //     device type model from the row's entPhysicalModelName for the vendors
 //     standaloneChassisModel trusts; return entities unchanged in shape
-//     (standalone case).
+//     (standalone case), without the interfaces of units that are not there
+//     (see ChassisInventory.Vacant).
 //   - >= 2 chassis rows -> emit master + top-level VirtualChassis +
 //     member Devices, re-point each Interface's Device ref to its
 //     owning member, skip interfaces whose parsed member id was
@@ -1184,7 +1232,10 @@ func TranslateAsStack(
 		if tag, ok := assetTags[inv.Members[0].ID]; ok && master.AssetTag == nil && claim(tag) {
 			master.AssetTag = StringPtr(tag)
 		}
-		return entities
+		if len(inv.Vacant) == 0 {
+			return entities
+		}
+		return newChassisRouter(inv, oids, logger).withoutPortsOf(inv.Vacant, entities, ifIndexByIface)
 	}
 
 	// Stack (>= 2 chassis rows): full emission.
@@ -1251,40 +1302,10 @@ func TranslateAsStack(
 	//    fallback. Dropped-id ports are skipped (excluded from output)
 	//    along with their dependent IPs/MACs.
 	router := newChassisRouter(inv, oids, logger)
-	keptInterfaces := make(map[*diode.Interface]bool)
-	skippedInterfaces := make(map[*diode.Interface]bool)
-
-	// Route every Interface seen anywhere in the entity graph —
-	// not just top-level ones. MapObjectIDsToEntity filters out
-	// IP-assigned interfaces from top-level emission (mapping.go
-	// ~line 716); without walking IP.AssignedObject + MAC.AssignedObject
-	// here those interfaces would keep Device=master after rerouting.
-	processIface := func(iface *diode.Interface) {
-		if iface == nil || keptInterfaces[iface] || skippedInterfaces[iface] {
-			return
-		}
-		owner := routeInterface(iface, ifIndexByIface, router, inv, memberByID, logger)
-		if owner == -1 {
-			skippedInterfaces[iface] = true
-			return
-		}
-		if dev, ok := memberByID[owner]; ok {
-			iface.Device = dev
-		}
-		keptInterfaces[iface] = true
-	}
+	entities = router.withoutPortsOf(inv.DroppedIDs, entities, ifIndexByIface)
 	for _, e := range entities {
-		switch v := e.(type) {
-		case *diode.Interface:
-			processIface(v)
-		case *diode.IPAddress:
-			if iface, ok := v.AssignedObject.(*diode.Interface); ok {
-				processIface(iface)
-			}
-		case *diode.MACAddress:
-			if iface, ok := v.AssignedObject.(*diode.Interface); ok {
-				processIface(iface)
-			}
+		if iface := interfaceOf(e); iface != nil {
+			iface.Device = memberByID[routeInterface(iface, ifIndexByIface, router, inv, memberByID)]
 		}
 	}
 
@@ -1314,22 +1335,10 @@ func TranslateAsStack(
 			// this function (never present in the input slice).
 			continue
 		case *diode.Interface:
-			if keptInterfaces[v] {
-				ifaces = append(ifaces, v)
-			}
+			ifaces = append(ifaces, v)
 		case *diode.IPAddress:
-			if iface, ok := v.AssignedObject.(*diode.Interface); ok {
-				if skippedInterfaces[iface] {
-					continue // orphan: drop IP whose interface was skipped
-				}
-			}
 			ips = append(ips, v)
 		case *diode.MACAddress:
-			if iface, ok := v.AssignedObject.(*diode.Interface); ok {
-				if skippedInterfaces[iface] {
-					continue
-				}
-			}
 			macs = append(macs, v)
 		case *diode.VLAN:
 			vlans = append(vlans, v)
@@ -1390,58 +1399,33 @@ func TranslateAsStack(
 	return out
 }
 
-// routeInterface returns:
-//   - the owning member id (>=0) when routing succeeded
-//   - -1 when the resolved id was dropped during validation (caller skips)
-//   - master.ID (lowest member id) when no signal yields a match —
-//     route to master for LAGs, SVIs, loopbacks, mgmt ports.
-//
-// Precedence: entAliasMappingTable (when ifIndexByIface has an entry
-// for this Interface) -> ParseMemberID(ifName) fallback.
+// routeInterface gives the member an interface belongs to, and the lowest one,
+// the master, when nothing tells of a member: LAGs, SVIs, loopbacks, mgmt ports.
 func routeInterface(
 	iface *diode.Interface,
 	ifIndexByIface map[*diode.Interface]int,
 	router *chassisRouter,
 	inv ChassisInventory,
 	memberByID map[int]*diode.Device,
-	logger *slog.Logger,
 ) int {
-	masterID := inv.Members[0].ID
+	id, _ := router.unitOf(iface, ifIndexByIface[iface])
+	if _, isMember := memberByID[id]; isMember {
+		return id
+	}
+	return inv.Members[0].ID
+}
 
-	// Alias-table path runs FIRST and does not require iface.Name —
-	// devices that report ports without ifDescr/ifName still need
-	// member ownership when entAliasMappingTable is present.
-	if ifIdx, ok := ifIndexByIface[iface]; ok && ifIdx > 0 {
-		if id, found := router.routeIfIndex(ifIdx); found {
-			ifName := ""
-			if iface.Name != nil {
-				ifName = *iface.Name
-			}
-			if _, dropped := inv.DroppedIDs[id]; dropped {
-				logger.Warn("interface routed via alias table to a dropped member id; skipping",
-					"ifName", ifName, "member_id", id)
-				return -1
-			}
-			return id
-		}
+// interfaceOf gives the interface e is, or the one e, an address, is on, and nil
+// for anything else. MapObjectIDsToEntity sends an interface that has an address
+// with the address alone.
+func interfaceOf(e diode.Entity) *diode.Interface {
+	var on any = e
+	switch v := e.(type) {
+	case *diode.IPAddress:
+		on = v.AssignedObject
+	case *diode.MACAddress:
+		on = v.AssignedObject
 	}
-
-	// ifName fallback requires iface.Name.
-	if iface.Name == nil || *iface.Name == "" {
-		return masterID
-	}
-	id, ok := ParseMemberID(*iface.Name)
-	if !ok {
-		return masterID
-	}
-	if _, dropped := inv.DroppedIDs[id]; dropped {
-		logger.Warn("interface parsed to a dropped member id; skipping",
-			"ifName", *iface.Name, "member_id", id)
-		return -1
-	}
-	// Parsed id must correspond to an emitted member; else route to master.
-	if _, isMember := memberByID[id]; !isMember {
-		return masterID
-	}
-	return id
+	iface, _ := on.(*diode.Interface)
+	return iface
 }
