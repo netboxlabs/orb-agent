@@ -27,7 +27,7 @@ func TestDerivePrefixes_DedupesPerNetworkAndVrf(t *testing.T) {
 		ipEntity("2001:db8::1/64"),
 		ipEntity("bogus"), // unparseable → skipped
 	}
-	prefixes := DerivePrefixes(entities, nil, nil, nil, &config.Defaults{}, &config.Options{}, slog.Default())
+	prefixes := DerivePrefixes(entities, nil, nil, nil, nil, &config.Defaults{}, &config.Options{}, slog.Default())
 	require.Len(t, prefixes, 3)
 	got := make([]string, 0, 3)
 	for _, p := range prefixes {
@@ -51,7 +51,7 @@ func TestDerivePrefixes_DiscoveredVrfWinsOverPrefixDefaults(t *testing.T) {
 		ipEntity("2001:db8::1/64"), // falls to prefix defaults (ipv6 → vrf_ipv6)
 	}
 	vrfByAddress := map[string]*diode.VRF{"10.0.0.1/24": mgmt}
-	prefixes := DerivePrefixes(entities, vrfByAddress, nil, nil, defaults, &config.Options{}, slog.Default())
+	prefixes := DerivePrefixes(entities, vrfByAddress, nil, nil, nil, defaults, &config.Options{}, slog.Default())
 	require.Len(t, prefixes, 3)
 	byNet := map[string]*diode.Prefix{}
 	for _, p := range prefixes {
@@ -78,8 +78,31 @@ func TestDerivePrefixes_SameNetworkDifferentVrfsBothEmitted(t *testing.T) {
 		"10.0.0.1/24": red,
 		"10.0.0.2/24": blu,
 	}
-	prefixes := DerivePrefixes(entities, vrfByAddress, nil, nil, &config.Defaults{}, &config.Options{}, slog.Default())
+	prefixes := DerivePrefixes(entities, vrfByAddress, nil, nil, nil, &config.Defaults{}, &config.Options{}, slog.Default())
 	require.Len(t, prefixes, 2, "same network in two VRFs is two NetBox prefixes")
+}
+
+// The same address in two route domains is two NetBox addresses; each one's
+// own VRF decides its prefix, which an address-keyed map cannot hold.
+func TestDerivePrefixes_PerIPVrfKeepsSameAddressApart(t *testing.T) {
+	rd10Name, rd20Name := "rd10", "rd20"
+	rd10 := &diode.VRF{Name: &rd10Name}
+	rd20 := &diode.VRF{Name: &rd20Name}
+	a, b := ipEntity("192.0.2.10/24"), ipEntity("192.0.2.10/24")
+	vrfByIP := map[*diode.IPAddress]*diode.VRF{a: rd10, b: rd20}
+	defaults := &config.Defaults{Prefix: config.PrefixDefaults{Vrf: config.VrfParameters{Name: "corp"}}}
+
+	prefixes := DerivePrefixes([]diode.Entity{a, b}, nil, vrfByIP, nil, nil, defaults, &config.Options{}, slog.Default())
+
+	require.Len(t, prefixes, 2)
+	var vrfs []string
+	for _, e := range prefixes {
+		p := e.(*diode.Prefix)
+		assert.Equal(t, "192.0.2.0/24", *p.Prefix)
+		require.NotNil(t, p.Vrf)
+		vrfs = append(vrfs, *p.Vrf.Name)
+	}
+	assert.ElementsMatch(t, []string{"rd10", "rd20"}, vrfs)
 }
 
 func TestDerivePrefixes_DefaultsAndExplicitScope(t *testing.T) {
@@ -95,7 +118,7 @@ func TestDerivePrefixes_DefaultsAndExplicitScope(t *testing.T) {
 	}
 	prefixes := DerivePrefixes(
 		[]diode.Entity{ipEntity("10.0.0.1/24")},
-		nil, nil, nil, defaults, &config.Options{}, slog.Default(),
+		nil, nil, nil, nil, defaults, &config.Options{}, slog.Default(),
 	)
 	require.Len(t, prefixes, 1)
 	p := prefixes[0].(*diode.Prefix)
@@ -113,7 +136,7 @@ func TestDerivePrefixes_ScopeCascadeAndExplicitMode(t *testing.T) {
 	// Cascade on, no explicit scope: location (with site) wins.
 	defaults := &config.Defaults{Site: "DC-1", Location: "Floor-2"}
 	options := &config.Options{PropagateDefaultsToPrefixScope: &on}
-	prefixes := DerivePrefixes([]diode.Entity{ipEntity("10.0.0.1/24")}, nil, nil, nil, defaults, options, slog.Default())
+	prefixes := DerivePrefixes([]diode.Entity{ipEntity("10.0.0.1/24")}, nil, nil, nil, nil, defaults, options, slog.Default())
 	loc, ok := prefixes[0].(*diode.Prefix).Scope.(*diode.Location)
 	require.True(t, ok)
 	assert.Equal(t, "Floor-2", *loc.Name)
@@ -123,13 +146,13 @@ func TestDerivePrefixes_ScopeCascadeAndExplicitMode(t *testing.T) {
 	// Explicit scope_site puts the operator in explicit mode: the cascade
 	// is skipped wholesale (no cascaded location can override it).
 	defaults.Prefix.ScopeSite = "DC-Explicit"
-	prefixes = DerivePrefixes([]diode.Entity{ipEntity("10.0.0.1/24")}, nil, nil, nil, defaults, options, slog.Default())
+	prefixes = DerivePrefixes([]diode.Entity{ipEntity("10.0.0.1/24")}, nil, nil, nil, nil, defaults, options, slog.Default())
 	site, ok := prefixes[0].(*diode.Prefix).Scope.(*diode.Site)
 	require.True(t, ok)
 	assert.Equal(t, "DC-Explicit", *site.Name)
 
 	// Cascade off, nothing explicit: no scope.
-	prefixes = DerivePrefixes([]diode.Entity{ipEntity("10.0.0.1/24")}, nil, nil, nil,
+	prefixes = DerivePrefixes([]diode.Entity{ipEntity("10.0.0.1/24")}, nil, nil, nil, nil,
 		&config.Defaults{Site: "DC-1"}, &config.Options{}, slog.Default())
 	assert.Nil(t, prefixes[0].(*diode.Prefix).Scope)
 }
@@ -142,7 +165,7 @@ func TestDerivePrefixes_ScopeCascadeLeavesOutALocationReadFromAnOID(t *testing.T
 	options := &config.Options{PropagateDefaultsToPrefixScope: &on}
 	defaults := &config.Defaults{Site: "DC-1", Location: ".1.3.6.1.2.1.1.6.0"}
 
-	prefixes := DerivePrefixes([]diode.Entity{ipEntity("10.0.0.1/24")}, nil, nil, nil, defaults, options, slog.Default())
+	prefixes := DerivePrefixes([]diode.Entity{ipEntity("10.0.0.1/24")}, nil, nil, nil, nil, defaults, options, slog.Default())
 	require.Len(t, prefixes, 1)
 	site, ok := prefixes[0].(*diode.Prefix).Scope.(*diode.Site)
 	require.True(t, ok, "the site scopes the prefix")
@@ -163,7 +186,7 @@ func TestDerivePrefixes_SkipsZeroMaskAndV4Mapped(t *testing.T) {
 		// Sanity: a real network still derives.
 		ipEntity("10.0.0.1/24"),
 	}
-	prefixes := DerivePrefixes(entities, nil, nil, nil, &config.Defaults{}, &config.Options{}, slog.Default())
+	prefixes := DerivePrefixes(entities, nil, nil, nil, nil, &config.Defaults{}, &config.Options{}, slog.Default())
 	require.Len(t, prefixes, 1)
 	assert.Equal(t, "10.0.0.0/24", *prefixes[0].(*diode.Prefix).Prefix)
 }
@@ -176,7 +199,7 @@ func TestDerivePrefixes_NamelessPrefixVrfDropsWithoutPanic(t *testing.T) {
 	}
 	prefixes := DerivePrefixes(
 		[]diode.Entity{ipEntity("10.0.0.1/24")},
-		nil, nil, nil, defaults, &config.Options{}, slog.Default(),
+		nil, nil, nil, nil, defaults, &config.Options{}, slog.Default(),
 	)
 	require.Len(t, prefixes, 1)
 	assert.Nil(t, prefixes[0].(*diode.Prefix).Vrf)
@@ -198,7 +221,7 @@ func TestDerivePrefixes_AttachesVlanOnlyWhenUnanimous(t *testing.T) {
 
 	t.Run("unanimous", func(t *testing.T) {
 		ents := []diode.Entity{mk("10.0.0.1/24", ifA), mk("10.0.0.2/24", ifA)}
-		out := DerivePrefixes(ents, nil, map[int]*diode.VLAN{1: vlan10}, idx, nil, opts, slog.Default())
+		out := DerivePrefixes(ents, nil, nil, map[int]*diode.VLAN{1: vlan10}, idx, nil, opts, slog.Default())
 		require.Len(t, out, 1)
 		assert.Same(t, vlan10, out[0].(*diode.Prefix).Vlan)
 	})
@@ -206,14 +229,14 @@ func TestDerivePrefixes_AttachesVlanOnlyWhenUnanimous(t *testing.T) {
 	t.Run("conflicting", func(t *testing.T) {
 		// One network reached from two interfaces in different VLANs.
 		ents := []diode.Entity{mk("10.0.0.1/24", ifA), mk("10.0.0.2/24", ifB)}
-		out := DerivePrefixes(ents, nil, map[int]*diode.VLAN{1: vlan10, 2: vlan20}, idx, nil, opts, slog.Default())
+		out := DerivePrefixes(ents, nil, nil, map[int]*diode.VLAN{1: vlan10, 2: vlan20}, idx, nil, opts, slog.Default())
 		require.Len(t, out, 1)
 		assert.Nil(t, out[0].(*diode.Prefix).Vlan, "a contested VLAN must not be written")
 	})
 
 	t.Run("option off emits no vlan", func(t *testing.T) {
 		ents := []diode.Entity{mk("10.0.0.1/24", ifA)}
-		out := DerivePrefixes(ents, nil, map[int]*diode.VLAN{1: vlan10}, idx, nil, &config.Options{}, slog.Default())
+		out := DerivePrefixes(ents, nil, nil, map[int]*diode.VLAN{1: vlan10}, idx, nil, &config.Options{}, slog.Default())
 		require.Len(t, out, 1)
 		assert.Nil(t, out[0].(*diode.Prefix).Vlan)
 	})
@@ -222,7 +245,7 @@ func TestDerivePrefixes_AttachesVlanOnlyWhenUnanimous(t *testing.T) {
 		// One contributing address resolves, the other does not. Silence is
 		// required: a half-attributed prefix is indistinguishable from a bug.
 		ents := []diode.Entity{mk("10.0.0.1/24", ifA), mk("10.0.0.2/24", ifB)}
-		out := DerivePrefixes(ents, nil, map[int]*diode.VLAN{1: vlan10}, idx, nil, opts, slog.Default())
+		out := DerivePrefixes(ents, nil, nil, map[int]*diode.VLAN{1: vlan10}, idx, nil, opts, slog.Default())
 		require.Len(t, out, 1)
 		assert.Nil(t, out[0].(*diode.Prefix).Vlan)
 	})
@@ -256,7 +279,7 @@ func TestDerivePrefixes_WarnsOnlyWhenAVlanWasActuallyProposed(t *testing.T) {
 			mk("10.2.0.1/24", routedB),
 			mk("10.3.0.1/24", routedC),
 		}
-		out := DerivePrefixes(ents, nil, sviVlans, idx, nil, opts, newCapturingLogger(buf))
+		out := DerivePrefixes(ents, nil, nil, sviVlans, idx, nil, opts, newCapturingLogger(buf))
 		require.Len(t, out, 4)
 		assert.Same(t, vlan10, out[0].(*diode.Prefix).Vlan, "the SVI prefix still resolves")
 		for _, p := range out[1:] {
@@ -271,7 +294,7 @@ func TestDerivePrefixes_WarnsOnlyWhenAVlanWasActuallyProposed(t *testing.T) {
 		// One network reached from an SVI and from a routed interface: one
 		// proposer, one abstainer. Withheld, and worth saying so.
 		ents := []diode.Entity{mk("10.0.0.1/24", svi), mk("10.0.0.2/24", routedA)}
-		out := DerivePrefixes(ents, nil, sviVlans, idx, nil, opts, newCapturingLogger(buf))
+		out := DerivePrefixes(ents, nil, nil, sviVlans, idx, nil, opts, newCapturingLogger(buf))
 		require.Len(t, out, 1)
 		assert.Nil(t, out[0].(*diode.Prefix).Vlan)
 		assert.Contains(t, buf.String(), "contested or partial")
@@ -303,7 +326,7 @@ func TestDerivePrefixes_SkipsHostAndIPv6LinkLocal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			prefixes := DerivePrefixes(
 				[]diode.Entity{ipEntity(tc.addr)},
-				nil, nil, nil, &config.Defaults{}, &config.Options{}, slog.Default(),
+				nil, nil, nil, nil, &config.Defaults{}, &config.Options{}, slog.Default(),
 			)
 			assert.Empty(t, prefixes, "no prefix may be derived from %s", tc.addr)
 		})
@@ -329,7 +352,7 @@ func TestDerivePrefixes_KeepsOrdinaryNetworks(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			prefixes := DerivePrefixes(
 				[]diode.Entity{ipEntity(tc.addr)},
-				nil, nil, nil, &config.Defaults{}, &config.Options{}, slog.Default(),
+				nil, nil, nil, nil, &config.Defaults{}, &config.Options{}, slog.Default(),
 			)
 			require.Len(t, prefixes, 1)
 			assert.Equal(t, tc.want, *prefixes[0].(*diode.Prefix).Prefix)
@@ -345,7 +368,7 @@ func TestDerivePrefixes_SkippedAddressDoesNotDropSiblings(t *testing.T) {
 		ipEntity("2001:db8::1/64"),          //
 		ipEntity("fe80::42:acff:fe12:6/64"), // link-local → skipped
 	}
-	prefixes := DerivePrefixes(entities, nil, nil, nil, &config.Defaults{}, &config.Options{}, slog.Default())
+	prefixes := DerivePrefixes(entities, nil, nil, nil, nil, &config.Defaults{}, &config.Options{}, slog.Default())
 	require.Len(t, prefixes, 2)
 	got := make([]string, 0, 2)
 	for _, p := range prefixes {
@@ -370,7 +393,7 @@ func TestDerivePrefixes_EmitHostPrefixesOptsBackIn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			prefixes := DerivePrefixes(
 				[]diode.Entity{ipEntity(tc.addr)},
-				nil, nil, nil, &config.Defaults{}, opts, slog.Default(),
+				nil, nil, nil, nil, &config.Defaults{}, opts, slog.Default(),
 			)
 			require.Len(t, prefixes, 1)
 			assert.Equal(t, tc.want, *prefixes[0].(*diode.Prefix).Prefix)
@@ -395,7 +418,7 @@ func TestDerivePrefixes_EmitHostPrefixesDoesNotResurrectLinkLocal(t *testing.T) 
 		t.Run(addr, func(t *testing.T) {
 			prefixes := DerivePrefixes(
 				[]diode.Entity{ipEntity(addr)},
-				nil, nil, nil, &config.Defaults{}, opts, slog.Default(),
+				nil, nil, nil, nil, &config.Defaults{}, opts, slog.Default(),
 			)
 			assert.Empty(t, prefixes, "emit_host_prefixes must not resurrect %s", addr)
 		})
@@ -415,7 +438,7 @@ func TestDerivePrefixes_HostPrefixesStaySuppressedWithNilOptions(t *testing.T) {
 	// nil options must behave as the default (suppressed), not panic.
 	prefixes := DerivePrefixes(
 		[]diode.Entity{ipEntity("10.0.0.1/32"), ipEntity("172.24.0.101/24")},
-		nil, nil, nil, &config.Defaults{}, nil, slog.Default(),
+		nil, nil, nil, nil, &config.Defaults{}, nil, slog.Default(),
 	)
 	require.Len(t, prefixes, 1)
 	assert.Equal(t, "172.24.0.0/24", *prefixes[0].(*diode.Prefix).Prefix)
@@ -438,7 +461,7 @@ func TestDerivePrefixes_LinkLocalJudgedOnAddressNotMaskedNetwork(t *testing.T) {
 		t.Run(addr, func(t *testing.T) {
 			prefixes := DerivePrefixes(
 				[]diode.Entity{ipEntity(addr)},
-				nil, nil, nil, &config.Defaults{}, &config.Options{}, slog.Default(),
+				nil, nil, nil, nil, &config.Defaults{}, &config.Options{}, slog.Default(),
 			)
 			assert.Empty(t, prefixes,
 				"%s is link-local by address; no prefix may be derived at any mask", addr)
@@ -451,7 +474,7 @@ func TestDerivePrefixes_WideMaskIPv4LinkLocalStillDerived(t *testing.T) {
 	// is link-local to IsLinkLocalUnicast but stays in scope for emission.
 	prefixes := DerivePrefixes(
 		[]diode.Entity{ipEntity("169.254.10.5/16")},
-		nil, nil, nil, &config.Defaults{}, &config.Options{}, slog.Default(),
+		nil, nil, nil, nil, &config.Defaults{}, &config.Options{}, slog.Default(),
 	)
 	require.Len(t, prefixes, 1)
 	assert.Equal(t, "169.254.0.0/16", *prefixes[0].(*diode.Prefix).Prefix)
@@ -486,7 +509,7 @@ func TestDerivePrefixes_OneRdIsOneVrfWhateverTheNames(t *testing.T) {
 
 	ents := []diode.Entity{mk("10.0.0.1/24", svi), mk("10.0.0.2/24", routed)}
 	out := DerivePrefixes(
-		ents, byAddress, map[int]*diode.VLAN{1: vlan10}, idx, nil, opts, slog.Default(),
+		ents, byAddress, nil, map[int]*diode.VLAN{1: vlan10}, idx, nil, opts, slog.Default(),
 	)
 
 	require.Len(t, out, 1, "one rd is one VRF, so one prefix")
@@ -508,7 +531,7 @@ func TestDerivePrefixes_DifferentRdsStayApart(t *testing.T) {
 
 	out := DerivePrefixes(
 		[]diode.Entity{mk("10.0.0.1/24"), mk("10.0.0.2/24")},
-		byAddress, nil, nil, nil, &config.Options{}, slog.Default(),
+		byAddress, nil, nil, nil, nil, &config.Options{}, slog.Default(),
 	)
 
 	assert.Len(t, out, 2, "two rds are two VRFs, so two prefixes")
