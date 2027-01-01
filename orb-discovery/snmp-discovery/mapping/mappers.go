@@ -894,6 +894,65 @@ func resolveInterfaceName(source, ifDescr, ifName string) string {
 	}
 }
 
+// NamedOtherwise gives the ifIndexes of the interfaces that another read of the
+// device may name another way. One that comes up or goes away while the device is
+// read can have a row of ifDescr and none of ifName, or the other way round. Then
+// its name here is from the column it has. With the auto source the interfaces it
+// shares that name with count too: they go by their ifNames when each has one (see
+// nameRepeatedInterfaces). One that no longer shares its ifDescr, as the other has
+// no row of it, is not told: it had that name before the other came up. Where no
+// interface has both, the device lists some in one table and some in the other, and
+// every read names them alike.
+func NamedOtherwise(oids ObjectIDValueMap, source string) map[int]bool {
+	const another = "another"
+	both, out := false, map[int]bool{}
+	sharing, inPart := map[string][]int{}, map[string]bool{} // by the name in this read
+	for oid, value := range oids {
+		text := trimSNMPString(value.Value)
+		var other, name string // the oid of its row in the other column, and its name with one there
+		index, isDescr := strings.CutPrefix(oid, oidIfDescr)
+		if isDescr {
+			other, name = oidIfName+index, resolveInterfaceName(source, text, another)
+		} else {
+			var isName bool
+			if index, isName = strings.CutPrefix(oid, oidIfName); !isName {
+				continue
+			}
+			other, name = oidIfDescr+index, resolveInterfaceName(source, another, text)
+		}
+		row, has := oids[other]
+		both = both || has
+		ifIndex, err := strconv.Atoi(index)
+		if err != nil {
+			continue
+		}
+		switch {
+		case !has:
+			if name != text {
+				out[ifIndex] = true
+			}
+			sharing[text], inPart[text] = append(sharing[text], ifIndex), true
+		case isDescr:
+			here := resolveInterfaceName(source, text, trimSNMPString(row.Value))
+			sharing[here] = append(sharing[here], ifIndex)
+		}
+	}
+	if !both {
+		return nil
+	}
+	if source == config.InterfaceNameSourceIfDescr || source == config.InterfaceNameSourceIfName {
+		return out
+	}
+	for name := range inPart {
+		if len(sharing[name]) > 1 {
+			for _, ifIndex := range sharing[name] {
+				out[ifIndex] = true
+			}
+		}
+	}
+	return out
+}
+
 // NewInterfaceMapper creates a new InterfaceMapper. nameSource is one of
 // config.InterfaceNameSource{Auto,IfName,IfDescr}; an empty or unrecognized
 // value is normalized to "auto". This normalization is a silent defensive
@@ -1167,6 +1226,11 @@ func (m *InterfaceMapper) Map(values map[ObjectIDIndex]*ObjectIDValue, mappingEn
 		if interfaceType != "virtual" && (dottedParent(interfaceName) != "" || dottedParent(names.own()) != "") {
 			entityRegistry.markDisputedUnit(interfaceEntity)
 		}
+		if interfaceType != "virtual" && !m.canBeEthernet(interfaceName, snmpIfType) {
+			markIfIndex(&entityRegistry.notEthernet, getIndex(values))
+		}
+	} else {
+		markIfIndex(&entityRegistry.untyped, getIndex(values))
 	}
 
 	// Apply defaults if available

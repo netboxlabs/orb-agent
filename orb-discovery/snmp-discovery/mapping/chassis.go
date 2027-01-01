@@ -69,6 +69,7 @@ type ChassisInventory struct {
 	Members           []ChassisMember
 	DroppedIDs        map[int]struct{}
 	DroppedEntIndexes map[string]int // entPhysicalIndex -> dropped member id
+	Vacant            map[int]bool   // the positions of the rows without a serial number
 }
 
 // IsStack reports whether the inventory should trigger VC emission.
@@ -136,18 +137,20 @@ func extractInventory(oids ObjectIDValueMap, logger *slog.Logger) ChassisInvento
 	}
 
 	members := make([]ChassisMember, 0, len(candidates))
+	vacant := map[int]bool{}
 	for _, idx := range candidates {
 		contained := trimSNMPString(oids[oidEntPhysicalContainedIn+idx].Value)
 		if contained != "0" && !isStackContainerParent(oids, contained) {
 			continue
 		}
 		serial := trimSNMPString(oids[oidEntPhysicalSerialNum+idx].Value)
+		parentRel, _ := strconv.Atoi(trimSNMPString(oids[oidEntPhysicalParentRel+idx].Value))
 		if serial == "" {
 			logger.Warn("chassis row dropped: empty serial",
 				"entPhysicalIndex", idx)
+			vacant[parentRel] = true
 			continue
 		}
-		parentRel, _ := strconv.Atoi(trimSNMPString(oids[oidEntPhysicalParentRel+idx].Value))
 		members = append(members, ChassisMember{
 			EntPhysicalIndex: idx,
 			Serial:           serial,
@@ -232,6 +235,7 @@ func extractInventory(oids ObjectIDValueMap, logger *slog.Logger) ChassisInvento
 		Members:           sortByID(members),
 		DroppedIDs:        dropped,
 		DroppedEntIndexes: droppedEnts,
+		Vacant:            vacant,
 	}
 }
 

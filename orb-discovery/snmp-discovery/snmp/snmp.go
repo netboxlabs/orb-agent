@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"reflect"
 	"regexp"
 	"slices"
@@ -108,6 +109,11 @@ type Host struct {
 	authentication *config.Authentication
 	logger         *slog.Logger
 	ClientFactory  ClientFactory
+	inPart         []string
+	repeated       []string
+	first          string // the object Walk reads first and last, if any
+	firstWas       string // its value at first
+	changed        error
 }
 
 // NewHost creates a new Host. logger names the target: Walk's lines and its
@@ -124,10 +130,69 @@ func NewHost(host string, port uint16, retries int, timeout time.Duration, authe
 	}
 }
 
-// Walk walks the SNMP host
-func (s *Host) Walk(ctx context.Context, objectIDs map[string]int) (mapping.ObjectIDValueMap, error) {
-	s.logger.Info("scanning")
+// InPart gives the tables an SNMP error ended before Walk had every row, when
+// it walked them under WithEveryRow.
+func (s *Host) InPart() []string { return s.inPart }
 
+// Repeated gives the tables Walk ended at a repeated OID.
+func (s *Host) Repeated() []string { return s.repeated }
+
+// Changed tells when the first object Walk read, under WithEveryRow, was not the
+// same at the end of that Walk, or of the last WalkAgain, or could not be read
+// then: another device may have answered. A later Walk that names no first
+// object does not change it.
+func (s *Host) Changed() error { return s.changed }
+
+// Walk walks the SNMP host. It reads the tables in no order, except that those
+// of first come ahead of the others. Under WithEveryRow it ends by reading the
+// very first of those, a single object, once more (see Changed), if objectIDs
+// has it.
+func (s *Host) Walk(ctx context.Context, objectIDs map[string]int, first ...string) (mapping.ObjectIDValueMap, error) {
+	s.logger.Info("scanning")
+	order := make([]string, 0, len(objectIDs))
+	for _, objectID := range first {
+		if _, asked := objectIDs[objectID]; asked {
+			order = append(order, objectID)
+		}
+	}
+	for objectID := range objectIDs {
+		if !slices.Contains(first, objectID) {
+			order = append(order, objectID)
+		}
+	}
+	again := ""
+	if EveryRow(ctx) && len(first) > 0 && len(order) > 0 && order[0] == first[0] {
+		s.first = first[0]
+		again = s.first
+	}
+	return s.walk(ctx, objectIDs, order, again, ErrWalkTruncated, ErrWalkRepeated, ErrWalkErrored)
+}
+
+// WalkAgain reads one table of a Walk again, for a caller that compares the
+// rows. It keeps what Walk keeps, since an agent can end the table there every
+// time, but an SNMP error, under WithEveryRow, fails it. It ends as Walk does,
+// since it is a session of its own, which another device may answer.
+func (s *Host) WalkAgain(ctx context.Context, objectID string, identifierSize int) (mapping.ObjectIDValueMap, error) {
+	return s.walk(WithEveryRow(ctx), map[string]int{objectID: identifierSize}, []string{objectID}, s.first, ErrWalkTruncated, ErrWalkRepeated)
+}
+
+// WalkComplete walks like Walk, but a table that ended short (the row cap, a
+// repeated OID, an SNMP error) and a value it cannot map are an error too: the
+// caller needs every row or none. It reads the tables in the order of their
+// object IDs, so the caller knows which one it read last. Of those before it,
+// the last one with rows must still have some at the end.
+func (s *Host) WalkComplete(ctx context.Context, objectIDs map[string]int) (mapping.ObjectIDValueMap, error) {
+	return s.walk(WithEveryRow(ctx), objectIDs, slices.Sorted(maps.Keys(objectIDs)), "")
+}
+
+// walk walks every table of objectIDs, in the given order. A table that one of
+// keep ended is kept with a warning, and so is one with a value it cannot map;
+// any other error fails the walk. Without keep the caller needs every row (see
+// WalkComplete). It ends by reading the object Walk read first again, if the
+// caller names it (see Changed).
+func (s *Host) walk(ctx context.Context, objectIDs map[string]int, order []string, again string, keep ...error) (mapping.ObjectIDValueMap, error) {
+	keepShort := len(keep) > 0
+	endedAt := func(err, end error) bool { return errors.Is(err, end) && slices.Contains(keep, end) }
 	snmpClient, err := s.ClientFactory(s.address, s.port, s.retries, s.timeout, s.authentication, s.logger)
 	if err != nil {
 		return nil, err
@@ -151,38 +216,93 @@ func (s *Host) Walk(ctx context.Context, objectIDs map[string]int) (mapping.Obje
 	// than SNMP, and a device missing the tables it lost is not a
 	// discovered device.
 	output := make(mapping.ObjectIDValueMap)
-	for objectID, identifierSize := range objectIDs {
+	var before, last string // the last two tables that had a row
+	for _, objectID := range order {
 		if err := ctx.Err(); err != nil {
 			// The policy stopped waiting: no further table is started.
 			return nil, err
 		}
-		pdu, err := snmpClient.Walk(ctx, objectID, identifierSize)
+		pdu, err := snmpClient.Walk(ctx, objectID, objectIDs[objectID])
 		switch {
-		case err == nil:
-		case ctx.Err() != nil:
+		case err != nil && ctx.Err() != nil:
 			// The policy's timeout ended the walk: nothing more is owed to
 			// this target, and the runner has stopped waiting for it.
 			return nil, err
-		case errors.Is(err, ErrWalkTruncated):
+		case err == nil:
+		case endedAt(err, ErrWalkTruncated):
 			s.logger.Warn("table walk truncated at the row cap; keeping what was collected", "object_id", objectID, "rows", len(pdu))
-		case errors.Is(err, ErrWalkRepeated):
+		case endedAt(err, ErrWalkRepeated):
 			s.logger.Warn("table walk ended at a repeated OID; keeping what was collected", "object_id", objectID, "rows", len(pdu))
+			s.repeated = append(s.repeated, objectID)
+		case endedAt(err, ErrWalkErrored):
+			s.logger.Warn("table walk ended at an SNMP error; keeping what was collected", "object_id", objectID, "rows", len(pdu), "error", err)
+			s.inPart = append(s.inPart, objectID)
 		default:
 			s.logger.Warn("error walking object ID", "object_id", objectID, "error", err)
 			return nil, err
+		}
+		if len(pdu) > 0 {
+			before, last = last, objectID
 		}
 		for k, value := range pdu {
 			s.logger.Debug("mapping PDU", "object_id", k, "value", value, "value_type", reflect.TypeOf(value.Value))
 			value, err := MapPDU(value)
 			if err != nil {
 				s.logger.Warn("error mapping PDU", "object_id", k, "error", err)
+				if !keepShort {
+					return nil, err
+				}
 				continue
 			}
 			output[k] = value
 			s.logger.Debug("mapped PDU", "object_id", k, "value", value)
 		}
+		if objectID == again {
+			s.firstWas = output[objectID].Value
+		}
+	}
+	if again != "" {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		pdu, err := snmpClient.Walk(ctx, again, objectIDs[again])
+		if err != nil && ctx.Err() != nil {
+			return nil, err
+		}
+		// Every table is read by now, so it fails none.
+		s.changed = changedFrom(s.firstWas, again, pdu, err)
+	}
+	if keepShort || before == "" {
+		return output, nil
+	}
+	// A MIB can leave the agent during the walk, with the process that serves
+	// it: its tables then have no rows, and no request sees an error.
+	rows, err := snmpClient.Walk(WithMaxRows(ctx, 1, before), before, 1)
+	if len(rows) == 0 {
+		if err == nil {
+			err = fmt.Errorf("%s has no rows left at the end of the walk", before)
+		}
+		s.logger.Warn("error walking object ID", "object_id", before, "error", err)
+		return nil, err
 	}
 	return output, nil
+}
+
+// changedFrom compares an object read again with the value it gave before.
+func changedFrom(was, objectID string, again map[string]PDU, err error) error {
+	if err != nil {
+		return err
+	}
+	var is mapping.Value
+	if pdu, ok := again[objectID]; ok {
+		if is, err = MapPDU(pdu); err != nil {
+			return err
+		}
+	}
+	if is.Value != was {
+		return fmt.Errorf("another device answered: %s is %q after %q", objectID, is.Value, was)
+	}
+	return nil
 }
 
 // MapPDU maps a PDU to a mapping.Value
@@ -276,8 +396,78 @@ func (c *Client) Walk(ctx context.Context, objectIDs string, identifierSize int)
 		case <-stop:
 		}
 	}()
-	rows, err := collectWalk(ctx, func(fn gosnmp.WalkFunc) error { return c.GoSNMP.Walk(objectIDs, fn) }, identifierSize)
+	walk := c.GoSNMP.Walk
+	if EveryRow(ctx) {
+		walk = c.walkEveryRow
+	}
+	rows, err := collectWalk(ctx, objectIDs, func(fn gosnmp.WalkFunc) error { return walk(objectIDs, fn) }, identifierSize)
 	return rows, c.redactError(err)
+}
+
+type everyRowKey struct{}
+
+// WithEveryRow makes the walks under the returned context tell the end of a
+// table from an error of the agent. gosnmp ends a table, without an error, at
+// an SNMP error status or an answer that gives no value too, as an agent sends
+// when the process that serves the table is slow or gone. Under this context a
+// request answered with a status is sent again, up to the retries, and a table
+// that still ends there is ended with ErrWalkErrored.
+func WithEveryRow(ctx context.Context) context.Context {
+	return context.WithValue(ctx, everyRowKey{}, true)
+}
+
+// EveryRow reports whether ctx is one WithEveryRow returned, or made from one.
+func EveryRow(ctx context.Context) bool { return ctx.Value(everyRowKey{}) != nil }
+
+// walkEveryRow is gosnmp's Walk under WithEveryRow. A table that ends right
+// after a status is ended by it: the process that serves the table may have
+// left the agent. noSuchName is how an SNMPv1 agent ends its MIB. Under a later
+// version it is an error, but a proxy may pass on that of such an agent (RFC 3584),
+// so it ends the table when it comes every time.
+func (c *Client) walkEveryRow(root string, fn gosnmp.WalkFunc) error {
+	root = "." + strings.TrimPrefix(root, ".")
+	ask, oid := c.GetNext, root
+	var status error // what the agent answered with since the last row
+	for first := true; ; first = false {
+		reply, err := ask([]string{oid})
+		end := status // what a noSuchName that stays ends the table with
+		for sent := 0; err == nil && reply.Error != gosnmp.NoError; sent++ {
+			noName, last := reply.Error == gosnmp.NoSuchName, sent == c.Retries
+			if noName && (last || c.Version == gosnmp.Version1) {
+				return end
+			}
+			status = fmt.Errorf("%w: %s", ErrWalkErrored, reply.Error)
+			if last {
+				return status
+			}
+			if !noName {
+				end = status
+			}
+			reply, err = ask([]string{oid})
+		}
+		switch {
+		case err != nil:
+			return err
+		case reply.PDUType != gosnmp.GetResponse || len(reply.Variables) == 0:
+			return fmt.Errorf("%w: a %s with %d values", ErrWalkErrored, reply.PDUType, len(reply.Variables))
+		}
+		pdu := reply.Variables[0]
+		switch {
+		case pdu.Type == gosnmp.EndOfMibView || pdu.Type == gosnmp.NoSuchObject || pdu.Type == gosnmp.NoSuchInstance:
+			return status
+		case strings.HasPrefix(pdu.Name, root+"."):
+			if err := fn(pdu); err != nil {
+				return err
+			}
+			oid, status = pdu.Name, nil
+		case pdu.Name == root:
+			return fn(pdu)
+		case first:
+			ask = c.Get // the root may be one object rather than a table
+		default:
+			return status
+		}
+	}
 }
 
 // redactError removes the community from an error before it leaves the client.
@@ -323,22 +513,62 @@ var ErrWalkRepeated = errors.New("walk repeated an OID")
 // OID.
 var ErrWalkTruncated = errors.New("walk truncated at the row cap")
 
+// ErrWalkErrored is returned with the rows collected when a walk under
+// WithEveryRow ended at an error the agent answered with.
+var ErrWalkErrored = errors.New("walk ended at an SNMP error")
+
 // maxWalkRows bounds one table. Far past any real table, the largest
 // forwarding tables included, and small enough that a runaway agent costs
 // tens of megabytes rather than the process.
 const maxWalkRows = 500_000
 
+// ErrWalkCapped is ErrWalkTruncated for a table that hit the row cap a
+// caller set in the walk's context (WithMaxRows), not the walk's own.
+var ErrWalkCapped = fmt.Errorf("%w a caller set", ErrWalkTruncated)
+
+// maxRowsKey carries a caller's lower row cap in a walk's context.
+type maxRowsKey struct{}
+
+// maxRowsCap is a caller's row cap and the object ID it bounds.
+type maxRowsCap struct {
+	n     int
+	under string
+}
+
+// WithMaxRows returns ctx with a row cap for each table a walk under it reads
+// at or below the object ID under: such a table ends at n rows, as at the
+// walk's own cap, and the walk reports ErrWalkCapped. Other tables keep the
+// walk's own cap, and a cap that is not below it changes nothing.
+func WithMaxRows(ctx context.Context, n int, under string) context.Context {
+	return context.WithValue(ctx, maxRowsKey{}, maxRowsCap{n: n, under: strings.TrimSuffix(under, ".")})
+}
+
+// MaxRows is the most rows a walk under ctx reads of the table at objectID.
+// A Walker stops a table there, and reports ErrWalkCapped when the cap is
+// lower than the walk's own, ErrWalkTruncated otherwise.
+func MaxRows(ctx context.Context, objectID string) int {
+	c, ok := ctx.Value(maxRowsKey{}).(maxRowsCap)
+	if ok && c.n > 0 && c.n < maxWalkRows && (objectID == c.under || strings.HasPrefix(objectID, c.under+".")) {
+		return c.n
+	}
+	return maxWalkRows
+}
+
 // collectWalk gathers the rows a walk delivers, keyed by OID, and ends the
 // walk once ctx ends, so the policy's timeout bounds the walk in time as the
-// row cap bounds it in size. The ordering
+// row cap (MaxRows) bounds it in size. The ordering
 // check gosnmp applies by default is off on every client, since an agent that
 // returns a table out of index order is a quirk no operator can correct and
 // the check cost the whole target; without it, the one way a walk can loop is
 // an agent delivering an OID it already delivered, and that ends the table
-// with the rows collected before it. Any other error the walk reports fails
-// the table.
-func collectWalk(ctx context.Context, walk func(fn gosnmp.WalkFunc) error, identifierSize int) (map[string]PDU, error) {
+// with the rows collected before it, as an SNMP error does under WithEveryRow.
+// Any other error the walk reports fails the table.
+func collectWalk(ctx context.Context, objectID string, walk func(fn gosnmp.WalkFunc) error, identifierSize int) (map[string]PDU, error) {
 	output := make(map[string]PDU)
+	maxRows, atCap := MaxRows(ctx, objectID), ErrWalkTruncated
+	if maxRows < maxWalkRows {
+		atCap = ErrWalkCapped
+	}
 	err := walk(func(pdu gosnmp.SnmpPDU) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -346,8 +576,8 @@ func collectWalk(ctx context.Context, walk func(fn gosnmp.WalkFunc) error, ident
 		if _, seen := output[pdu.Name]; seen {
 			return ErrWalkRepeated
 		}
-		if len(output) >= maxWalkRows {
-			return ErrWalkTruncated
+		if len(output) >= maxRows {
+			return atCap
 		}
 		output[pdu.Name] = PDU{
 			Name:           pdu.Name,
@@ -364,7 +594,7 @@ func collectWalk(ctx context.Context, walk func(fn gosnmp.WalkFunc) error, ident
 	switch {
 	case err == nil:
 		return output, nil
-	case errors.Is(err, ErrWalkRepeated), errors.Is(err, ErrWalkTruncated):
+	case errors.Is(err, ErrWalkRepeated), errors.Is(err, ErrWalkTruncated), errors.Is(err, ErrWalkErrored):
 		return output, err
 	}
 	return nil, err

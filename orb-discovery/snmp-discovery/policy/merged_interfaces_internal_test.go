@@ -44,7 +44,7 @@ policies:
         - host: 192.0.2.7
 `, agent, &recordingClient{}, slogText(&logs))
 
-	_, _, err := r.queryTarget(context.Background(), 0, config.Target{Host: "192.0.2.7", Port: 161})
+	_, _, _, err := r.queryTarget(context.Background(), 0, config.Target{Host: "192.0.2.7", Port: 161})
 	require.NoError(t, err)
 	assert.Contains(t, logs.String(), "NetBox merges them into one")
 	assert.Contains(t, logs.String(), "device=sw1")
@@ -94,7 +94,7 @@ policies:
         - host: 192.0.2.7
 `, agent, &recordingClient{}, slogText(&logs))
 
-	entities, _, err := r.queryTarget(context.Background(), 0, config.Target{Host: "192.0.2.7", Port: 161})
+	entities, _, _, err := r.queryTarget(context.Background(), 0, config.Target{Host: "192.0.2.7", Port: 161})
 	require.NoError(t, err)
 	devices := map[string]bool{}
 	for _, e := range entities {

@@ -35,9 +35,9 @@ func Slug(s string) string {
 	return strings.Trim(slugCollapse.ReplaceAllString(s, "-"), "-_")
 }
 
-// trim strips what Python's str.strip does, which Diode applies to text: Go's
+// Trim strips what Python's str.strip does, which Diode applies to text: Go's
 // whitespace set leaves out \x1c-\x1f.
-func trim(s string) string {
+func Trim(s string) string {
 	return strings.TrimFunc(s, func(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f })
 }
 
@@ -52,8 +52,8 @@ func sameName(a, b string) bool {
 // names resolve to one tenant but the name, group, description, comments or
 // tags differ, or "" when Diode can merge them.
 func tenantConflict(a, b TenantParameters) string {
-	nameA, nameB := trim(a.Name), trim(b.Name)
-	groupA, groupB := trim(a.Group), trim(b.Group)
+	nameA, nameB := Trim(a.Name), Trim(b.Name)
+	groupA, groupB := Trim(a.Group), Trim(b.Group)
 	switch {
 	case nameA == "" || nameB == "":
 		return ""
@@ -72,13 +72,13 @@ func tenantConflict(a, b TenantParameters) string {
 // differ reports whether two optional values are both set and disagree once
 // trimmed. A blank value is set: Diode trims it to empty, which still clashes.
 func differ(a, b string) bool {
-	return a != "" && b != "" && trim(a) != trim(b)
+	return a != "" && b != "" && Trim(a) != Trim(b)
 }
 
 func trimmed(values []string) []string {
 	out := make([]string, len(values))
 	for i, v := range values {
-		out[i] = trim(v)
+		out[i] = Trim(v)
 	}
 	return out
 }
@@ -127,16 +127,16 @@ func (d *Defaults) ValidateVrfTenants() error {
 	}
 	copies = kept
 	for _, c := range copies {
-		if c.mapped && !c.tenant.isZero() && trim(c.tenant.Name) == "" {
+		if c.mapped && !c.tenant.isZero() && Trim(c.tenant.Name) == "" {
 			return fmt.Errorf("%s has no name; a tenant is matched by its name", c.path)
 		}
 		if c.vrf == nil || c.tenant.isZero() {
 			continue
 		}
-		if trim(c.tenant.Name) == "" {
+		if Trim(c.tenant.Name) == "" {
 			return fmt.Errorf("%s has no name; a tenant is matched by its name", c.path)
 		}
-		if trim(c.vrf.Name) == "" {
+		if Trim(c.vrf.Name) == "" {
 			return fmt.Errorf("%s sets a tenant but no VRF name, so the VRF would be dropped",
 				strings.TrimSuffix(c.path, ".tenant"))
 		}

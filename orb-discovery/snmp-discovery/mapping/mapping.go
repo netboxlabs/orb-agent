@@ -87,6 +87,10 @@ type EntityRegistry struct {
 	// rateTypes holds the interfaces typed by the Ethernet rate, with that
 	// type; see resolveInterfaceType.
 	rateTypes map[*diode.Interface]string
+
+	// notEthernet and untyped are what ObjectIDMapper.NotEthernet and
+	// ObjectIDMapper.Untyped give.
+	notEthernet, untyped map[int]bool
 }
 
 // NewEntityRegistry creates a new EntityRegistry
@@ -148,6 +152,18 @@ func (r *EntityRegistry) recordRateType(iface *diode.Interface, typ string) {
 		r.rateTypes = make(map[*diode.Interface]string)
 	}
 	r.rateTypes[iface] = typ
+}
+
+// markIfIndex adds the ifIndex of an interface to set.
+func markIfIndex(set *map[int]bool, index ObjectIDIndex) {
+	ifIndex, err := strconv.Atoi(string(index))
+	if err != nil {
+		return
+	}
+	if *set == nil {
+		*set = map[int]bool{}
+	}
+	(*set)[ifIndex] = true
 }
 
 // IsInterfaceVerified reports whether the given Interface was marked
@@ -505,6 +521,15 @@ func (m *ObjectIDMapper) SetContext(ctx context.Context) {
 func (m *ObjectIDMapper) RateTypes() map[*diode.Interface]string {
 	return m.registry.rateTypes
 }
+
+// NotEthernet returns the ifIndexes of the interfaces, virtual ones aside, that are no
+// Ethernet ports by their ifType or by a pattern (see canBeEthernet). LLDP does not run
+// on them, though they can be sent with a type that ports have, such as "other".
+func (m *ObjectIDMapper) NotEthernet() map[int]bool { return m.registry.notEthernet }
+
+// Untyped returns the ifIndexes of the interfaces that gave no ifType. They can be ports or
+// not: their type is the policy's default.
+func (m *ObjectIDMapper) Untyped() map[int]bool { return m.registry.untyped }
 
 // InterfacesByIfIndex returns a map keyed by *diode.Interface entity
 // pointer with the ifIndex the registry recorded for it. Used by

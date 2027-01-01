@@ -2,6 +2,10 @@ package mapping
 
 import (
 	"log/slog"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/netboxlabs/diode-sdk-go/diode"
@@ -321,4 +325,147 @@ func TestRouteInterface_AliasTablePathPrecedesEmptyName(t *testing.T) {
 	ifIndexByIface[ifaceEmpty] = 10201
 	got = routeInterface(ifaceEmpty, ifIndexByIface, router, inv, memberByID, logger)
 	assert.Equal(t, 2, got, "alias-table should route empty-name iface to member 2")
+}
+
+// Each port is on the member its row of entAliasMappingTable or its name gives,
+// and on the stack's own device when neither does. Only then can its name begin
+// with the number of a member it is not on.
+func TestStackPlacesFrom(t *testing.T) {
+	const alias, ifIndex = ".1.3.6.1.2.1.47.1.3.2.1.2.", ".1.3.6.1.2.1.2.2.1.1."
+	mapped := map[string]string{"FiftyGigE1/1/0/1": "1", "FiftyGigE2/1/0/1": "1000", "mgmt": "1000", "FiftyGigE2/1/0/9": "0"} // the chassis its row leads to
+	stack := fixtureCisco3850TwoMemberStack()
+	alone := fixtureCisco3850TwoMemberStack()
+	maps.DeleteFunc(alone, func(oid string, _ Value) bool { return strings.HasSuffix(oid, ".1000") })
+	firstOut := fixtureCisco3850TwoMemberStack()
+	maps.DeleteFunc(firstOut, func(oid string, _ Value) bool {
+		return strings.HasPrefix(oid, ".1.3.6.1.2.1.47.") && strings.HasSuffix(oid, ".1")
+	})
+	blank := fixtureCisco3850TwoMemberStack() // a row for the second, which is not there
+	blank[oidEntPhysicalSerialNum+"1000"] = Value{Value: " "}
+	inside := maps.Clone(blank) // a chassis in the first one, which is no member
+	inside[oidEntPhysicalContainedIn+"1000"] = Value{Value: "1"}
+	oneSerial := fixtureCisco3850TwoMemberStack() // which drops the second row, that the table still leads to
+	oneSerial[oidEntPhysicalSerialNum+"1000"] = oneSerial[oidEntPhysicalSerialNum+"1"]
+	noChassis := ObjectIDValueMap{".1.3.6.1.2.1.1.5.0": {Value: "sw"}}
+
+	names := []string{
+		"FiftyGigE1/1/0/1", "FiftyGigE2/1/0/1", "mgmt", "Gi1/0/1", "Gi2/0/1", // a row, or a name that gives a member
+		"FiftyGigE2/1/0/2", "FiftyGigE2/1/0/9", "10GE2/0/1", "2/A1", "ge.2/1", "2:5", "Port 2:6/1", // the number of the second
+		"FiftyGigE1/1/0/2", "FiftyGigE19/1/0/1", "FiftyGigE0/1", "Gi3/0/1", "FiftyGigE3/1/0/1", "3:5", "Port 2", "Port: 2", "Null0", "1/2/2", "1:5", "x/2/1", "",
+	}
+	second, none := names[5:12], []string{"FiftyGigE19/1/0/1", "Gi3/0/1", "FiftyGigE3/1/0/1", "3:5"} // of the second member, and of no member
+	first := StackMember{1, true, "FCW2147L0K3"}
+	both := map[string]StackMember{"3850-stack": first, "3850-stack-2": {2, false, "FCW2147L0K4"}}
+	firsts, seconds := []string{"FiftyGigE1/1/0/1", "Gi1/0/1", "FiftyGigE1/1/0/2", "1/2/2", "1:5"}, append([]string{"FiftyGigE2/1/0/1", "Gi2/0/1"}, second...)
+	without := func(placed ...string) []string {
+		return slices.DeleteFunc(slices.Clone(names), func(n string) bool { return slices.Contains(placed, n) })
+	}
+	for name, tc := range map[string]struct {
+		oids     ObjectIDValueMap
+		rows     bool // of entAliasMappingTable
+		members  map[string]StackMember
+		unplaced []string
+		tells    map[Unplaced][]string // those of unplaced whose names tell of another member
+	}{
+		"a stack that maps some of its ports": {stack, true, both, without(append(slices.Clone(names[:5]), "1/2/2")...), map[Unplaced][]string{Astray: second, Absent: none}},
+		"a stack that maps none":              {stack, false, both, without("Gi1/0/1", "Gi2/0/1", "1/2/2"), map[Unplaced][]string{Absent: none}},
+		"a stack without its first member": {
+			firstOut, true,
+			map[string]StackMember{"3850-stack": {2, true, "FCW2147L0K4"}},
+			without("FiftyGigE2/1/0/1", "mgmt", "Gi2/0/1"),
+			map[Unplaced][]string{Absent: slices.Concat(none, firsts)},
+		},
+		"a device of one chassis": {
+			alone, true,
+			map[string]StackMember{"3850-stack": first},
+			without("FiftyGigE1/1/0/1", "Gi1/0/1", "1/2/2"),
+			map[Unplaced][]string{Absent: slices.Concat(none, seconds)},
+		},
+		"a device of one chassis that maps no port": {
+			alone, false,
+			map[string]StackMember{"3850-stack": first},
+			without("Gi1/0/1", "1/2/2"),
+			map[Unplaced][]string{Unlisted: slices.Concat(none, seconds)},
+		},
+		"a device of one chassis that maps no port, with a row for another": {
+			blank, false,
+			map[string]StackMember{"3850-stack": first},
+			without("Gi1/0/1", "1/2/2"),
+			map[Unplaced][]string{Absent: seconds, Unlisted: none},
+		},
+		"a device of one chassis that maps no port, with another inside it": {
+			inside, false,
+			map[string]StackMember{"3850-stack": first},
+			without("Gi1/0/1", "1/2/2"),
+			map[Unplaced][]string{Unlisted: slices.Concat(none, seconds)},
+		},
+		"a stack that gives one serial number twice": {
+			oneSerial, true,
+			map[string]StackMember{"3850-stack": first},
+			without("FiftyGigE1/1/0/1", "Gi1/0/1", "1/2/2"),
+			map[Unplaced][]string{Absent: slices.Concat(none, seconds)},
+		},
+		"a device that lists no chassis": {noChassis, false, map[string]StackMember{}, names, map[Unplaced][]string{Unlisted: slices.Concat(none, firsts, seconds)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			oids := maps.Clone(tc.oids)
+			master := &diode.Device{Name: strPtr("3850-stack")}
+			entities := []diode.Entity{master}
+			ifIndexByIface := map[*diode.Interface]int{}
+			for i, name := range names {
+				iface := &diode.Interface{Name: strPtr(name), Device: master}
+				ifIndexByIface[iface] = i + 1
+				entities = append(entities, iface)
+				if chassis, has := mapped[name]; has && tc.rows {
+					entity := strconv.Itoa(2000 + i)
+					oids[oidEntPhysicalContainedIn+entity] = Value{Value: chassis}
+					oids[alias+entity+".0"] = Value{Value: ifIndex + strconv.Itoa(i+1)}
+				}
+			}
+			entities = TranslateAsStack(entities, oids, ifIndexByIface, nil, "", ModelNotPinned, slog.New(slog.DiscardHandler))
+
+			places := StackPlacesFrom(entities, oids, ifIndexByIface)
+			members := map[string]StackMember{}
+			for device, member := range places.Members {
+				members[*device.Name] = member
+			}
+			assert.Equal(t, tc.members, members)
+			unplaced := map[string]Unplaced{}
+			for _, name := range tc.unplaced {
+				unplaced[name] = Untold
+			}
+			for why, names := range tc.tells {
+				for _, name := range names {
+					unplaced[name] = why
+				}
+			}
+			assert.Equal(t, unplaced, places.Unplaced)
+			for iface := range ifIndexByIface {
+				assert.Equal(t, unplaced[iface.GetName()] == 0, places.Placed[iface.GetName()], "%q", iface.GetName())
+				if places.Unplaced[iface.GetName()] != 0 {
+					assert.Same(t, master, iface.Device, "%q", iface.GetName())
+				}
+			}
+		})
+	}
+}
+
+// Of two interfaces with one name, the table can put one on a member and leave
+// the other on the stack's own device.
+func TestStackPlacesFromTwoPortsOfOneName(t *testing.T) {
+	oids := fixtureCisco3850TwoMemberStack()
+	oids[oidEntPhysicalContainedIn+"2000"] = Value{Value: "1000"}
+	oids[".1.3.6.1.2.1.47.1.3.2.1.2.2000.0"] = Value{Value: ".1.3.6.1.2.1.2.2.1.1.1"}
+	master := &diode.Device{Name: strPtr("3850-stack")}
+	mapped, other := &diode.Interface{Name: strPtr("mgmt"), Device: master}, &diode.Interface{Name: strPtr("mgmt"), Device: master}
+	ifIndexByIface := map[*diode.Interface]int{mapped: 1, other: 2}
+	entities := TranslateAsStack([]diode.Entity{master, mapped, other}, oids, ifIndexByIface, nil, "", ModelNotPinned, slog.New(slog.DiscardHandler))
+
+	assert.Equal(t, "3850-stack-2", *mapped.Device.Name)
+	assert.Same(t, master, other.Device)
+	for range 20 { // in whatever order it takes them
+		places := StackPlacesFrom(entities, oids, ifIndexByIface)
+		assert.Equal(t, map[string]Unplaced{"mgmt": Untold}, places.Unplaced)
+		assert.Equal(t, map[string]bool{"mgmt": true}, places.Placed)
+	}
 }

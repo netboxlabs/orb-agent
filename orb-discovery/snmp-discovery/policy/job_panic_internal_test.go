@@ -507,7 +507,7 @@ func TestLateWalkPanicIsLogged(t *testing.T) {
 
 			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 			defer cancel()
-			_, _, err := r.queryTarget(ctx, 0, config.Target{Host: "192.0.2.1", Port: 161})
+			_, _, _, err := r.queryTarget(ctx, 0, config.Target{Host: "192.0.2.1", Port: 161})
 			require.ErrorIs(t, err, context.DeadlineExceeded)
 			close(release)
 

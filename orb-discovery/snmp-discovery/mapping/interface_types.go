@@ -2,6 +2,7 @@ package mapping
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -312,6 +313,56 @@ func isEthernetInterfaceType(ifType string) bool {
 		ifType == "69" || // fastEtherFX
 		ifType == "117" || // gigabitEthernet
 		ifType == "233" // aviciOpticalEther
+}
+
+// PortLayers gives the ifIndexes of the interfaces that are a layer of an Ethernet port, such
+// as the one that carries MPLS on it: they have the ifName of an interface whose ifType is an
+// Ethernet one, and another ifType. A cable ends on that port and not on them, whatever type
+// a pattern gives them.
+func PortLayers(oids ObjectIDValueMap) map[int]bool {
+	ports, others := map[string]bool{}, map[string][]int{} // by ifName
+	for oid, value := range oids {
+		index, isName := strings.CutPrefix(oid, oidIfName)
+		if !isName {
+			continue
+		}
+		name, ifType := trimSNMPString(value.Value), oids[oidIfType+index].Value
+		if name == "" || ifType == "" {
+			continue
+		}
+		if isEthernetInterfaceType(ifType) {
+			ports[name] = true
+		} else if ifIndex, err := strconv.Atoi(index); err == nil {
+			others[name] = append(others[name], ifIndex)
+		}
+	}
+	layers := map[int]bool{}
+	for name := range ports {
+		for _, ifIndex := range others[name] {
+			layers[ifIndex] = true
+		}
+	}
+	return layers
+}
+
+// ifTypeOther is IANAifType other(1), none of the types the device could give.
+const ifTypeOther = "1"
+
+// canBeEthernet reports whether an interface is an Ethernet port by its ifType or by a
+// pattern: one of the user's, or a built-in one where the ifType says nothing. Those read
+// how a name starts, and the layers of a port can be named after the port.
+func (m *InterfaceMapper) canBeEthernet(name, ifType string) bool {
+	if isEthernetInterfaceType(ifType) {
+		return true
+	}
+	if m.patternMatcher == nil {
+		return false
+	}
+	patterns := m.patternMatcher.userPatterns(m.userPatternCount)
+	if ifType == ifTypeOther {
+		patterns = m.patternMatcher.compiledPatterns
+	}
+	return m.patternMatcher.findBestMatch(name, patterns) != ""
 }
 
 // ethernetTypeForMbps returns the NetBox type for an Ethernet port running at
