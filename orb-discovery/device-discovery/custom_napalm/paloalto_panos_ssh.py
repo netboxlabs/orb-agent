@@ -5,12 +5,14 @@ Custom PAN-OS SSH NAPALM driver.
 Implements only the methods used by device-discovery:
   get_facts, get_interfaces, get_interfaces_ip, get_config, get_vlans.
 
-Uses ntc-templates 9.x for structured parsing.
+Uses ntc-templates 9.x for structured parsing, except for "show interface
+logical": its template skips a row whose zone or router name has a space.
 """
 
 import ipaddress
 import logging
 import re
+from dataclasses import dataclass, field
 
 import napalm.base as _napalm_base
 from napalm.base import models
@@ -30,6 +32,7 @@ from custom_napalm._modules import (
 from custom_napalm._modules import (
     to_payload as _modules_to_payload,
 )
+from custom_napalm._panos import ROUTER_PREFIXES, HaState, holds_back_shared_addresses, is_own_address, subinterface_vlans
 
 logger = logging.getLogger(__name__)
 
@@ -358,25 +361,132 @@ def _panos_ssh_get_modules_impl(driver) -> dict | None:
     })
 
 
-# FORWARDING values on "show interface logical" rows: "vr:<name>" (classic
-# virtual routers), "logical-router:<name>" (Advanced Routing, PAN-OS
-# 10.2+); L2 / HA / unassigned interfaces report "N/A" or other tokens.
-# Per-driver-bespoke duplicate of the XML driver's helper.
-_PANOS_SSH_FWD_PREFIXES = ("vr:", "logical-router:")
-
-
 def _panos_ssh_vr_from_fwd(fwd: object) -> str:
     """Return the virtual-router name from a FORWARDING cell, or "" when non-L3."""
     if not isinstance(fwd, str):
         return ""
-    for prefix in _PANOS_SSH_FWD_PREFIXES:
+    for prefix in ROUTER_PREFIXES:
         if fwd.startswith(prefix):
             return fwd[len(prefix):].strip()
     return ""
 
 
+# Further addresses of an interface are printed alone on the lines below its row.
+_LOGICAL_MORE_RE = re.compile(r"^\s+([0-9A-Fa-f:.]+/\d+)\s*$")
+_LOGICAL_FWD_RE = re.compile(r"(?:^|\s)((?:vr|logical-router):.*)$")
+# An HA link has no zone, so its "ha" follows the empty zone column. Without
+# that gap, "ha" belongs to a zone or VLAN object with that name.
+_LOGICAL_HA_RE = re.compile(r"^\S+\s+\d+\s+\d+\s{8,}ha\s")
+_LOGICAL_COUNT_RE = re.compile(r"^total configured logical interfaces:\s*(\d+)")
+
+
+@dataclass
+class _LogicalInterface:
+    """One interface of "show interface logical"."""
+
+    name: str
+    vsys: str
+    forwarding: str  # "vr:<name>", "logical-router:<name>" or "ha", else ""
+    tag: str
+    addresses: list[str] = field(default_factory=list)  # IPv4 and IPv6, as "address/length"
+
+
+def _is_number(value: str) -> bool:
+    """Return True if *value* holds ASCII digits only."""
+    return value.isascii() and value.isdigit()
+
+
+def _split_last(value: str) -> tuple[str, str]:
+    """Split off the last word: ("a b", "c") for "a b c"."""
+    parts = value.rsplit(None, 1)
+    return (parts[0] if len(parts) == 2 else "", parts[-1] if parts else "")
+
+
+def _is_ip_interface(value: str) -> bool:
+    """Return True if *value* is an IP address with a prefix length."""
+    try:
+        ipaddress.ip_interface(value)
+    except ValueError:
+        return False
+    return "/" in value
+
+
+def _parse_logical_row(line: str) -> _LogicalInterface | None:
+    """
+    Return the interface on one row of "show interface logical", or None.
+
+    The columns are name, id, vsys, zone, forwarding, tag and address. Zone and
+    router names may hold spaces and overrun their column, so the row is read
+    from both ends and what is left is zone and forwarding.
+    """
+    parts = line.rstrip().split(None, 3)
+    if line[:1].isspace() or len(parts) < 4 or not (_is_number(parts[1]) and _is_number(parts[2])):
+        return None
+    name, _, vsys, rest = parts
+    middle, last = _split_last(rest)
+    # A number at the end is the tag of a row with a blank address.
+    address = ""
+    if not _is_number(last):
+        address = last
+        middle, last = _split_last(middle)
+        if not _is_number(last):
+            return None
+    router = _LOGICAL_FWD_RE.search(middle)
+    forwarding = "ha" if _LOGICAL_HA_RE.match(line) else ""
+    return _LogicalInterface(
+        name=name,
+        vsys=vsys,
+        forwarding=router[1] if router else forwarding,
+        tag=last,
+        addresses=[address] if _is_ip_interface(address) else [],
+    )
+
+
+def _parse_logical_interfaces(text: str) -> tuple[list[_LogicalInterface], int | None]:
+    """Return the interfaces of "show interface logical" and how many the firewall says it has."""
+    rows: list[_LogicalInterface] = []
+    count: int | None = None
+    current: _LogicalInterface | None = None
+    for line in text.expandtabs().splitlines():
+        if not line.strip():
+            continue
+        if more := _LOGICAL_MORE_RE.match(line):
+            if current and _is_ip_interface(more[1]):
+                current.addresses.append(more[1])
+            continue
+        # Anything else ends the row above, so an address below a row that
+        # could not be read is dropped, not given to an earlier interface.
+        current = None
+        if total := _LOGICAL_COUNT_RE.match(line):
+            count = int(total[1])
+        elif current := _parse_logical_row(line):
+            rows.append(current)
+    return rows, count
+
+
+_HA_OFF_RE = re.compile(r"^[ \t]*HA not enabled", re.MULTILINE | re.IGNORECASE)
+_HA_MODE_RE = re.compile(r"^[ \t]*Mode:[ \t]*(\S+)", re.MULTILINE)
+_HA_LOCAL_STATE_RE = re.compile(r"^[ \t]*State:[ \t]*(\S+)", re.MULTILINE)
+
+
+def _ha_state_from_text(text: str) -> HaState:
+    """Read "show high-availability state"; the peer's own Mode and State lines are left out."""
+    if _HA_OFF_RE.search(text):
+        return HaState(enabled=False)
+    pair, found, local = text.partition("Local Information:")
+    if not found:
+        return HaState(enabled=None)
+    local = local.partition("Peer Information:")[0]
+    # The unit's own mode, or else the pair's.
+    mode = _HA_MODE_RE.search(local) or _HA_MODE_RE.search(pair)
+    state = _HA_LOCAL_STATE_RE.search(local)
+    return HaState(True, mode[1] if mode else "", state[1] if state else "")
+
+
 class PANOSSHDriver(_napalm_base.NetworkDriver):
     """PAN-OS NAPALM driver using SSH CLI + ntc-templates (read-only subset for device-discovery)."""
+
+    _logical_rows: list[_LogicalInterface] | None = None
 
     def __init__(self, hostname, username, password, timeout=60, optional_args=None):
         """Initialize the driver."""
@@ -411,6 +521,31 @@ class PANOSSHDriver(_napalm_base.NetworkDriver):
             return {"is_alive": self.device.remote_conn.transport.is_active()}
         except (EOFError, OSError, AttributeError):
             return {"is_alive": False}
+
+    def _logical_interfaces(self) -> list[_LogicalInterface]:
+        """
+        Return the rows of "show interface logical", read once per driver.
+
+        The runner opens one driver per run, so the getters share the reply and
+        a warning about missing rows is logged once.
+        """
+        if self._logical_rows is None:
+            rows, count = _parse_logical_interfaces(self.device.send_command("show interface logical"))
+            if count is not None and len(rows) < count:
+                logger.warning(
+                    "paloalto_panos_ssh: %s: read %d of the %d logical interfaces the firewall lists; "
+                    "the others are missing from this run",
+                    self.hostname, len(rows), count,
+                )
+            self._logical_rows = rows
+        return self._logical_rows
+
+    def _ha_state(self) -> HaState:
+        """Return the unit's HA state; a failed command never fails the run."""
+        try:
+            return _ha_state_from_text(self.device.send_command("show high-availability state"))
+        except Exception as e:
+            return HaState(enabled=None, error=str(e) or type(e).__name__)
 
     # ------------------------------------------------------------------
     # NAPALM getters
@@ -494,21 +629,9 @@ class PANOSSHDriver(_napalm_base.NetworkDriver):
         # sub-interfaces share the parent NIC's MAC and follow the parent's
         # link state, so use parent values as the sane default when the
         # logical output doesn't expose per-sub MAC / speed.
-        logical_out = self.device.send_command("show interface logical")
-        try:
-            logical_parsed = parse_output(
-                platform="paloalto_panos", command="show interface logical", data=logical_out
-            )
-        except Exception:
-            # Don't silently swallow — template drift would otherwise drop
-            # every sub-interface without surfacing the cause. DEBUG keeps
-            # the warning floor low for installs that genuinely return
-            # empty / unparseable logical output.
-            logger.debug("Failed to parse 'show interface logical' output", exc_info=True)
-            logical_parsed = []
-        for row in logical_parsed:
-            intf = row.get("interface", "")
-            if not intf or "." not in intf or intf in interfaces:
+        for row in self._logical_interfaces():
+            intf = row.name
+            if "." not in intf or intf in interfaces:
                 continue
             parent_name = intf.split(".", 1)[0]
             if parent_name not in interfaces:
@@ -547,22 +670,12 @@ class PANOSSHDriver(_napalm_base.NetworkDriver):
         interfaces_ip: dict = {}
 
         # Logical interfaces (data-plane IPs)
-        logical_out = self.device.send_command("show interface logical")
-        parsed = parse_output(
-            platform="paloalto_panos", command="show interface logical", data=logical_out
-        )
-        for row in parsed:
-            intf = row.get("interface", "")
-            ip_raw = row.get("ip_address", "")
-            if not intf or not ip_raw or ip_raw in ("N/A", "unknown", ""):
-                continue
-            try:
-                ip, prefix = ip_raw.split("/")
-                interfaces_ip.setdefault(intf, {}).setdefault("ipv4", {})[ip] = {
-                    "prefix_length": int(prefix)
+        for row in self._logical_interfaces():
+            for address in row.addresses:
+                ip = ipaddress.ip_interface(address)
+                interfaces_ip.setdefault(row.name, {}).setdefault(f"ipv{ip.version}", {})[str(ip.ip)] = {
+                    "prefix_length": ip.network.prefixlen
                 }
-            except (ValueError, AttributeError):
-                continue
 
         # Management interface — PAN-OS exposes the mgmt-plane IP via
         # `show system info`, NOT `show interface management` (whose
@@ -585,6 +698,13 @@ class PANOSSHDriver(_napalm_base.NetworkDriver):
             interfaces_ip.setdefault("management", {}).setdefault("ipv6", {})[addr] = {
                 "prefix_length": plen
             }
+
+        # Asked last: after a timeout, the late reply would otherwise be read
+        # as the output of the next command.
+        if holds_back_shared_addresses(self._ha_state(), f"paloalto_panos_ssh: {self.hostname}"):
+            for row in self._logical_interfaces():
+                if not is_own_address(row.forwarding, row.vsys):
+                    interfaces_ip.pop(row.name, None)
 
         return interfaces_ip
 
@@ -611,8 +731,16 @@ class PANOSSHDriver(_napalm_base.NetworkDriver):
         return config
 
     def get_vlans(self) -> dict:
-        """PAN-OS does not expose a traditional VLAN table via SSH CLI."""
+        """
+        PAN-OS does not expose a traditional VLAN table via SSH CLI.
+
+        The tag on each sub-interface comes from ``get_interfaces_vlans()``.
+        """
         return {}
+
+    def get_interfaces_vlans(self) -> dict[str, dict]:
+        """Return the 802.1Q tag of each sub-interface."""
+        return subinterface_vlans((row.name, row.tag) for row in self._logical_interfaces())
 
     def get_modules(self) -> dict | None:
         """Return per-chassis module / module bay inventory or None."""
@@ -640,24 +768,10 @@ class PANOSSHDriver(_napalm_base.NetworkDriver):
                 "interfaces": {"interface": {}},
             },
         }
-        logical_out = self.device.send_command("show interface logical")
-        rows: list[dict] = []
-        if logical_out and logical_out.strip():
-            try:
-                rows = parse_output(
-                    platform="paloalto_panos",
-                    command="show interface logical",
-                    data=logical_out,
-                )
-            except Exception:
-                logger.warning(
-                    "PAN-OS show interface logical parse failed", exc_info=True
-                )
-        for row in rows:
-            ifname = (row.get("interface") or "").strip()
-            vr_name = _panos_ssh_vr_from_fwd(row.get("forwarding"))
+        for row in self._logical_interfaces():
+            vr_name = _panos_ssh_vr_from_fwd(row.forwarding)
             # The factory "default" VR is the seeded DEFAULT_INSTANCE.
-            if not ifname or not vr_name or vr_name == "default":
+            if not vr_name or vr_name == "default":
                 continue
             instances.setdefault(
                 vr_name,
@@ -667,7 +781,7 @@ class PANOSSHDriver(_napalm_base.NetworkDriver):
                     "state": {"route_distinguisher": ""},
                     "interfaces": {"interface": {}},
                 },
-            )["interfaces"]["interface"][ifname] = {}
+            )["interfaces"]["interface"][row.name] = {}
         if name:
             return {name: instances[name]} if name in instances else {}
         return instances

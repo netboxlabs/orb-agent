@@ -34,6 +34,7 @@ from custom_napalm._modules import (
 from custom_napalm._modules import (
     to_payload as _modules_to_payload,
 )
+from custom_napalm._panos import ROUTER_PREFIXES, HaState, holds_back_shared_addresses, is_own_address, subinterface_vlans
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +85,12 @@ def _extract_ip_info(parsed_intf_dict: dict) -> dict:
 
 # Management-plane values that are not real addresses.
 _PANOS_MGMT_SKIP = {"", "unknown", "n/a", "0.0.0.0"}
+
+
+def _child(parent: dict, key: str) -> dict:
+    """Return the parsed element *key* of *parent*, or {} when it holds no elements."""
+    child = parent.get(key)
+    return child if isinstance(child, dict) else {}
 
 
 def _netmask_to_prefix(netmask: str) -> int | None:
@@ -404,17 +411,11 @@ def _panos_get_modules_impl(driver) -> dict | None:
     })
 
 
-# "fwd" values on PAN-OS interface entries: "vr:<name>" (classic virtual
-# routers), "logical-router:<name>" (Advanced Routing, PAN-OS 10.2+); L2 /
-# HA / unassigned interfaces report "N/A" or other non-routing tokens.
-_PANOS_FWD_PREFIXES = ("vr:", "logical-router:")
-
-
 def _panos_vr_from_fwd(fwd: object) -> str:
     """Return the virtual-router name from a fwd field, or "" when non-L3."""
     if not isinstance(fwd, str):
         return ""
-    for prefix in _PANOS_FWD_PREFIXES:
+    for prefix in ROUTER_PREFIXES:
         if fwd.startswith(prefix):
             return fwd[len(prefix):].strip()
     return ""
@@ -484,6 +485,15 @@ class PANOSDriver(_napalm_base.NetworkDriver):
 
         return list(interface_set)
 
+    def _ifnet_entries(self) -> list[dict]:
+        """Return the logical interfaces of ``show interface all``."""
+        self.device.op(cmd="<show><interface>all</interface></show>")
+        parsed = xmltodict.parse(self.device.xml_root())
+        entries = _child(_child(_child(parsed, "response"), "result"), "ifnet").get("entry") or []
+        if isinstance(entries, dict):
+            entries = [entries]
+        return [entry for entry in entries if isinstance(entry, dict)]
+
     def _get_running(self):
         """Return the running (active) configuration as an XML string."""
         self.device.show()
@@ -518,6 +528,24 @@ class PANOSDriver(_napalm_base.NetworkDriver):
         except (KeyError, TypeError, AttributeError):
             return {}
         return system or {}
+
+    def _ha_state(self) -> HaState:
+        """Return the unit's HA state; a failed command never fails the run."""
+        try:
+            self.device.op(cmd="<show><high-availability><state></state></high-availability></show>")
+            parsed = xmltodict.parse(self.device.xml_root())
+        except Exception as e:
+            return HaState(enabled=None, error=str(e) or type(e).__name__)
+        result = _child(_child(parsed, "response"), "result")
+        enabled = {"yes": True, "no": False}.get(str(result.get("enabled")))
+        if not enabled:
+            return HaState(enabled=enabled)
+        group = _child(result, "group")
+        local = _child(group, "local-info")
+        # The unit's own mode, or else the pair's.
+        mode = next((m for m in (local.get("mode"), group.get("mode")) if isinstance(m, str)), "")
+        state = local.get("state")
+        return HaState(True, mode, state if isinstance(state, str) else "")
 
     # ------------------------------------------------------------------
     # NAPALM getters
@@ -626,16 +654,13 @@ class PANOSDriver(_napalm_base.NetworkDriver):
 
     def get_interfaces_ip(self):
         """Return IP addresses per interface (data-plane + management)."""
-        self.device.op(cmd="<show><interface>all</interface></show>")
-        interface_info_xml = xmltodict.parse(self.device.xml_root())
-        result = interface_info_xml.get("response", {}).get("result", {}) or {}
-        ifnet = result.get("ifnet") or {}
-        entry = ifnet.get("entry")
-
+        entries = self._ifnet_entries()
         ip_interfaces = {}
-        if entry:
-            interface_info = entry if isinstance(entry, list) else [entry]
-            for intf_dict in interface_info:
+        if entries:
+            standby = holds_back_shared_addresses(self._ha_state(), f"paloalto_panos: {self.hostname}")
+            for intf_dict in entries:
+                if standby and not is_own_address(str(intf_dict.get("fwd") or ""), str(intf_dict.get("vsys") or "")):
+                    continue
                 ip_info = _extract_ip_info(intf_dict)
                 if ip_info:
                     ip_interfaces.update(ip_info)
@@ -681,9 +706,14 @@ class PANOSDriver(_napalm_base.NetworkDriver):
 
         PAN-OS does not expose a traditional VLAN table via the XML API in the
         same way as Cisco/Juniper platforms. Returns an empty dict so that
-        device-discovery can continue without VLAN data.
+        device-discovery can continue without VLAN data. The tag on each
+        sub-interface comes from ``get_interfaces_vlans()``.
         """
         return {}
+
+    def get_interfaces_vlans(self) -> dict[str, dict]:
+        """Return the 802.1Q tag of each sub-interface."""
+        return subinterface_vlans((str(entry.get("name") or "").strip(), entry.get("tag")) for entry in self._ifnet_entries())
 
     def get_modules(self) -> dict | None:
         """Return per-chassis module / module bay inventory or None."""
@@ -712,15 +742,7 @@ class PANOSDriver(_napalm_base.NetworkDriver):
                 "interfaces": {"interface": {}},
             },
         }
-        self.device.op(cmd="<show><interface>all</interface></show>")
-        parsed = xmltodict.parse(self.device.xml_root())
-        result = (parsed.get("response") or {}).get("result") or {}
-        entries = (result.get("ifnet") or {}).get("entry") or []
-        if isinstance(entries, dict):
-            entries = [entries]
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
+        for entry in self._ifnet_entries():
             ifname = (entry.get("name") or "").strip()
             vr_name = _panos_vr_from_fwd(entry.get("fwd"))
             # The factory "default" VR is the seeded DEFAULT_INSTANCE.

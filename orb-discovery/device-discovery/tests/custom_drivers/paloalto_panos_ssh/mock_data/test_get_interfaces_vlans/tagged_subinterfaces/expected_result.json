@@ -1,0 +1,16 @@
+{
+  "ethernet1/1.100": {
+    "mode": "trunk",
+    "tagged": [
+      110
+    ],
+    "untagged": null
+  },
+  "ethernet1/1.200": {
+    "mode": "trunk",
+    "tagged": [
+      200
+    ],
+    "untagged": null
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "ethernet1/1": {
+    "ipv4": {
+      "192.0.2.1": {
+        "prefix_length": 28
+      }
+    }
+  },
+  "ethernet1/1.100": {
+    "ipv4": {
+      "192.0.2.17": {
+        "prefix_length": 28
+      }
+    }
+  },
+  "ethernet1/1.200": {
+    "ipv4": {
+      "192.0.2.33": {
+        "prefix_length": 29
+      },
+      "192.0.2.41": {
+        "prefix_length": 29
+      }
+    }
+  },
+  "ethernet1/8": {
+    "ipv4": {
+      "198.51.100.1": {
+        "prefix_length": 30
+      }
+    }
+  },
+  "hsci": {
+    "ipv4": {
+      "198.51.100.5": {
+        "prefix_length": 30
+      }
+    }
+  },
+  "loopback.1": {
+    "ipv4": {
+      "203.0.113.1": {
+        "prefix_length": 32
+      }
+    }
+  },
+  "vlan.10": {
+    "ipv4": {
+      "203.0.113.17": {
+        "prefix_length": 28
+      }
+    }
+  },
+  "ethernet1/4": {
+    "ipv4": {
+      "203.0.113.33": {
+        "prefix_length": 28
+      }
+    }
+  },
+  "management": {
+    "ipv4": {
+      "203.0.113.130": {
+        "prefix_length": 28
+      }
+    }
+  }
+}

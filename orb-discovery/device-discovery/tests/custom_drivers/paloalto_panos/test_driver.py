@@ -2,6 +2,10 @@
 
 from pathlib import Path
 
+import pan.xapi
+import pytest
+
+from custom_napalm._panos import HaState
 from custom_napalm.paloalto_panos import PANOSDriver
 from tests.custom_drivers.base_test import BaseDriverTest
 from tests.custom_drivers.mock_device import FakeXmlDevice
@@ -208,3 +212,130 @@ def test_mgmt_ip_from_system_info_skips_invalid_ipv4():
     assert _mgmt_ip_from_system_info({"ip-address": "not-an-ip", "netmask": "255.255.255.0"}) == {}
     # An IPv6 literal in the ip-address field is not a valid IPv4.
     assert _mgmt_ip_from_system_info({"ip-address": "2001:db8::5", "netmask": "255.255.255.0"}) == {}
+
+
+_HA_COMMAND = "<show><high-availability><state></state></high-availability></show>"
+
+
+class _RecordingXmlDevice(FakeXmlDevice):
+    """A fake XML API session that notes each command, and can fail or answer some itself."""
+
+    def __init__(self, mock_dir, replies=None):
+        super().__init__(mock_dir)
+        self.commands = []
+        self._replies = replies or {}
+
+    def op(self, cmd=""):
+        """Raise the canned reply for *cmd* if it is an error, else run the mock command."""
+        self.commands.append(cmd)
+        if isinstance(self._replies.get(cmd), Exception):
+            raise self._replies[cmd]
+        super().op(cmd)
+
+    def xml_root(self):
+        """Return the canned reply for the last command, else the mock file."""
+        return self._replies.get(self.commands[-1]) or super().xml_root()
+
+
+def _xml_driver(scenario, replies=None):
+    """Return an API driver on a get_interfaces_ip scenario, without opening a session."""
+    driver = object.__new__(PANOSDriver)
+    driver.hostname = "fw-a"
+    driver.device = _RecordingXmlDevice(Path(__file__).parent / "mock_data" / "test_get_interfaces_ip" / scenario, replies)
+    return driver
+
+
+def _ha_reply(result):
+    return f'<response status="success"><result>{result}</result></response>'
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        ("<enabled>no</enabled>", HaState(enabled=False)),
+        (
+            "<enabled>yes</enabled><group><mode>Active-Active</mode><local-info><state>active-secondary</state></local-info></group>",
+            HaState(True, "Active-Active", "active-secondary"),
+        ),
+        (
+            "<enabled>yes</enabled><group><mode>Active-Passive</mode><local-info/>"
+            "<peer-info><state>active</state></peer-info></group>",
+            HaState(True, "Active-Passive", ""),
+        ),
+        (
+            "<enabled>yes</enabled><group><mode>Active-Passive</mode>"
+            '<local-info><state since="today">active</state></local-info></group>',
+            HaState(True, "Active-Passive", ""),
+        ),
+        (
+            "<enabled>yes</enabled><group><local-info><mode>Active-Passive</mode><state>passive</state></local-info>"
+            "<peer-info><mode>Active-Active</mode></peer-info></group>",
+            HaState(True, "Active-Passive", "passive"),
+        ),
+        (
+            "<enabled>yes</enabled><group><mode>Active-Active</mode>"
+            "<local-info><mode>Active-Passive</mode><state>passive</state></local-info></group>",
+            HaState(True, "Active-Passive", "passive"),
+        ),
+        (
+            "<enabled>yes</enabled><group><mode>Active-Passive</mode>"
+            "<local-info><mode/><state>passive</state></local-info></group>",
+            HaState(True, "Active-Passive", "passive"),
+        ),
+        (
+            "<enabled>yes</enabled><group><mode>Active-Passive</mode>"
+            '<local-info><mode since="today">Active-Passive</mode><state>passive</state></local-info></group>',
+            HaState(True, "Active-Passive", "passive"),
+        ),
+        (
+            "<enabled>yes</enabled><group><local-info><state>passive</state></local-info>"
+            "<peer-info><mode>Active-Passive</mode></peer-info></group>",
+            HaState(True, "", "passive"),
+        ),
+        ("<enabled>yes</enabled>", HaState(True, "", "")),
+        ("", HaState(enabled=None)),
+        ("HA is not supported", HaState(enabled=None)),
+        ('<enabled since="today">yes</enabled>', HaState(enabled=None)),
+        ("<enabled>yes</enabled><enabled>yes</enabled>", HaState(enabled=None)),
+    ],
+)
+def test_ha_state(result, expected):
+    """The unit's own state is read, and its own mode before the pair's; the peer's never are."""
+    assert _xml_driver("ha_active", {_HA_COMMAND: _ha_reply(result)})._ha_state() == expected
+
+
+@pytest.mark.parametrize(
+    ("reply", "warning"),
+    [
+        (
+            pan.xapi.PanXapiError("Not authorized"),
+            "paloalto_panos: fw-a: could not read the HA state: Not authorized; sending every address",
+        ),
+        (TimeoutError(), "paloalto_panos: fw-a: could not read the HA state: TimeoutError; sending every address"),
+        ("<response", "paloalto_panos: fw-a: could not read the HA state: unclosed token: line 1, column 0; sending every address"),
+        (_ha_reply(""), "paloalto_panos: fw-a: could not read the HA state; sending every address"),
+    ],
+)
+def test_an_unknown_ha_state_keeps_every_address(caplog, reply, warning):
+    """A failed or refused HA command costs one warning, never an address or the run."""
+    driver = _xml_driver("ha_passive", {_HA_COMMAND: reply})
+    assert driver.get_interfaces_ip() == _xml_driver("ha_active").get_interfaces_ip()
+    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [warning]
+
+
+@pytest.mark.parametrize(
+    ("pair", "messages"),
+    [
+        ("ha_off", []),
+        ("ha_active", []),
+        (
+            "ha_passive",
+            ["paloalto_panos: fw-a: this unit is passive in an active/passive pair; sending only its management and HA-link addresses"],
+        ),
+    ],
+)
+def test_ha_logging(caplog, pair, messages):
+    """Only a unit that holds addresses back says so."""
+    caplog.set_level("INFO")
+    _xml_driver(pair).get_interfaces_ip()
+    assert [r.getMessage() for r in caplog.records] == messages

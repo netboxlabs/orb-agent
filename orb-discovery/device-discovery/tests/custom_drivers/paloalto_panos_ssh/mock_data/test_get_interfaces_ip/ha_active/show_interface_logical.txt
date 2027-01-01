@@ -1,0 +1,15 @@
+total configured logical interfaces: 10
+
+name                id    vsys zone             forwarding               tag    address
+------------------- ----- ---- ---------------- ------------------------ ------ ------------------
+ethernet1/1         16    1    trust            vr:Main Router           0      192.0.2.1/28
+ethernet1/1.100     256   1    Guest Wifi       vr:Main Router           110    192.0.2.17/28
+ethernet1/1.200     257   1    Zone 7           vr:default               200    192.0.2.33/29
+                                                                                192.0.2.41/29
+ethernet1/8         23    0                     ha                       0      198.51.100.1/30
+hsci                8     0                     N/A                      0      198.51.100.5/30
+loopback            3     1                     N/A                      0      N/A
+loopback.1          258   1    trust            vr:Main Router           0      203.0.113.1/32
+vlan                1     1                     N/A                      0      N/A
+vlan.10             259   1    trust            vr:Main Router           0      203.0.113.17/28
+ethernet1/4         19    0                     vr:Main Router           0      203.0.113.33/28

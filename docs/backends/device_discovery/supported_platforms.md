@@ -106,6 +106,8 @@ Drivers that implement `get_interfaces_vlans()` populate per-interface switching
 | `extreme_slx` | Supported (Extreme SLX-OS) — via SSH; driver-local parser of `show vlan brief` `(u)`/`(t)` flags; reuses existing `_expand_vlan_port` for `Eth`/`Po` name canonicalisation |
 | `ubiquiti_edgeswitch` | Supported (Ubiquiti EdgeSwitch / Broadcom-fastpath) — via SSH; `show interfaces switchport` summary + `show running-config` parsing both native (`vlan participation`/`vlan tagging`) and Cisco-style (`switchport access vlan` / `switchport trunk allowed vlan ...`) directives |
 | `ubiquiti_unifiswitch` | Supported (Ubiquiti UniFi Switch) — via SSH; `show vlan` enumeration + per-VID `show vlan id <N>` membership parsing |
+| `paloalto_panos` | Supported (Palo Alto Networks PAN-OS) — via XML API; tagged sub-interfaces, from the tag field of `show interface all` |
+| `paloalto_panos_ssh` | Supported (Palo Alto Networks PAN-OS) — via SSH; tagged sub-interfaces, from the tag column of `show interface logical` |
 
 See the [device discovery README](./README.md#diode-entities) for the contract and the `create_unknown_vlans` option. Additional vendors land as follow-up PRs as the underlying drivers gain support.
 
@@ -113,7 +115,7 @@ See the [device discovery README](./README.md#diode-entities) for the contract a
 
 **Junos VLAN-name members:** v1 reads `<interface-vlan-member-tagid>` directly from the PyEZ RPC response. Members emitted with only a name (no tagid) are skipped with a warning; resolution against `get_vlans()` is deferred to a follow-up. Voice-VLAN promotion is also deferred for Junos — VOIP semantics differ from the Cisco family.
 
-**Structured-API vs CLI:** `eos`, `nxos`, `junos`, and `aruba_aoscx` fetch via structured APIs (eAPI / NX-API / NETCONF / pyaoscx REST) and have no ntc-templates dependency. The CLI-scrape paths (`ios`, `cisco_s300`, `nxos_ssh`, `mellanox_mlnxos`, `dell_sonic`, `cumulus_linux`, `huawei_vrp`, `dell_ftos`, `aruba_aoscx_ssh`, `hp_comware`, `extreme_exos`, `alcatel_aos`, `hp_procurve`, `brocade_fastiron`, `dell_powerconnect`, `extreme_vsp`, `brocade_netiron`, `avaya_ers`, `extreme_slx`, `ubiquiti_edgeswitch`, `ubiquiti_unifiswitch`) parse vendor-specific output with regex or ntc-templates.
+**Structured-API vs CLI:** `eos`, `nxos`, `junos`, `aruba_aoscx`, and `paloalto_panos` fetch via structured APIs (eAPI / NX-API / NETCONF / pyaoscx REST / XML API) and have no ntc-templates dependency. The CLI-scrape paths (`ios`, `cisco_s300`, `nxos_ssh`, `mellanox_mlnxos`, `dell_sonic`, `cumulus_linux`, `huawei_vrp`, `dell_ftos`, `aruba_aoscx_ssh`, `hp_comware`, `extreme_exos`, `alcatel_aos`, `hp_procurve`, `brocade_fastiron`, `dell_powerconnect`, `extreme_vsp`, `brocade_netiron`, `avaya_ers`, `extreme_slx`, `ubiquiti_edgeswitch`, `ubiquiti_unifiswitch`, `paloalto_panos_ssh`) parse vendor-specific output with regex or ntc-templates.
 
 **ArubaOS-Switch (`aruba_osswitch`)** has no first-class "all VLANs" wildcard in its REST model, so the driver never emits `mode=tagged-all`; restricted trunks always carry an explicit tagged VLAN list.
 

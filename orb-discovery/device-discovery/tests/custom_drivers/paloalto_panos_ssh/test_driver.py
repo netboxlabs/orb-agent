@@ -1,8 +1,12 @@
 """Unit tests for custom_napalm.paloalto_panos_ssh.PANOSSHDriver."""
 
+import time
 from pathlib import Path
 
-from custom_napalm.paloalto_panos_ssh import PANOSSHDriver
+import pytest
+
+from custom_napalm._panos import HaState
+from custom_napalm.paloalto_panos_ssh import PANOSSHDriver, _ha_state_from_text, _parse_logical_interfaces
 from tests.custom_drivers.base_test import BaseDriverTest
 from tests.custom_drivers.mock_device import FakeCLIDevice
 
@@ -21,26 +25,26 @@ def test_driver_exposes_get_modules():
     assert callable(PANOSSHDriver.get_modules)
 
 
-def _run_both_panos_drivers(scenario: str):
+def _run_both_panos_drivers(scenario: str, method: str = "get_modules"):
     """Run XML and SSH drivers against the same scenario; return their envelopes."""
     from custom_napalm.paloalto_panos import PANOSDriver
     from tests.custom_drivers.mock_device import FakeXmlDevice
 
     xml_mock = (
-        Path(__file__).parents[1] / "paloalto_panos" / "mock_data" / "test_get_modules" / scenario
+        Path(__file__).parents[1] / "paloalto_panos" / "mock_data" / f"test_{method}" / scenario
     )
     xml_drv = object.__new__(PANOSDriver)
     xml_drv.hostname = xml_drv.username = xml_drv.password = "test"
     xml_drv.timeout = 60
     xml_drv.device = FakeXmlDevice(xml_mock)
-    xml_envelope = xml_drv.get_modules()
+    xml_envelope = getattr(xml_drv, method)()
 
-    ssh_mock = Path(__file__).parent / "mock_data" / "test_get_modules" / scenario
+    ssh_mock = Path(__file__).parent / "mock_data" / f"test_{method}" / scenario
     ssh_drv = object.__new__(PANOSSHDriver)
     ssh_drv.hostname = ssh_drv.username = ssh_drv.password = "test"
     ssh_drv.timeout = 60
     ssh_drv.device = FakeCLIDevice(ssh_mock)
-    ssh_envelope = ssh_drv.get_modules()
+    ssh_envelope = getattr(ssh_drv, method)()
 
     return xml_envelope, ssh_envelope
 
@@ -250,3 +254,289 @@ def test_usable_mgmt_ipv4_rejects_invalid_addresses():
     assert _usable_mgmt_ipv4("10.0.0.5", "255.0.255.0") is None       # non-contiguous netmask
     assert _usable_mgmt_ipv4("0.0.0.0", "255.255.255.0") is None      # junk address
     assert _usable_mgmt_ipv4("10.0.0.5", "255.255.255.0") == 24       # valid
+
+
+_LOGICAL = """\
+total configured logical interfaces: 10
+
+name                id    vsys zone             forwarding               tag    address
+------------------- ----- ---- ---------------- ------------------------ ------ ------------------
+ethernet1/1         16    1    trust            vr:Main Router           0      192.0.2.1/28
+ethernet1/1.10      256   1    Guest Wifi       vr:Main Router           10     192.0.2.17/28
+ethernet1/1.20      257   1    Zone 7           vr:default               20     192.0.2.33/28
+ethernet1/1.30      258   1    trust            vr:Router 7              30
+ethernet1/1.40      259   1    trust            vr:Router 7              40     dhcp
+ethernet1/2         17    1                     N/A                      0      N/A
+ethernet1/3         18    0                     ha                       0      198.51.100.1/30
+hsci                8     0                     N/A                      0      198.51.100.5/30
+ethernet1/4         19    1    edge             logical-router:Edge LR   0      203.0.113.1/29
+                                                                                203.0.113.9/29
+ethernet1/5         20    1    a-zone-name-of-thirty-one-chars vr:a-router-name-of-31-charactersx 0 203.0.113.17/29
+"""
+
+
+@pytest.mark.parametrize(
+    ("name", "vsys", "forwarding", "tag", "addresses"),
+    [
+        ("ethernet1/1", "1", "vr:Main Router", "0", ["192.0.2.1/28"]),
+        ("ethernet1/1.10", "1", "vr:Main Router", "10", ["192.0.2.17/28"]),
+        ("ethernet1/1.20", "1", "vr:default", "20", ["192.0.2.33/28"]),
+        ("ethernet1/1.30", "1", "vr:Router 7", "30", []),
+        ("ethernet1/1.40", "1", "vr:Router 7", "40", []),
+        ("ethernet1/2", "1", "", "0", []),
+        ("ethernet1/3", "0", "ha", "0", ["198.51.100.1/30"]),
+        ("hsci", "0", "", "0", ["198.51.100.5/30"]),
+        ("ethernet1/4", "1", "logical-router:Edge LR", "0", ["203.0.113.1/29", "203.0.113.9/29"]),
+        ("ethernet1/5", "1", "vr:a-router-name-of-31-charactersx", "0", ["203.0.113.17/29"]),
+    ],
+)
+def test_parse_logical_interfaces_reads_each_row(name, vsys, forwarding, tag, addresses):
+    """Names with spaces, digits or no room left in the column do not shift the other fields."""
+    rows = {row.name: row for row in _parse_logical_interfaces(_LOGICAL)[0]}
+    assert len(rows) == 10
+    row = rows[name]
+    assert (row.vsys, row.forwarding, row.tag, row.addresses) == (vsys, forwarding, tag, addresses)
+
+
+def test_parse_logical_interfaces_returns_the_firewalls_count():
+    """The count line is returned as is, or None when the output has none."""
+    assert _parse_logical_interfaces(_LOGICAL)[1] == 10
+    assert _parse_logical_interfaces("total 4 logical interfaces\n")[1] is None
+    assert _parse_logical_interfaces("") == ([], None)
+
+
+def test_parse_logical_interfaces_drops_an_address_after_an_unreadable_row():
+    """An address-only line belongs to the row above it, never to an earlier one."""
+    text = (
+        "ethernet1/1  16  1  trust  vr:default  0  192.0.2.1/28\n"
+        "a row nobody can read\n"
+        "                                          192.0.2.9/28\n"
+    )
+    rows, _ = _parse_logical_interfaces(text)
+    assert [(r.name, r.addresses) for r in rows] == [("ethernet1/1", ["192.0.2.1/28"])]
+
+
+@pytest.mark.parametrize(
+    ("zone", "column", "forwarding"),
+    [("", "ha", "ha"), ("ha", "", ""), ("dmz ha", "", ""), ("trust", "vlan:lab ha", "")],
+)
+def test_parse_logical_interfaces_tells_an_ha_link_from_a_name(zone, column, forwarding):
+    """An HA link has no zone; a zone or VLAN object can be called "ha" as well."""
+    rows, _ = _parse_logical_interfaces(f"ethernet1/1         16    1    {zone:<16} {column:<24} 0      192.0.2.1/28\n")
+    assert [(r.name, r.forwarding, r.addresses) for r in rows] == [("ethernet1/1", forwarding, ["192.0.2.1/28"])]
+
+
+def test_parse_logical_interfaces_reads_both_address_families():
+    """The lines below a row can mix IPv4 and IPv6."""
+    text = (
+        "ethernet1/1  16  1  trust  vr:default  0  192.0.2.1/28\n"
+        "                                          2001:db8::1/64\n"
+        "                                          192.0.2.9/28\n"
+    )
+    rows, _ = _parse_logical_interfaces(text)
+    assert [(r.name, r.addresses) for r in rows] == [("ethernet1/1", ["192.0.2.1/28", "2001:db8::1/64", "192.0.2.9/28"])]
+
+
+def test_parse_logical_interfaces_keeps_the_row_of_an_impossible_address():
+    """The interface is real even when its address is not."""
+    rows, _ = _parse_logical_interfaces("ethernet1/1  16  1  trust  vr:default  0  999.0.2.1/28\n")
+    assert [(r.name, r.addresses) for r in rows] == [("ethernet1/1", [])]
+
+
+@pytest.mark.parametrize("filler", [" " * 20000, "1 " * 10000, "a 1 " * 5000])
+def test_parse_logical_interfaces_is_fast_on_a_long_line(filler):
+    """The time to read a line grows with its length, not with its square."""
+    start = time.perf_counter()
+    _parse_logical_interfaces(f"ethernet1/1 16 1 {filler}x y")
+    assert time.perf_counter() - start < 1
+
+
+class _RecordingDevice(FakeCLIDevice):
+    """A fake SSH session that notes each command, and can fail or answer some itself."""
+
+    def __init__(self, mock_dir, replies=None):
+        super().__init__(mock_dir)
+        self.commands = []
+        self._replies = replies or {}
+
+    def send_command(self, command, **kwargs):
+        """Return the canned reply for *command*, raise it if it is an error, else read the mock file."""
+        self.commands.append(command)
+        reply = self._replies.get(command)
+        if isinstance(reply, Exception):
+            raise reply
+        return super().send_command(command, **kwargs) if reply is None else reply
+
+
+def _ssh_driver(method, scenario="names_with_spaces", replies=None):
+    """Return an SSH driver on a mock scenario, without opening a session."""
+    driver = object.__new__(PANOSSHDriver)
+    driver.hostname = "fw-a"
+    driver.device = _RecordingDevice(Path(__file__).parent / "mock_data" / method / scenario, replies)
+    return driver
+
+
+def _warnings(caplog):
+    return [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+
+
+_TWO_ROWS = (
+    "ethernet1/1      16   1  trust  vr:default  0    192.0.2.1/28\n"
+    "ethernet1/1.100  256  1  trust  vr:default  100  192.0.2.17/28\n"
+)
+
+
+def _run_logical_getters(logical):
+    """Call every getter that needs the logical table, as one run does."""
+    driver = _ssh_driver("test_get_interfaces", replies={"show interface logical": logical})
+    driver.get_interfaces()
+    driver.get_interfaces_ip()
+    driver.get_network_instances()
+    return driver
+
+
+def test_warns_once_when_rows_are_missing(caplog):
+    """Rows the driver cannot read are reported once per run, not once per getter."""
+    _run_logical_getters("total configured logical interfaces: 3\n" + _TWO_ROWS + "a row nobody can read\n")
+    assert [w for w in _warnings(caplog) if "logical interfaces" in w] == [
+        "paloalto_panos_ssh: fw-a: read 2 of the 3 logical interfaces the firewall lists; the others are missing from this run"
+    ]
+
+
+@pytest.mark.parametrize("header", ["total configured logical interfaces: 2\n", ""])
+def test_does_not_warn_when_no_row_is_missing(caplog, header):
+    """No warning when every row was read, or when the firewall gives no count."""
+    _run_logical_getters(header + _TWO_ROWS)
+    assert [w for w in _warnings(caplog) if "logical interfaces" in w] == []
+
+
+def test_reads_the_logical_table_once_per_run():
+    """The getters share one read of the table."""
+    assert _run_logical_getters(_TWO_ROWS).device.commands.count("show interface logical") == 1
+
+
+def test_a_failed_read_of_the_logical_table_is_not_kept():
+    """After an error the next getter asks again."""
+    driver = _ssh_driver("test_get_interfaces_ip", replies={"show interface logical": OSError("timed out")})
+    with pytest.raises(OSError, match="timed out"):
+        driver.get_interfaces_ip()
+    driver.device = FakeCLIDevice(Path(__file__).parent / "mock_data" / "test_get_interfaces_ip" / "names_with_spaces")
+    assert "ethernet1/1.100" in driver.get_interfaces_ip()
+
+
+_HA_COMMAND = "show high-availability state"
+
+
+def _ha_text(scenario):
+    path = Path(__file__).parent / "mock_data" / "test_get_interfaces_ip" / scenario / "show_high-availability_state.txt"
+    return path.read_text(encoding="utf-8")
+
+
+def test_ha_state_reads_the_local_unit_not_the_peer():
+    """The peer's state follows in the same output and must not be used."""
+    assert _ha_state_from_text(_ha_text("ha_passive")) == HaState(True, "Active-Passive", "passive")
+    assert _ha_state_from_text(_ha_text("ha_active")) == HaState(True, "Active-Passive", "active")
+
+
+@pytest.mark.parametrize(
+    ("pair", "unit", "mode"),
+    [
+        ("", "    Mode: Active-Passive\n", "Active-Passive"),
+        ("  Mode: Active-Active\n", "    Mode: Active-Passive\n", "Active-Passive"),
+        ("  Mode: Active-Passive\n", "    Mode:\n", "Active-Passive"),
+        ("", "", ""),
+    ],
+)
+def test_ha_state_takes_the_mode_of_the_unit_or_else_of_the_pair(pair, unit, mode):
+    """The unit's own mode goes before the pair's; the peer's is never used."""
+    text = f"Group 1:\n{pair}  Local Information:\n{unit}    State: passive\n  Peer Information:\n    Mode: Active-Active\n"
+    assert _ha_state_from_text(text) == HaState(True, mode, "passive")
+
+
+def test_ha_state_without_a_local_state_does_not_borrow_another_line():
+    """A blank local field stays blank."""
+    text = "Group 1:\n  Local Information:\n    Mode:\n    State:\n    Version: 1\n  Peer Information:\n    State: active\n"
+    assert _ha_state_from_text(text) == HaState(True, "", "")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [("HA not enabled\n", False), ("", None), ("Invalid syntax.\n", None), ("Unknown command: show\n", None)],
+)
+def test_ha_state_off_or_unreadable(text, expected):
+    """HA off is an answer; a refused command is not."""
+    assert _ha_state_from_text(text) == HaState(enabled=expected)
+
+
+@pytest.mark.parametrize(
+    ("reply", "warning"),
+    [
+        (OSError("read\n timed out"), "paloalto_panos_ssh: fw-a: could not read the HA state: read timed out; sending every address"),
+        ("Invalid syntax.\n", "paloalto_panos_ssh: fw-a: could not read the HA state; sending every address"),
+    ],
+)
+def test_an_unknown_ha_state_keeps_every_address(caplog, reply, warning):
+    """A failed or refused HA command costs one warning, never an address."""
+    driver = _ssh_driver("test_get_interfaces_ip", "ha_passive", {_HA_COMMAND: reply})
+    assert driver.get_interfaces_ip() == _ssh_driver("test_get_interfaces_ip", "ha_active").get_interfaces_ip()
+    assert _warnings(caplog) == [warning]
+
+
+def test_get_interfaces_ip_sends_each_address_under_its_family():
+    """An interface can have an IPv6 address first, or no IPv4 address at all."""
+    logical = (
+        "ethernet1/1      16   1  trust  vr:default  0    192.0.2.1/28\n"
+        "                                                 2001:db8::1/64\n"
+        "ethernet1/2      17   1  trust  vr:default  0    2001:db8:0:1::1/64\n"
+    )
+    ips = _ssh_driver("test_get_interfaces_ip", "ha_off", {"show interface logical": logical}).get_interfaces_ip()
+    assert ips["ethernet1/1"] == {
+        "ipv4": {"192.0.2.1": {"prefix_length": 28}},
+        "ipv6": {"2001:db8::1": {"prefix_length": 64}},
+    }
+    assert ips["ethernet1/2"] == {"ipv6": {"2001:db8:0:1::1": {"prefix_length": 64}}}
+
+
+def test_the_ha_state_is_asked_last():
+    """A reply that arrives late must not end up in another command's output."""
+    driver = _ssh_driver("test_get_interfaces_ip", "ha_passive")
+    driver.get_interfaces_ip()
+    assert driver.device.commands[-1] == _HA_COMMAND
+
+
+@pytest.mark.parametrize(
+    ("pair", "messages"),
+    [
+        ("ha_off", []),
+        ("ha_active", []),
+        (
+            "ha_passive",
+            ["paloalto_panos_ssh: fw-a: this unit is passive in an active/passive pair; sending only its management and HA-link addresses"],
+        ),
+    ],
+)
+def test_ha_logging(caplog, pair, messages):
+    """Only a unit that holds addresses back says so."""
+    caplog.set_level("INFO")
+    _ssh_driver("test_get_interfaces_ip", pair).get_interfaces_ip()
+    assert [r.getMessage() for r in caplog.records] == messages
+
+
+@pytest.mark.parametrize("pair", ["ha_active", "ha_passive", "ha_off"])
+def test_get_interfaces_ip_parity(pair):
+    """Both transports send the same addresses for the same unit."""
+    xml, ssh = _run_both_panos_drivers(pair, "get_interfaces_ip")
+    assert xml == ssh
+
+
+def test_get_interfaces_vlans_parity():
+    """Both transports report each sub-interface's tag, and nothing for its parent."""
+    xml, ssh = _run_both_panos_drivers("tagged_subinterfaces", "get_interfaces_vlans")
+    assert xml == ssh
+    assert {name: info["tagged"] for name, info in ssh.items()} == {"ethernet1/1.100": [110], "ethernet1/1.200": [200]}
+
+
+def test_get_network_instances_parity():
+    """Both transports put the same interfaces in the same virtual routers."""
+    xml, ssh = _run_both_panos_drivers("names_with_spaces", "get_network_instances")
+    assert xml == ssh

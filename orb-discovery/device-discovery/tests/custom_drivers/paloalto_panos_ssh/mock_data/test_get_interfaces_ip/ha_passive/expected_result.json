@@ -1,0 +1,23 @@
+{
+  "ethernet1/8": {
+    "ipv4": {
+      "198.51.100.1": {
+        "prefix_length": 30
+      }
+    }
+  },
+  "hsci": {
+    "ipv4": {
+      "198.51.100.5": {
+        "prefix_length": 30
+      }
+    }
+  },
+  "management": {
+    "ipv4": {
+      "203.0.113.130": {
+        "prefix_length": 28
+      }
+    }
+  }
+}
