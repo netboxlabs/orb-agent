@@ -63,6 +63,7 @@ type EntityRegistry struct {
 	logger             *slog.Logger
 	excludedInterfaces map[string]struct{}
 	ipSource           map[*diode.IPAddress]string
+	inaccessibleIPs    map[*diode.IPAddress]struct{}
 	prefixRank         map[*diode.IPAddress]int
 	verifiedInterfaces map[*diode.Interface]struct{}
 
@@ -96,6 +97,7 @@ func NewEntityRegistry(logger *slog.Logger) *EntityRegistry {
 		logger:             logger,
 		excludedInterfaces: make(map[string]struct{}),
 		ipSource:           make(map[*diode.IPAddress]string),
+		inaccessibleIPs:    make(map[*diode.IPAddress]struct{}),
 		prefixRank:         make(map[*diode.IPAddress]int),
 		verifiedInterfaces: make(map[*diode.Interface]struct{}),
 
@@ -169,6 +171,21 @@ func (r *EntityRegistry) MarkIPSource(ip *diode.IPAddress, source string) {
 		r.ipSource = make(map[*diode.IPAddress]string)
 	}
 	r.ipSource[ip] = source
+}
+
+// MarkIPInaccessible records that ipAddressTable reports this address as
+// inaccessible, so cross-table dedup can prefer the legacy row over it.
+func (r *EntityRegistry) MarkIPInaccessible(ip *diode.IPAddress) {
+	if r.inaccessibleIPs == nil {
+		r.inaccessibleIPs = make(map[*diode.IPAddress]struct{})
+	}
+	r.inaccessibleIPs[ip] = struct{}{}
+}
+
+// IsIPInaccessible reports whether the address was marked inaccessible.
+func (r *EntityRegistry) IsIPInaccessible(ip *diode.IPAddress) bool {
+	_, inaccessible := r.inaccessibleIPs[ip]
+	return inaccessible
 }
 
 // Prefix provenance ranks, ordered by how far the source can be trusted.
@@ -1485,6 +1502,9 @@ func transplantPrefix(dst, src *diode.IPAddress) (string, bool) {
 // Otherwise pickPrimaryIPHit (which requires an Interface assignment)
 // would drop both candidates and primary-IP selection would regress.
 //
+// An inaccessible modern row, whose interface is down, yields to the
+// legacy row unless it alone has an interface binding.
+//
 // Same-source duplicates are not collapsed here; the upstream grouping
 // prevents them within a single table.
 func (m *ObjectIDMapper) dedupIPAddresses(entities map[diode.Entity]bool) {
@@ -1515,12 +1535,17 @@ func (m *ObjectIDMapper) dedupIPAddresses(entities map[diode.Entity]bool) {
 			continue
 		}
 		// Prefer the entry with an interface binding when only one of
-		// them has it; otherwise default to modern.
+		// them has it; otherwise default to modern, or to legacy when
+		// the modern row is inaccessible.
 		modernAssigned := hasAssignedInterface(b.modern)
 		legacyAssigned := hasAssignedInterface(b.legacy)
+		keepLegacy := legacyAssigned && !modernAssigned
+		if m.registry.IsIPInaccessible(b.modern) {
+			keepLegacy = legacyAssigned || !modernAssigned
+		}
 		drop, keptIP := b.legacy, b.modern
 		kept := "modern"
-		if !modernAssigned && legacyAssigned {
+		if keepLegacy {
 			drop, keptIP = b.modern, b.legacy
 			kept = "legacy"
 		}

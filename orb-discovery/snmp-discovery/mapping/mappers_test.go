@@ -4579,6 +4579,83 @@ func TestIPAddressMapper_RowPointer_BadAddrType_FallsBackToHostRoute(t *testing.
 	assert.Equal(t, "10.0.0.1/32", *ip.Address)
 }
 
+// TestIPAddressMapper_RowPointer_IndexLayouts covers the ways devices write
+// the ipAddressPrefixTable index: as RFC 4293 has it, without the address
+// length, and without both the column and the address length.
+func TestIPAddressMapper_RowPointer_IndexLayouts(t *testing.T) {
+	const (
+		prefixEntry = ".1.3.6.1.2.1.4.32.1."
+		v6Network   = "32.1.13.184.0.0.0.0.0.0.0.0.0.0.0.0"
+	)
+	tests := []struct {
+		name    string
+		index   string
+		ifIndex string
+		pointer string
+		want    string
+	}{
+		{"ipv4 complete", "ipv4:10.0.0.1", "7", "5.7.1.4.10.0.0.0.24", "10.0.0.1/24"},
+		{"ipv4 no length", "ipv4:10.0.0.1", "7", "5.7.1.10.0.0.0.24", "10.0.0.1/24"},
+		{"ipv4 no column or length", "ipv4:10.0.0.1", "7", "7.1.10.0.0.0.24", "10.0.0.1/24"},
+		{"ipv6 complete", "ipv6:2001:db8::1", "7", "5.7.2.16." + v6Network + ".64", "2001:db8::1/64"},
+		{"ipv6 no length", "ipv6:2001:db8::1", "7", "5.7.2." + v6Network + ".64", "2001:db8::1/64"},
+		{"ipv6 no column or length", "ipv6:2001:db8::1", "7", "7.2." + v6Network + ".64", "2001:db8::1/64"},
+
+		// An ifIndex of 5 is not the column, and the reverse.
+		{"no column, ifIndex 5", "ipv4:10.0.0.1", "5", "5.1.10.0.0.0.24", "10.0.0.1/24"},
+		{"no length, ifIndex 5", "ipv4:10.0.0.1", "5", "5.5.1.10.0.0.0.24", "10.0.0.1/24"},
+
+		// Every other check still applies to the short layouts.
+		{"no length, other column", "ipv4:10.0.0.1", "7", "3.7.1.10.0.0.0.24", "10.0.0.1/32"},
+		{"no length, other interface", "ipv4:10.0.0.1", "7", "5.8.1.10.0.0.0.24", "10.0.0.1/32"},
+		{"no column, other interface", "ipv4:10.0.0.1", "7", "8.1.10.0.0.0.24", "10.0.0.1/32"},
+		{"no column, other family", "ipv4:10.0.0.1", "7", "7.2.10.0.0.0.24", "10.0.0.1/32"},
+		{"no column, host bits set", "ipv4:10.0.0.1", "7", "7.1.10.0.0.1.24", "10.0.0.1/32"},
+		{"no column, other network", "ipv4:10.0.0.1", "7", "7.1.192.168.0.0.16", "10.0.0.1/32"},
+		{"no column, byte out of range", "ipv4:10.0.0.1", "7", "7.1.10.0.0.256.24", "10.0.0.1/32"},
+		{"complete, zero prefix length", "ipv4:10.0.0.1", "7", "5.7.1.4.0.0.0.0.0", "10.0.0.1/32"},
+		{"no column, zero prefix length", "ipv4:10.0.0.1", "7", "7.1.0.0.0.0.0", "10.0.0.1/32"},
+		{"wrong length", "ipv4:10.0.0.1", "7", "5.7.1.5.10.0.0.0.24", "10.0.0.1/32"},
+		{"column only", "ipv4:10.0.0.1", "7", "5", "10.0.0.1/32"},
+		{"column and ifIndex only", "ipv4:10.0.0.1", "7", "5.7", "10.0.0.1/32"},
+		{"one sub-identifier too many", "ipv4:10.0.0.1", "7", "5.7.1.4.10.0.0.0.0.24", "10.0.0.1/32"},
+		{"trailing sub-identifiers", "ipv6:2001:db8::1", "7", "5.7.2." + v6Network + ".64.0.0", "2001:db8::1/128"},
+	}
+	entry := &mapping.Entry{
+		OID: ".1.3.6.1.2.1.4.34.1", Entity: "ipAddress", Field: "_id",
+		IndexKind: "inet_address",
+		MappingEntries: []mapping.Entry{
+			{
+				OID: ".1.3.6.1.2.1.4.34.1.3", Entity: "ipAddress", Field: "assignedObject",
+				Relationship: config.Relationship{Type: "interface"},
+			},
+			{OID: ".1.3.6.1.2.1.4.34.1.5", Entity: "ipAddress", Field: "addressPrefix"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logger := slog.Default()
+			mapper := mapping.NewIPAddressMapper(logger)
+			pdus := map[mapping.ObjectIDIndex]*mapping.ObjectIDValue{
+				".1.3.6.1.2.1.4.34.1.3.row": {
+					OID: ".1.3.6.1.2.1.4.34.1.3.row", Index: mapping.ObjectIDIndex(tt.index),
+					Parent: ".1.3.6.1.2.1.4.34.1.3", Value: tt.ifIndex, Type: mapping.Integer,
+				},
+				".1.3.6.1.2.1.4.34.1.5.row": {
+					OID: ".1.3.6.1.2.1.4.34.1.5.row", Index: mapping.ObjectIDIndex(tt.index),
+					Parent: ".1.3.6.1.2.1.4.34.1.5", Value: prefixEntry + tt.pointer,
+					Type: mapping.ObjectIdentifier,
+				},
+			}
+			got := mapper.Map(pdus, entry, mapping.NewEntityRegistry(logger), nil)
+			if !assert.NotNil(t, got) {
+				return
+			}
+			assert.Equal(t, tt.want, *got.(*diode.IPAddress).Address)
+		})
+	}
+}
+
 // runIPAddressTableMap builds a synthetic ipAddressTable PDU set with
 // the given column overrides (parent OID → string value) for index
 // "ipv4:10.0.0.1" and runs the mapper. Always includes a /24 prefix
@@ -4666,6 +4743,31 @@ func TestIPAddressMapper_FilterOptimistic_Kept(t *testing.T) {
 	})
 	if got == nil {
 		t.Fatalf("optimistic addresses should be kept (RFC 4862 says usable with caveats), got nil")
+	}
+}
+
+// An inaccessible address is one whose interface is not operational. It is
+// still configured, so it is kept.
+func TestIPAddressMapper_FilterInaccessible_Kept(t *testing.T) {
+	got := runIPAddressTableMap(t, map[string]string{
+		".1.3.6.1.2.1.4.34.1.7": "4", // inaccessible
+	})
+	if got == nil {
+		t.Fatalf("an address on a down interface is still configured, got nil")
+	}
+	assert.Equal(t, "10.0.0.1/24", *got.(*diode.IPAddress).Address)
+}
+
+func TestIPAddressMapper_FilterUnusableStatus_Dropped(t *testing.T) {
+	for name, status := range map[string]string{
+		"invalid": "3", "unknown": "5", "duplicate": "7",
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := runIPAddressTableMap(t, map[string]string{
+				".1.3.6.1.2.1.4.34.1.7": status,
+			})
+			assert.Nil(t, got)
+		})
 	}
 }
 
