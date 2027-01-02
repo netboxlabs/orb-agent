@@ -46,16 +46,15 @@ var ocSpeedToType = map[string]string{
 // type10GBaseT is the type of a 10G port that is not known to be a cage.
 const type10GBaseT = "10gbase-t"
 
-// otherCageRe matches the part numbers of adapters and of optics for the cage
-// of a faster port.
-var otherCageRe = regexp.MustCompile(`^CVR-|QSFP|OSFP|QDD|CFP`)
+// otherCageRe matches the part numbers of optics for the cage of a faster port.
+var otherCageRe = regexp.MustCompile(`QSFP|OSFP|QDD|CFP`)
 
 // cageType10G returns the type of the 10G cage that holds the optic with this
 // part number: SFP+ unless it names another, and "" for the cage of a faster port.
 func cageType10G(partNumber string) string {
 	pn := strings.ToUpper(strings.TrimSpace(partNumber))
 	switch {
-	case otherCageRe.MatchString(pn):
+	case strings.HasPrefix(pn, "CVR-"), otherCageRe.MatchString(pn): // CVR- is an adapter
 		return ""
 	case strings.HasPrefix(pn, "XFP"):
 		return "10gbase-x-xfp"
