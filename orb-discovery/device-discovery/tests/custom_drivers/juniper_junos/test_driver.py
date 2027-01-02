@@ -19,12 +19,21 @@ from unittest.mock import MagicMock
 
 import pytest
 from jnpr.junos.exception import RpcError
+from lxml import etree
 
 from custom_napalm.junos import (
     JunOSDriver,
+    _junos_fetch_terse,
     _junos_get_chassis_members_impl,
+    _junos_get_modules_impl,
+    _junos_interface_slots,
+    _junos_pair_interface_slots,
+    _junos_terse_coords,
+    _junos_vc_chassis,
     classify_module_type_junos,
 )
+from device_discovery.policy.models import Defaults, Options
+from device_discovery.translate import translate_data
 from tests.custom_drivers.base_test import BaseDriverTest
 from tests.custom_drivers.mock_device import FakePyEZDevice
 
@@ -59,6 +68,41 @@ from tests.custom_drivers.mock_device import FakePyEZDevice
 def test_classify_module_type_junos(part_number, description, name, expected):
     """Optics classify by the Xcvr element name (or MSA part); descriptions never gate."""
     assert classify_module_type_junos(part_number, description, name) == expected
+
+
+@pytest.mark.parametrize("cards,slots,expected", [
+    ([0, 11], [0, 11], {0: 0, 11: 11}),      # the first member of a pair, in either numbering
+    ([12, 23], [12, 23], {12: 12, 23: 23}),  # the second, numbered across the members
+    ([0, 11], [12, 23], {0: 12, 11: 23}),    # the second, numbered from 0 again
+    ([0, 4, 6], [4, 17], {0: 4, 4: 8, 6: 10}),    # so is this one, which its card 0 tells
+    ([4, 14], [4, 17], {4: 4, 14: 14}),      # and this across, which its card 14 tells
+    ([4, 6], [4, 17], {}),                   # it can be either
+    ([0, 12], [0, 11], {}),                  # a slot the member does not have
+    ([0, 24], [12, 23], {}),
+    ([0], None, {}),                         # the slots of the member are not known
+])
+def test_junos_interface_slots(cards, slots, expected):
+    """All line cards of a member have slots of it, or are counted from the first of them."""
+    assert _junos_interface_slots(cards, slots) == expected
+
+
+def test_a_member_without_line_cards_needs_no_slots(caplog):
+    """A member with only Routing Engines has no module that could get interfaces."""
+    chassis = etree.fromstring(
+        "<chassis><chassis-module><name>Routing Engine 0</name></chassis-module></chassis>"
+    )
+    with caplog.at_level(logging.WARNING, logger="custom_napalm.junos"):
+        assert _junos_pair_interface_slots([], {0: chassis}) == {0: {}}
+    assert not caplog.records
+
+
+def test_a_member_listed_twice_keeps_its_modules():
+    """A second item without modules does not hide the modules of the first."""
+    item = "<multi-routing-engine-item><re-name>fpc1</re-name><chassis-inventory>{}</chassis-inventory></multi-routing-engine-item>"
+    card = "<chassis><chassis-module><name>FPC 1</name></chassis-module></chassis>"
+    reply = etree.fromstring(f"<r>{item.format(card)}{item.format('<chassis/>')}</r>")
+    chassis_by_member, _ = _junos_vc_chassis(reply)
+    assert [m.findtext("name") for m in chassis_by_member[1]] == ["FPC 1"]
 
 
 class TestJunOSDriver(BaseDriverTest):
@@ -106,6 +150,140 @@ class TestJunOSDriver(BaseDriverTest):
     def test_get_vlans(self, scenario):
         """Skip: inherited from napalm.junos.junos.JunOSDriver."""
         pytest.skip("inherited from napalm.junos.junos.JunOSDriver")
+
+    @pytest.mark.parametrize("numbered", ["across", "within"])
+    def test_a_modular_pair_has_each_port_and_module_on_its_chassis(self, numbered) -> None:
+        """However a member numbers its line cards, a port is linked to the optic in it."""
+        driver = self._build_driver(self._mock_dir("test_get_modules", f"modular_pair_slots_{numbered}_members"))
+        port = {
+            "is_enabled": True, "is_up": True, "speed": 10000, "mtu": 1500,
+            "mac_address": "", "description": "", "last_flapped": -1.0,
+        }
+        entities = list(translate_data({
+            "driver": "junos",
+            "device": {
+                "hostname": "pair", "vendor": "Juniper", "model": "MX240", "os_version": "1",
+                "serial_number": "SYNMEMBER0", "uptime": 1.0, "fqdn": "pair", "interface_list": [],
+            },
+            "interface": dict.fromkeys(["xe-0/1/0", "vcp-0/1/1", "vcp-1/1/1", "xe-12/1/0", "xe-12/1/1"], port),
+            "interface_ip": {},
+            "chassis_members": driver.get_chassis_members(),
+            "modules": driver.get_modules(),
+            "target_hostname": "pair",
+            "defaults": Defaults(site="Lab"),
+            "options": Options(discover_modules="full"),
+        }))
+
+        serials = {e.device.name: e.device.serial for e in entities if e.HasField("device")}
+        assert {
+            i.name: (serials[i.device.name], i.module.serial)
+            for i in (e.interface for e in entities if e.HasField("interface"))
+        } == {
+            "xe-0/1/0": ("SYNMEMBER0", "SYNM0XCVR0"),
+            "vcp-0/1/1": ("SYNMEMBER0", ""),
+            "vcp-1/1/1": ("SYNMEMBER0", ""),
+            "xe-12/1/0": ("SYNMEMBER1", "SYNM1XCVR0"),
+            "xe-12/1/1": ("SYNMEMBER1", "SYNM1XCVR1"),
+        }
+        modules = [e.module for e in entities if e.HasField("module")]
+        assert {(serials[m.device.name], m.serial) for m in modules} == {
+            (f"SYNMEMBER{serial[4]}", serial) for serial in (
+                "SYNM0FPC0", "SYNM0FPC0P1", "SYNM0XCVR0", "SYNM0XCVR2", "SYNM0FPC1", "SYNM0FPC1P1", "SYNM0XCVR1",
+                "SYNM1FPC0", "SYNM1FPC0M0", "SYNM1XCVR0", "SYNM1XCVR1",
+            )
+        } | {("SYNMEMBER0", "SYNMEMBER0RE0"), ("SYNMEMBER1", "SYNMEMBER1RE0")}
+        bays = [(m.device.name, m.module_bay.name) for m in modules]
+        assert len(set(bays)) == len(bays), "NetBox keeps one module of two in the same bay"
+
+    @pytest.mark.parametrize("inventory,call,answer", [
+        ("line_card_with_mics", "cli", RuntimeError("timeout")),
+        ("line_card_with_mics", "cli", ["error: timeout"]),
+        ("modular_pair_slots_across_members", "cli", RuntimeError("timeout")),
+        ("modular_pair_slots_across_members", "get_virtual_chassis_information", RpcError(rsp="timeout")),
+    ])
+    def test_optics_wait_for_a_run_that_can_name_their_bays(self, inventory, call, answer) -> None:
+        """
+        An optic's bay is named after its port.
+
+        With another name for one run it would be in two bays, since nothing
+        takes it out of that one again. The other modules keep their names, and
+        no interface goes to the line card for that run.
+        """
+        def bays(modules):
+            out = {}
+            for member, data in modules["members"].items():
+                todo = list(data["bays"])
+                while todo:
+                    bay = todo.pop()
+                    out[member, bay["name"]] = bay["module"]["type"]
+                    todo += bay["module"]["sub_bays"]
+            return out
+
+        driver = self._build_driver(self._mock_dir("test_get_modules", inventory))
+        expected = {bay: kind for bay, kind in bays(driver.get_modules()).items() if kind != "transceiver"}
+        setattr(driver.device if call == "cli" else driver.device.rpc, call, MagicMock(side_effect=answer))
+        modules = driver.get_modules()
+        assert bays(modules) == expected
+        assert not any(data["interfaces_by_bay"] for data in modules["members"].values())
+
+    def test_only_ports_name_the_bay_of_an_optic(self) -> None:
+        """An internal interface can have the numbers of a port."""
+        ports = ["at", "et", "fc", "fe", "fte", "ge", "mge", "ot", "so", "vcp", "xe", "xle"]
+        internal = ["gr", "lc", "lt", "pfe", "pfh", "sp"]
+        names = [f"{kind}-1/0/{n}" for n, kind in enumerate(internal + ports)]
+        assert _junos_terse_coords("\n".join(f"{name}   up    down" for name in names)) == {
+            (1, 0, n): name for n, name in enumerate(names) if n >= len(internal)
+        }
+
+    def test_ports_that_are_all_down_are_listed(self) -> None:
+        """A line card without links is no reason to leave its optics out."""
+        driver = MagicMock()
+        driver.device.cli.return_value = "Interface               Admin Link Proto    Local\nxe-0/0/0                down  down\n"
+        assert _junos_fetch_terse(driver) == driver.device.cli.return_value
+
+    def test_cables_in_stacking_ports_keep_a_short_bay_name(self) -> None:
+        """A stacking port can be listed as vcp-255/1/0, which is not a port of its line card."""
+        def part(level, name, *inner):
+            tag = "chassis-" + "sub-" * level + "module"
+            fields = f"<name>{name}</name><part-number>740-1</part-number><serial-number>S</serial-number>"
+            return f"<{tag}>{fields}{''.join(inner)}</{tag}>"
+
+        def member(n, *pics):
+            chassis = f"<chassis>{part(0, 'Routing Engine 0')}{part(0, f'FPC {n}', *pics)}</chassis>"
+            return (
+                f"<multi-routing-engine-item><re-name>fpc{n}</re-name>"
+                f"<chassis-inventory>{chassis}</chassis-inventory></multi-routing-engine-item>"
+            )
+
+        cables = part(1, "PIC 1", part(2, "Xcvr 0"), part(2, "Xcvr 1"))
+        driver = MagicMock()
+        driver.device.cli.return_value = "xe-0/0/0  up  up\nxe-1/0/0:0  up  up\nvcp-255/1/0  up  up\n"
+        driver.device.rpc.get_chassis_inventory.return_value = etree.fromstring(
+            "<multi-routing-engine-results>"
+            + "".join(member(n, part(1, "PIC 0", part(2, "Xcvr 0")), cables) for n in (0, 1))
+            + "</multi-routing-engine-results>"
+        )
+        members = _junos_get_modules_impl(driver)["members"]
+        assert {
+            n: [optic["name"] for pic in members[n]["bays"][1]["module"]["sub_bays"] for optic in pic["module"]["sub_bays"]]
+            for n in (0, 1)
+        } == {
+            0: ["xe-0/0/0", "Xcvr 0", "Xcvr 1"],
+            # Port 0 is split into lanes, so two optics without a listed port have that number.
+            1: ["FPC 1 PIC 0 Xcvr 0", "FPC 1 PIC 1 Xcvr 0", "Xcvr 1"],
+        }
+
+    def test_a_modular_pair_without_slots_has_modules_and_no_links(self, caplog) -> None:
+        """Without the slots of its members no port can be said to be in a line card."""
+        driver = self._build_driver(self._mock_dir("test_get_modules", "modular_pair_without_slot_ranges"))
+        with caplog.at_level(logging.WARNING, logger="custom_napalm.junos"):
+            members = driver.get_modules()["members"]
+        assert [members[n]["interfaces_by_bay"] for n in (0, 1)] == [{}, {}]
+        assert [r.getMessage() for r in caplog.records] == [
+            f"junos.get_modules: the modules of member {n} get no interfaces: "
+            f"cannot tell the slots of its FPCs {cards} from the range it has (not reported)"
+            for n, cards in enumerate([[0, 1], [0]])
+        ]
 
     def test_junos_driver_exposes_get_modules(self) -> None:
         """get_modules() must exist on JunOSDriver after this batch lands."""

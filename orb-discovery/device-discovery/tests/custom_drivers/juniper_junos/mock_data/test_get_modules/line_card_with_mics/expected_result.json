@@ -1,0 +1,108 @@
+{
+  "members": {
+    "null": {
+      "bays": [
+        {
+          "name": "FPC 1",
+          "position": "1",
+          "module": {
+            "model": "750-070000",
+            "serial": "SYNFPC1",
+            "description": "Line card",
+            "type": "linecard",
+            "sub_bays": [
+              {
+                "name": "CPU",
+                "position": "CPU",
+                "module": {
+                  "model": "711-070003",
+                  "serial": "SYNFPC1CPU",
+                  "description": "Line card processor",
+                  "type": "linecard",
+                  "sub_bays": []
+                }
+              },
+              {
+                "name": "MIC 0",
+                "position": "0",
+                "module": {
+                  "model": "750-070002",
+                  "serial": "SYNFPC1M0",
+                  "description": "2x10GE MIC",
+                  "type": "linecard",
+                  "sub_bays": [
+                    {
+                      "name": "xe-1/0/0",
+                      "position": "0",
+                      "module": {
+                        "model": "SFP-10G-SR",
+                        "serial": "SYNXCVR0",
+                        "description": "SFP+-10G-SR",
+                        "type": "transceiver",
+                        "sub_bays": []
+                      }
+                    },
+                    {
+                      "name": "xe-1/0/1",
+                      "position": "1",
+                      "module": {
+                        "model": "SFP-10G-SR",
+                        "serial": "SYNXCVR1",
+                        "description": "SFP+-10G-SR",
+                        "type": "transceiver",
+                        "sub_bays": []
+                      }
+                    },
+                    {
+                      "name": "xe-1/1/0",
+                      "position": "0",
+                      "module": {
+                        "model": "SFP-10G-SR",
+                        "serial": "SYNXCVR2",
+                        "description": "SFP+-10G-SR",
+                        "type": "transceiver",
+                        "sub_bays": []
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "name": "MIC 1",
+                "position": "1",
+                "module": {
+                  "model": "750-070002",
+                  "serial": "SYNFPC1M1",
+                  "description": "1x40GE MIC",
+                  "type": "linecard",
+                  "sub_bays": [
+                    {
+                      "name": "Xcvr 0",
+                      "position": "0",
+                      "module": {
+                        "model": "QSFP-40G-SR4",
+                        "serial": "SYNXCVR3",
+                        "description": "QSFP+-40G-SR4",
+                        "type": "transceiver",
+                        "sub_bays": []
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "interfaces_by_bay": {
+        "FPC 1": [
+          "lc-1/0/0", "lc-1/0/0.32769", "pfe-1/0/0", "pfe-1/0/0.16383", "pfh-1/0/0", "xe-1/0/0", "xe-1/0/1",
+          "xe-1/1/0", "xe-1/1/1", "lc-1/2/0", "xe-1/2/0:0", "xe-1/2/0:1"
+        ],
+        "xe-1/0/0": ["xe-1/0/0"],
+        "xe-1/0/1": ["xe-1/0/1"],
+        "xe-1/1/0": ["xe-1/1/0"]
+      }
+    }
+  }
+}

@@ -32,7 +32,7 @@
                       }
                     },
                     {
-                      "name": "Xcvr 1",
+                      "name": "FPC 0 PIC 0 Xcvr 1",
                       "position": "1",
                       "module": {
                         "model": "SFP-10G-SR",
