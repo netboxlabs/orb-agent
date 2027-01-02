@@ -26,21 +26,76 @@ var ocSpeedToKbps = map[string]int64{
 
 // ocSpeedToType maps a port-speed identityref base to a representative NetBox
 // media interface type. Mirrors device-discovery's detect_type_by_speed table.
-// SPEED_10MB and SPEED_800GB have no clean NetBox media slug used by the reference
-// implementations, so they set Speed (via ocSpeedToKbps) but not a speed-inferred
-// type — they fall through to the policy default.
+// SPEED_10MB says nothing about a port: it sets Speed (via ocSpeedToKbps) but no
+// type, which falls through to the policy default.
 var ocSpeedToType = map[string]string{
 	"SPEED_100MB":  "100base-tx",
 	"SPEED_1GB":    "1000base-t",
 	"SPEED_2500MB": "2.5gbase-t",
 	"SPEED_5GB":    "5gbase-t",
-	"SPEED_10GB":   "10gbase-x-sfpp",
+	"SPEED_10GB":   type10GBaseT,
 	"SPEED_25GB":   "25gbase-x-sfp28",
 	"SPEED_40GB":   "40gbase-x-qsfpp",
 	"SPEED_50GB":   "50gbase-x-sfp56",
 	"SPEED_100GB":  "100gbase-x-qsfp28",
 	"SPEED_200GB":  "200gbase-x-qsfp56",
-	"SPEED_400GB":  "400gbase-x-qsfp112",
+	"SPEED_400GB":  "400gbase-x-qsfpdd",
+	"SPEED_800GB":  "800gbase-x-qsfpdd",
+}
+
+// type10GBaseT is the type of a 10G port that is not known to be a cage.
+const type10GBaseT = "10gbase-t"
+
+// otherCageRe matches the part numbers of adapters and of optics for the cage
+// of a faster port.
+var otherCageRe = regexp.MustCompile(`^CVR-|QSFP|OSFP|QDD|CFP`)
+
+// cageType10G returns the type of the 10G cage that holds the optic with this
+// part number: SFP+ unless it names another, and "" for the cage of a faster port.
+func cageType10G(partNumber string) string {
+	pn := strings.ToUpper(strings.TrimSpace(partNumber))
+	switch {
+	case otherCageRe.MatchString(pn):
+		return ""
+	case strings.HasPrefix(pn, "XFP"):
+		return "10gbase-x-xfp"
+	case strings.HasPrefix(pn, "X2-"):
+		return "10gbase-x-x2"
+	case strings.HasPrefix(pn, "XENPAK-"):
+		return "10gbase-x-xenpak"
+	}
+	return "10gbase-x-sfpp"
+}
+
+// portCages returns the type at 10G of each port that holds a transceiver of its
+// own, by the interface leaves in ports. A port names its transceiver, which can
+// be one the device does not have. One that several ports name is split into
+// lanes, and says nothing about the cage of a 10G port; a LAG or subinterface
+// that names it is no port.
+func portCages(profile *Profile, snap map[string]any, ports map[string]map[string]any) map[string]string {
+	typeLeaf, transceiverLeaf := profile.Interfaces.Keys["type"], profile.Interfaces.Keys["transceiver"]
+	holders := map[string][]string{}
+	for port, leaves := range ports {
+		name := toStr(leaves[transceiverLeaf])
+		parent, _, dotted := strings.Cut(port, ".")
+		if name == "" || dotted && ports[parent] != nil {
+			continue
+		}
+		switch resolveInterfaceType(port, identityRefBase(leaves[typeLeaf]), "", "", "", nil) {
+		case "lag", "virtual":
+			continue
+		}
+		holders[name] = append(holders[name], port)
+	}
+	components, _ := componentsByKey(profile, snap)
+	cages := map[string]string{}
+	for name, held := range holders {
+		leaves := components[name]
+		if len(held) == 1 && componentType(leaves[profile.Components.Keys["type"]]) == "TRANSCEIVER" {
+			cages[held[0]] = cageType10G(toStr(leaves[profile.Components.Keys["part"]]))
+		}
+	}
+	return cages
 }
 
 // ocDuplex maps an OpenConfig negotiated-duplex-mode (identityRefBase-normalized:
@@ -122,9 +177,11 @@ func normalizeMAC(s string) string {
 //  5. defaultType ("other" or the policy interface default)
 //
 // ocTypeBase and speedEnum are the identityRefBase-stripped values of the
-// state/type and ethernet/state/port-speed leaves ("" when absent). userPatterns
-// is the per-call compiled policy interface_patterns.
-func resolveInterfaceType(name, ocTypeBase, speedEnum, defaultType string, userPatterns []compiledIfacePattern) string {
+// state/type and ethernet/state/port-speed leaves ("" when absent). cage is the
+// port's type at 10G if it is known to be a cage, which the speed does not tell
+// from copper ("" when not known; see portCages). userPatterns is the per-call
+// compiled policy interface_patterns.
+func resolveInterfaceType(name, ocTypeBase, speedEnum, cage, defaultType string, userPatterns []compiledIfacePattern) string {
 	for _, p := range userPatterns {
 		// Defensive: skip an empty pattern type so it can never set Interface.Type
 		// to "" (policy validation already rejects these) and never short-circuit
@@ -142,6 +199,9 @@ func resolveInterfaceType(name, ocTypeBase, speedEnum, defaultType string, userP
 		}
 	}
 	if t, ok := ocSpeedToType[speedEnum]; ok {
+		if t == type10GBaseT && cage != "" {
+			return cage
+		}
 		return t
 	}
 	return defaultType

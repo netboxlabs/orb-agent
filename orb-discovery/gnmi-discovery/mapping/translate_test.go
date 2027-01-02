@@ -598,8 +598,8 @@ func TestTranslateInterfacesEnrichment(t *testing.T) {
 	require.Equal(t, "00:1C:73:00:00:01", *e1.PrimaryMacAddress.MacAddress) // uppercased
 	require.NotNil(t, e1.Lag)
 	require.Equal(t, "Port-Channel1", *e1.Lag.Name)
-	require.Nil(t, e1.Lag.Type)                  // matcher-only stub
-	require.Equal(t, "10gbase-x-sfpp", *e1.Type) // speed-based (name has no media hint)
+	require.Nil(t, e1.Lag.Type)             // matcher-only stub
+	require.Equal(t, "10gbase-t", *e1.Type) // speed-based (name has no media hint)
 
 	e2 := byName["Ethernet2"]
 	require.Nil(t, e2.PrimaryMacAddress) // all-zero MAC skipped
@@ -608,6 +608,77 @@ func TestTranslateInterfacesEnrichment(t *testing.T) {
 	po := byName["Port-Channel1"]
 	require.Equal(t, "lag", *po.Type) // OC state/type
 	require.Nil(t, po.Lag)            // the LAG itself has no aggregate-id
+}
+
+// At 10G the speed does not tell copper from a cage. A port with a transceiver
+// of its own is a cage, and the transceiver's part number says which.
+func TestTranslateInterfaceTypeByTransceiver(t *testing.T) {
+	store, err := LoadProfiles("")
+	require.NoError(t, err)
+	base, ok := store.Get("_base")
+	require.True(t, ok)
+	require.Contains(t, base.SubscribePaths(), "/interfaces/interface[name=*]/state/transceiver")
+	snap := map[string]any{}
+	port := func(name, speed, transceiver string) {
+		snap["/interfaces/interface[name="+name+"]/ethernet/state/port-speed"] = "openconfig-if-ethernet:" + speed
+		if transceiver != "" {
+			snap["/interfaces/interface[name="+name+"]/state/transceiver"] = transceiver
+		}
+	}
+	component := func(name, typ, part string) {
+		snap["/components/component[name="+name+"]/state/type"] = "openconfig-platform-types:" + typ
+		if part != "" {
+			snap["/components/component[name="+name+"]/state/part-no"] = part
+		}
+	}
+	port("Ethernet1", "SPEED_10GB", "Ethernet1 transceiver")
+	component("Ethernet1 transceiver", "TRANSCEIVER", "SFP-10G-SR")
+	port("Ethernet2", "SPEED_10GB", "Ethernet2 transceiver")
+	component("Ethernet2 transceiver", "TRANSCEIVER", "XFP-10G-SR")
+	port("Ethernet3", "SPEED_10GB", "Ethernet3 transceiver")
+	component("Ethernet3 transceiver", "TRANSCEIVER", "") // no part number
+	port("Ethernet4", "SPEED_10GB", "")
+	port("Ethernet5", "SPEED_10GB", "Ethernet5 transceiver") // names one the device does not list
+	port("Ethernet6", "SPEED_10GB", "Ethernet6-Port")
+	component("Ethernet6-Port", "PORT", "")
+	port("Ethernet7/1", "SPEED_10GB", "Ethernet7 transceiver") // two lanes of one transceiver
+	port("Ethernet7/2", "SPEED_10GB", "Ethernet7 transceiver")
+	component("Ethernet7 transceiver", "TRANSCEIVER", "PN-4X10G")
+	port("Ethernet8", "SPEED_10GB", "Ethernet8 transceiver")
+	component("Ethernet8 transceiver", "TRANSCEIVER", "QSFP-40G-SR4")
+	port("Ethernet9", "SPEED_25GB", "Ethernet9 transceiver")
+	component("Ethernet9 transceiver", "TRANSCEIVER", "SFP-25G-SR")
+	// What is no port does not share the transceiver with one.
+	snap["/interfaces/interface[name=Aggregate1]/state/type"] = "iana-if-type:ieee8023adLag"
+	snap["/interfaces/interface[name=Aggregate1]/state/transceiver"] = "Ethernet1 transceiver"
+	snap["/interfaces/interface[name=Port-Channel1]/state/transceiver"] = "Ethernet1 transceiver" // no type
+	snap["/interfaces/interface[name=Ethernet2.100]/state/transceiver"] = "Ethernet2 transceiver"
+
+	for path := range snap {
+		require.True(t, base.AllowsPath(path), path)
+	}
+	types := map[string]string{}
+	for _, e := range translateInterfaces(base, snap, &diode.Device{Name: strptr("sw1")}, nil, nil, nil, nil) {
+		if i, ok := e.(*diode.Interface); ok {
+			types[*i.Name] = *i.Type
+		}
+	}
+	require.Equal(t, map[string]string{
+		"Ethernet1":   "10gbase-x-sfpp",
+		"Ethernet2":   "10gbase-x-xfp",
+		"Ethernet3":   "10gbase-x-sfpp",
+		"Ethernet4":   "10gbase-t",
+		"Ethernet5":   "10gbase-t",
+		"Ethernet6":   "10gbase-t",
+		"Ethernet7/1": "10gbase-t",
+		"Ethernet7/2": "10gbase-t",
+		"Ethernet8":   "10gbase-t",
+		"Ethernet9":   "25gbase-x-sfp28",
+
+		"Aggregate1":    "lag",
+		"Port-Channel1": "lag",
+		"Ethernet2.100": "other",
+	}, types)
 }
 
 func TestTranslateInterfaceDuplex(t *testing.T) {

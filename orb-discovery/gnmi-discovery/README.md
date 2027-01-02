@@ -177,7 +177,11 @@ Each interface's NetBox type is resolved per-interface by this precedence:
    `10GE/25GE/40GE/100GE` + `Eth-Trunk`/`Vlanif`, and
    `Port-channel`/`PortChannel`/`ae`/`Bundle-Ether` → `lag`.
 5. Speed-based media — the `ethernet/state/port-speed` identityref
-   (`SPEED_10GB` → `10gbase-x-sfpp`, etc.).
+   (`SPEED_25GB` → `25gbase-x-sfp28`, etc.). At 10G, which copper and cages
+   share, the port is `10gbase-t`, or `10gbase-x-sfpp` if its
+   `state/transceiver` names a transceiver of its own: `10gbase-x-xfp`, `-x2`
+   or `-xenpak` if the part number starts with that, and `10gbase-t` if it is
+   one for a faster port or an adapter (QSFP, OSFP, CFP, `CVR-`).
 6. `interface.if_type` — the policy default.
 7. `"other"` — last resort when no default is set.
 
@@ -248,7 +252,7 @@ To add vendor-specific overrides without rebuilding, mount a directory and pass 
 gnmi-discovery -profiles-dir /etc/gnmi-profiles ...
 ```
 
-A profile override file uses `extends: _base` to inherit bundled paths and override only the differences.
+A profile override file uses `extends: _base` to inherit bundled paths and override only the differences. One that does not, or that replaces `_base`, reads only the paths it has: without `transceiver: state/transceiver` in the keys of its interfaces, every 10G port typed by its speed is `10gbase-t`.
 
 ## Run gnmi-discovery
 

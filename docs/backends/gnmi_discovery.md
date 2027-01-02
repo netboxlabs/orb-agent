@@ -237,7 +237,7 @@ Each interface's NetBox type is resolved per interface, in precedence order:
 2. `interface_patterns` — the first matching regex assigns its `type` (wins over the rest).
 3. OpenConfig `state/type` — the discovered identityref maps to a NetBox type for structural families (LAG → `lag`; loopback/VLAN/tunnel/prop-virtual → `virtual`).
 4. Built-in name rules — media from names such as `GigabitEthernet` or `xe-`, and LAGs (see below); used only when `state/type` gave no structural family.
-5. Port speed — `ethernet/state/port-speed` picks a media type.
+5. Port speed — `ethernet/state/port-speed` picks a media type. At 10G the speed does not tell copper from a cage: the port is `10gbase-t`, unless its `state/transceiver` names a transceiver of its own that is for a 10G cage. Then it is `10gbase-x-xfp`, `10gbase-x-x2` or `10gbase-x-xenpak` if the part number starts with that, else `10gbase-x-sfpp`. A profile in `profiles_dir` that does not extend `_base` needs `transceiver: state/transceiver` in the keys of its interfaces for this. Earlier releases sent `10gbase-x-sfpp` for every 10G port, `400gbase-x-qsfp112` for 400G (now `400gbase-x-qsfpdd`) and the policy's default for 800G (now `800gbase-x-qsfpdd`).
 6. The policy's `interface.if_type` default, else `other`.
 
 #### LAG membership

@@ -22,6 +22,9 @@ interfaces:
     mac_address: ethernet/state/mac-address
     lag_member: ethernet/state/aggregate-id
     duplex: ethernet/state/negotiated-duplex-mode
+    # The component of the port's transceiver (openconfig-platform-transceiver). A
+    # 10G port that has one is a cage, which its speed does not tell from copper.
+    transceiver: state/transceiver
 components:
   list_path: /components/component
   keys:

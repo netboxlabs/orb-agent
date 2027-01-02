@@ -543,6 +543,7 @@ func translateInterfaces(profile *Profile, snap map[string]any, dev *diode.Devic
 	macLeafPath := profile.Interfaces.Keys["mac_address"]
 	lagLeafPath := profile.Interfaces.Keys["lag_member"]
 	duplexLeafPath := profile.Interfaces.Keys["duplex"]
+	cages := portCages(profile, snap, byKey)
 
 	var out []diode.Entity
 	var lagClaims []lagClaim
@@ -563,7 +564,7 @@ func translateInterfaces(profile *Profile, snap map[string]any, dev *diode.Devic
 		if speedLeafPath != "" {
 			speedEnum = identityRefBase(leaves[speedLeafPath])
 		}
-		resolvedType := resolveInterfaceType(key, ocTypeBase, speedEnum, defaultType, compiledPatterns)
+		resolvedType := resolveInterfaceType(key, ocTypeBase, speedEnum, cages[key], defaultType, compiledPatterns)
 		iface := &diode.Interface{
 			Device: dev,
 			Name:   strptr(key),
