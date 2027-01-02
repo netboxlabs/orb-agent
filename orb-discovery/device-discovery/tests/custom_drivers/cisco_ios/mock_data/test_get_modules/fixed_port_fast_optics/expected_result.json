@@ -1,0 +1,122 @@
+{
+  "members": {
+    "null": {
+      "bays": [
+        {
+          "name": "FiftyGigE1/0/1",
+          "position": "FiftyGigE1/0/1",
+          "module": {
+            "model": "SFP-50G-SR-S",
+            "serial": "OPT0003001",
+            "description": "50GBASE-SR SFP56",
+            "type": "transceiver",
+            "sub_bays": []
+          }
+        },
+        {
+          "name": "FiftyGigE1/0/2",
+          "position": "FiftyGigE1/0/2",
+          "module": {
+            "model": "SFP-50G-LR-S",
+            "serial": "OPT0003002",
+            "description": "50GBASE-LR SFP56",
+            "type": "transceiver",
+            "sub_bays": []
+          }
+        },
+        {
+          "name": "HundredGigE1/0/3",
+          "position": "HundredGigE1/0/3",
+          "module": {
+            "model": "QSFP-100G-SR4-S",
+            "serial": "OPT0003003",
+            "description": "100GBASE SR4 QSFP",
+            "type": "transceiver",
+            "sub_bays": []
+          }
+        },
+        {
+          "name": "HundredGigE1/0/4",
+          "position": "HundredGigE1/0/4",
+          "module": {
+            "model": "QSFP-100G-LR4-S",
+            "serial": "OPT0003004",
+            "description": "100GBASE LR4 QSFP",
+            "type": "transceiver",
+            "sub_bays": []
+          }
+        },
+        {
+          "name": "TwoHundredGigE1/0/5",
+          "position": "TwoHundredGigE1/0/5",
+          "module": {
+            "model": "QDD-2X100-SR4-S",
+            "serial": "OPT0003005",
+            "description": "2x100GBASE SR4 QSFP-DD",
+            "type": "transceiver",
+            "sub_bays": []
+          }
+        },
+        {
+          "name": "TwoHundredGigE1/0/6",
+          "position": "TwoHundredGigE1/0/6",
+          "module": {
+            "model": "QSFP-200G-SR4-S",
+            "serial": "OPT0003006",
+            "description": "200GBASE SR4 QSFP56",
+            "type": "transceiver",
+            "sub_bays": []
+          }
+        },
+        {
+          "name": "FourHundredGigE1/0/7",
+          "position": "FourHundredGigE1/0/7",
+          "module": {
+            "model": "QDD-400G-DR4-S",
+            "serial": "OPT0003007",
+            "description": "400GBASE DR4 QSFP-DD",
+            "type": "transceiver",
+            "sub_bays": []
+          }
+        },
+        {
+          "name": "FourHundredGigE1/0/8",
+          "position": "FourHundredGigE1/0/8",
+          "module": {
+            "model": "QDD-400-CU1M",
+            "serial": "OPT0003008",
+            "description": "400G passive cable",
+            "type": "transceiver",
+            "sub_bays": []
+          }
+        }
+      ],
+      "interfaces_by_bay": {
+        "FiftyGigE1/0/1": [
+          "FiftyGigE1/0/1"
+        ],
+        "FiftyGigE1/0/2": [
+          "FiftyGigE1/0/2"
+        ],
+        "HundredGigE1/0/3": [
+          "HundredGigE1/0/3"
+        ],
+        "HundredGigE1/0/4": [
+          "HundredGigE1/0/4"
+        ],
+        "TwoHundredGigE1/0/5": [
+          "TwoHundredGigE1/0/5"
+        ],
+        "TwoHundredGigE1/0/6": [
+          "TwoHundredGigE1/0/6"
+        ],
+        "FourHundredGigE1/0/7": [
+          "FourHundredGigE1/0/7"
+        ],
+        "FourHundredGigE1/0/8": [
+          "FourHundredGigE1/0/8"
+        ]
+      }
+    }
+  }
+}

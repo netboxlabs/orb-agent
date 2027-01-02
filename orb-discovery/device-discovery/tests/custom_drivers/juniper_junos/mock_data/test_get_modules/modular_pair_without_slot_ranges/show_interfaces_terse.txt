@@ -1,0 +1,8 @@
+Interface               Admin Link Proto    Local                 Remote
+xe-0/1/0                up    up
+xe-0/1/0.0              up    up   inet     192.0.2.1/31
+vcp-0/1/1               up    up
+vcp-1/1/1               up    up
+xe-12/1/0               up    up
+xe-12/1/0.0             up    up   inet     192.0.2.3/31
+xe-12/1/1               up    down

@@ -1,0 +1,20 @@
+<virtual-chassis-information>
+  <member-list>
+    <member>
+      <member-status>Prsnt</member-status>
+      <member-id>0</member-id>
+      <member-serial-number>SYNMEMBER0</member-serial-number>
+      <member-model>mx240</member-model>
+      <member-priority>129</member-priority>
+      <member-role>Master*</member-role>
+    </member>
+    <member>
+      <member-status>Prsnt</member-status>
+      <member-id>1</member-id>
+      <member-serial-number>SYNMEMBER1</member-serial-number>
+      <member-model>mx240</member-model>
+      <member-priority>129</member-priority>
+      <member-role>Backup</member-role>
+    </member>
+  </member-list>
+</virtual-chassis-information>

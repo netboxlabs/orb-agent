@@ -1,0 +1,170 @@
+{
+  "members": {
+    "0": {
+      "bays": [
+        {
+          "name": "Routing Engine 0",
+          "position": "0",
+          "module": {
+            "model": "740-031116",
+            "serial": "SYNMEMBER0RE0",
+            "description": "RE-S-1800x4",
+            "type": "supervisor",
+            "sub_bays": []
+          }
+        },
+        {
+          "name": "FPC 0",
+          "position": "0",
+          "module": {
+            "model": "750-070000",
+            "serial": "SYNM0FPC0",
+            "description": "Line card",
+            "type": "linecard",
+            "sub_bays": [
+              {
+                "name": "FPC 0 PIC 1",
+                "position": "1",
+                "module": {
+                  "model": "750-070001",
+                  "serial": "SYNM0FPC0P1",
+                  "description": "2x10GE SFPP",
+                  "type": "linecard",
+                  "sub_bays": [
+                    {
+                      "name": "xe-0/1/0",
+                      "position": "0",
+                      "module": {
+                        "model": "SFP-10G-SR",
+                        "serial": "SYNM0XCVR0",
+                        "description": "SFP+-10G-SR",
+                        "type": "transceiver",
+                        "sub_bays": []
+                      }
+                    },
+                    {
+                      "name": "FPC 0 PIC 1 Xcvr 1",
+                      "position": "1",
+                      "module": {
+                        "model": "SFP-10G-SR",
+                        "serial": "SYNM0XCVR2",
+                        "description": "SFP+-10G-SR",
+                        "type": "transceiver",
+                        "sub_bays": []
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "name": "FPC 1",
+          "position": "1",
+          "module": {
+            "model": "750-070000",
+            "serial": "SYNM0FPC1",
+            "description": "Line card",
+            "type": "linecard",
+            "sub_bays": [
+              {
+                "name": "FPC 1 PIC 1",
+                "position": "1",
+                "module": {
+                  "model": "750-070001",
+                  "serial": "SYNM0FPC1P1",
+                  "description": "2x10GE SFPP",
+                  "type": "linecard",
+                  "sub_bays": [
+                    {
+                      "name": "FPC 1 PIC 1 Xcvr 1",
+                      "position": "1",
+                      "module": {
+                        "model": "SFP-10G-SR",
+                        "serial": "SYNM0XCVR1",
+                        "description": "SFP+-10G-SR",
+                        "type": "transceiver",
+                        "sub_bays": []
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "interfaces_by_bay": {
+        "FPC 0": ["xe-0/1/0", "xe-0/1/0.0"],
+        "xe-0/1/0": ["xe-0/1/0"]
+      }
+    },
+    "1": {
+      "bays": [
+        {
+          "name": "Routing Engine 0",
+          "position": "0",
+          "module": {
+            "model": "740-031116",
+            "serial": "SYNMEMBER1RE0",
+            "description": "RE-S-1800x4",
+            "type": "supervisor",
+            "sub_bays": []
+          }
+        },
+        {
+          "name": "FPC 0",
+          "position": "0",
+          "module": {
+            "model": "750-070000",
+            "serial": "SYNM1FPC0",
+            "description": "Line card",
+            "type": "linecard",
+            "sub_bays": [
+              {
+                "name": "FPC 0 MIC 0",
+                "position": "0",
+                "module": {
+                  "model": "750-070002",
+                  "serial": "SYNM1FPC0M0",
+                  "description": "2x10GE MIC",
+                  "type": "linecard",
+                  "sub_bays": [
+                    {
+                      "name": "xe-12/1/0",
+                      "position": "0",
+                      "module": {
+                        "model": "SFP-10G-SR",
+                        "serial": "SYNM1XCVR0",
+                        "description": "SFP+-10G-SR",
+                        "type": "transceiver",
+                        "sub_bays": []
+                      }
+                    },
+                    {
+                      "name": "xe-12/1/1",
+                      "position": "1",
+                      "module": {
+                        "model": "SFP-10G-SR",
+                        "serial": "SYNM1XCVR1",
+                        "description": "SFP+-10G-SR",
+                        "type": "transceiver",
+                        "sub_bays": []
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "interfaces_by_bay": {
+        "FPC 0": ["xe-12/1/0", "xe-12/1/0.0", "xe-12/1/1"],
+        "xe-12/1/0": ["xe-12/1/0"],
+        "xe-12/1/1": ["xe-12/1/1"]
+      }
+    }
+  }
+}

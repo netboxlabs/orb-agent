@@ -1,3 +1,4 @@
 Interface               Admin Link Proto    Local                 Remote
 xe-0/0/0                up    up
+vcp-0/0/1               up    up
 xe-12/0/0               up    up

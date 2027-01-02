@@ -1,0 +1,73 @@
+<chassis-inventory xmlns:junos="http://xml.juniper.net/junos/*/junos">
+<chassis junos:style="inventory">
+<name>Chassis</name>
+<serial-number>SYNCHASSIS</serial-number>
+<description>MX240</description>
+<chassis-module>
+<name>FPC 1</name>
+<part-number>750-070000</part-number>
+<serial-number>SYNFPC1</serial-number>
+<description>Line card</description>
+<chassis-sub-module>
+<name>CPU</name>
+<part-number>711-070003</part-number>
+<serial-number>SYNFPC1CPU</serial-number>
+<description>Line card processor</description>
+</chassis-sub-module>
+<chassis-sub-module>
+<name>MIC 0</name>
+<part-number>750-070002</part-number>
+<serial-number>SYNFPC1M0</serial-number>
+<description>2x10GE MIC</description>
+<chassis-sub-sub-module>
+<name>PIC 0</name>
+<part-number>BUILTIN</part-number>
+<serial-number>BUILTIN</serial-number>
+<description>2x10GE SFPP</description>
+<chassis-sub-sub-sub-module>
+<name>Xcvr 0</name>
+<part-number>SFP-10G-SR</part-number>
+<serial-number>SYNXCVR0</serial-number>
+<description>SFP+-10G-SR</description>
+</chassis-sub-sub-sub-module>
+<chassis-sub-sub-sub-module>
+<name>Xcvr 1</name>
+<part-number>SFP-10G-SR</part-number>
+<serial-number>SYNXCVR1</serial-number>
+<description>SFP+-10G-SR</description>
+</chassis-sub-sub-sub-module>
+</chassis-sub-sub-module>
+<chassis-sub-sub-module>
+<name>PIC 1</name>
+<part-number>BUILTIN</part-number>
+<serial-number>BUILTIN</serial-number>
+<description>2x10GE SFPP</description>
+<chassis-sub-sub-sub-module>
+<name>Xcvr 0</name>
+<part-number>SFP-10G-SR</part-number>
+<serial-number>SYNXCVR2</serial-number>
+<description>SFP+-10G-SR</description>
+</chassis-sub-sub-sub-module>
+</chassis-sub-sub-module>
+</chassis-sub-module>
+<chassis-sub-module>
+<name>MIC 1</name>
+<part-number>750-070002</part-number>
+<serial-number>SYNFPC1M1</serial-number>
+<description>1x40GE MIC</description>
+<chassis-sub-sub-module>
+<name>PIC 2</name>
+<part-number>BUILTIN</part-number>
+<serial-number>BUILTIN</serial-number>
+<description>1x40GE QSFPP</description>
+<chassis-sub-sub-sub-module>
+<name>Xcvr 0</name>
+<part-number>QSFP-40G-SR4</part-number>
+<serial-number>SYNXCVR3</serial-number>
+<description>QSFP+-40G-SR4</description>
+</chassis-sub-sub-sub-module>
+</chassis-sub-sub-module>
+</chassis-sub-module>
+</chassis-module>
+</chassis>
+</chassis-inventory>

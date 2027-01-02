@@ -1,0 +1,14 @@
+Interface               Admin Link Proto    Local                 Remote
+lc-1/0/0                up    up
+lc-1/0/0.32769          up    up   vpls
+pfe-1/0/0               up    up
+pfe-1/0/0.16383         up    up   inet
+                                   inet6
+pfh-1/0/0               up    up
+xe-1/0/0                up    up
+xe-1/0/1                up    up
+xe-1/1/0                up    up
+xe-1/1/1                up    up
+lc-1/2/0                up    up
+xe-1/2/0:0              up    up
+xe-1/2/0:1              up    up

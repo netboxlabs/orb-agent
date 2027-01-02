@@ -1,0 +1,22 @@
+<virtual-chassis-information>
+  <member-list>
+    <member>
+      <member-status>Prsnt</member-status>
+      <member-id>0</member-id>
+      <fpc-slot-range>(FPC   0- 11)</fpc-slot-range>
+      <member-serial-number>SYNMEMBER0</member-serial-number>
+      <member-model>mx240</member-model>
+      <member-priority>129</member-priority>
+      <member-role>Master*</member-role>
+    </member>
+    <member>
+      <member-status>Prsnt</member-status>
+      <member-id>1</member-id>
+      <fpc-slot-range>(FPC  12- 23)</fpc-slot-range>
+      <member-serial-number>SYNMEMBER1</member-serial-number>
+      <member-model>mx240</member-model>
+      <member-priority>129</member-priority>
+      <member-role>Backup</member-role>
+    </member>
+  </member-list>
+</virtual-chassis-information>

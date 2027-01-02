@@ -22,6 +22,12 @@
 <serial-number>OPTM01P0X0</serial-number>
 <description>SFP+-10G-SR</description>
 </chassis-sub-sub-module>
+<chassis-sub-sub-module>
+<name>Xcvr 1</name>
+<part-number>SFP-10G-SR</part-number>
+<serial-number>OPTM01P0X1</serial-number>
+<description>SFP+-10G-SR</description>
+</chassis-sub-sub-module>
 </chassis-sub-module>
 </chassis-module>
 </chassis>

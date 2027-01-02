@@ -1,0 +1,106 @@
+<multi-routing-engine-results xmlns:junos="http://xml.juniper.net/junos/*/junos">
+<multi-routing-engine-item>
+<re-name>member0</re-name>
+<chassis-inventory>
+<chassis junos:style="inventory">
+<name>Chassis</name>
+<serial-number>SYNMEMBER0</serial-number>
+<description>MX240</description>
+<chassis-module>
+<name>Routing Engine 0</name>
+<part-number>740-031116</part-number>
+<serial-number>SYNMEMBER0RE0</serial-number>
+<description>RE-S-1800x4</description>
+</chassis-module>
+<chassis-module>
+<name>FPC 0</name>
+<part-number>750-070000</part-number>
+<serial-number>SYNM0FPC0</serial-number>
+<description>Line card</description>
+<chassis-sub-module>
+<name>PIC 1</name>
+<part-number>750-070001</part-number>
+<serial-number>SYNM0FPC0P1</serial-number>
+<description>2x10GE SFPP</description>
+<chassis-sub-sub-module>
+<name>Xcvr 0</name>
+<part-number>SFP-10G-SR</part-number>
+<serial-number>SYNM0XCVR0</serial-number>
+<description>SFP+-10G-SR</description>
+</chassis-sub-sub-module>
+<chassis-sub-sub-module>
+<name>Xcvr 1</name>
+<part-number>SFP-10G-SR</part-number>
+<serial-number>SYNM0XCVR2</serial-number>
+<description>SFP+-10G-SR</description>
+</chassis-sub-sub-module>
+</chassis-sub-module>
+</chassis-module>
+<chassis-module>
+<name>FPC 1</name>
+<part-number>750-070000</part-number>
+<serial-number>SYNM0FPC1</serial-number>
+<description>Line card</description>
+<chassis-sub-module>
+<name>PIC 1</name>
+<part-number>750-070001</part-number>
+<serial-number>SYNM0FPC1P1</serial-number>
+<description>2x10GE SFPP</description>
+<chassis-sub-sub-module>
+<name>Xcvr 1</name>
+<part-number>SFP-10G-SR</part-number>
+<serial-number>SYNM0XCVR1</serial-number>
+<description>SFP+-10G-SR</description>
+</chassis-sub-sub-module>
+</chassis-sub-module>
+</chassis-module>
+</chassis>
+</chassis-inventory>
+</multi-routing-engine-item>
+<multi-routing-engine-item>
+<re-name>member1</re-name>
+<chassis-inventory>
+<chassis junos:style="inventory">
+<name>Chassis</name>
+<serial-number>SYNMEMBER1</serial-number>
+<description>MX240</description>
+<chassis-module>
+<name>Routing Engine 0</name>
+<part-number>740-031116</part-number>
+<serial-number>SYNMEMBER1RE0</serial-number>
+<description>RE-S-1800x4</description>
+</chassis-module>
+<chassis-module>
+<name>FPC 0</name>
+<part-number>750-070000</part-number>
+<serial-number>SYNM1FPC0</serial-number>
+<description>Line card</description>
+<chassis-sub-module>
+<name>MIC 0</name>
+<part-number>750-070002</part-number>
+<serial-number>SYNM1FPC0M0</serial-number>
+<description>2x10GE MIC</description>
+<chassis-sub-sub-module>
+<name>PIC 1</name>
+<part-number>BUILTIN</part-number>
+<serial-number>BUILTIN</serial-number>
+<description>2x10GE SFPP</description>
+<chassis-sub-sub-sub-module>
+<name>Xcvr 0</name>
+<part-number>SFP-10G-SR</part-number>
+<serial-number>SYNM1XCVR0</serial-number>
+<description>SFP+-10G-SR</description>
+</chassis-sub-sub-sub-module>
+<chassis-sub-sub-sub-module>
+<name>Xcvr 1</name>
+<part-number>SFP-10G-SR</part-number>
+<serial-number>SYNM1XCVR1</serial-number>
+<description>SFP+-10G-SR</description>
+</chassis-sub-sub-sub-module>
+</chassis-sub-sub-module>
+</chassis-sub-module>
+</chassis-module>
+</chassis>
+</chassis-inventory>
+</multi-routing-engine-item>
+</multi-routing-engine-results>

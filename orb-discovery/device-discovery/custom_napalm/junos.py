@@ -571,6 +571,7 @@ def _junos_extract_module_from_elem(elem) -> _ModuleEntry | None:
 
 
 def _junos_optic_bay_name(
+    name: str,
     position: str,
     *,
     fpc: int | None,
@@ -579,7 +580,7 @@ def _junos_optic_bay_name(
     self_routes: list[tuple[int, str]],
 ) -> str:
     """
-    Name an Xcvr sub-bay by its canonical ifname when correlated, else "Xcvr N".
+    Name an Xcvr sub-bay by its canonical ifname when correlated, else ``name``.
 
     The (fpc,pic,port) coordinate is matched against the ``show interfaces
     terse`` rows. The translator looks up ``interfaces_by_bay[bay.name]`` — there is never
@@ -588,7 +589,7 @@ def _junos_optic_bay_name(
     mode. Naming the sub-bay by the canonical ifname + self-routing it lets
     the translator's deepest-wins logic link the interface to the optic —
     parity with the eos/nxos drivers. When no terse row matches (port not in
-    terse output), keep ``"Xcvr N"`` and do NOT self-route.
+    terse output), keep ``name`` and do NOT self-route.
 
     Records ``(fpc, ifname)`` in ``self_routes`` so the caller can route the
     self-route into the member that owns that FPC (preserving VC offset-FPC
@@ -596,10 +597,10 @@ def _junos_optic_bay_name(
     """
     port = _maybe_int(position)
     if fpc is None or pic is None or port is None:
-        return f"Xcvr {position}"
+        return name
     ifname = coord_to_ifname.get((fpc, pic, port))
     if not ifname:
-        return f"Xcvr {position}"
+        return name
     self_routes.append((fpc, ifname))
     return ifname
 
@@ -610,75 +611,122 @@ def _junos_walk_sub_bays(
     depth: int,
     fpc: int | None,
     pic: int | None,
-    coord_to_ifname: dict[tuple[int, int, int], str],
+    place: str,
+    full_names: bool,
+    coord_to_ifname: dict[tuple[int, int, int], str] | None,
     self_routes: list[tuple[int, str]],
 ) -> list[_ModuleBay]:
     """
-    Recurse into chassis-sub-module / chassis-sub-sub-module children.
+    Recurse into the chassis-sub-module, -sub-sub-module, ... children.
 
-    Threads FPC + PIC context and the (fpc,pic,port)→ifname map so each Xcvr
-    can name its sub-bay by the canonical ifname (see _junos_optic_bay_name).
-    At depth 2 the child is a PIC (parse its position into ``pic``); at depth
-    3 it is an Xcvr (the leaf optic).
+    A line card has its optics in PICs, or in the PICs of its MICs. Threads
+    FPC + PIC context and the (fpc,pic,port)→ifname map so each Xcvr can name
+    its sub-bay by the canonical ifname (see _junos_optic_bay_name). Without
+    that map the optics are left out, as their sub-bays would get other names.
+
+    ``place`` names the line card and the parts of it that lead to
+    ``parent_elem``. It is put before the names of the parts in there, which
+    other line cards have too: always for an optic whose port is not in the
+    map, and for all of them if ``full_names``.
     """
-    if depth > 3:
+    if depth > 4:
         return []
-    tag = "chassis-sub-module" if depth == 2 else "chassis-sub-sub-module"
     out: list[_ModuleBay] = []
-    for child in _find_children(parent_elem, tag):
+    for child in _find_children(parent_elem, "chassis-" + "sub-" * (depth - 1) + "module"):
         name = _text(_find_child(child, "name")).strip()
         if not name:
             continue
-        # PIC N / Xcvr N — position is the trailing integer.
-        position = name.split()[-1] if name.split() else name
-        # At depth 2 this child is a PIC: parse its slot so the optic leaf
-        # below knows its (fpc,pic,port) coordinate.
-        child_pic = _maybe_int(position) if depth == 2 else pic
-        module = _junos_extract_module_from_elem(child)
-        if module is None:
-            # Serial-less intermediate container (e.g. a built-in PIC/MIC
-            # with a part-number but empty serial): _validate_bay would drop
-            # it anyway, but its optic CHILDREN do have serials. Recurse and
-            # HOIST those children to the nearest emittable ancestor (the FPC)
-            # rather than dropping the whole subtree. A serial-less LEAF (no
-            # recursable children) stays skipped. Hoisting up a level keeps
-            # the optics within MAX_BAY_DEPTH.
-            hoisted = _junos_walk_sub_bays(
-                child, depth=depth + 1, fpc=fpc, pic=child_pic,
-                coord_to_ifname=coord_to_ifname, self_routes=self_routes,
-            )
-            if hoisted:
-                out.extend(hoisted)
+        # MIC N / PIC N / Xcvr N — position is the trailing integer.
+        position = name.split()[-1]
+        is_pic = name.startswith("PIC ")
+        is_optic = name.startswith("Xcvr ")
+        if is_optic and coord_to_ifname is None:
             continue
-        module.sub_bays = _junos_walk_sub_bays(
-            child, depth=depth + 1, fpc=fpc, pic=child_pic,
+        sub_bays = _junos_walk_sub_bays(
+            child, depth=depth + 1, fpc=fpc, pic=_maybe_int(position) if is_pic else pic,
+            place=f"{place}{name} ", full_names=full_names,
             coord_to_ifname=coord_to_ifname, self_routes=self_routes,
         )
-        # At depth 3 the child is the Xcvr optic — name it by canonical ifname
-        # when its coordinate correlates to a terse row (self-routed there).
-        if depth == 3:
+        # The PICs of a MIC are built into it, so they are no modules.
+        module = None if is_pic and depth > 2 else _junos_extract_module_from_elem(child)
+        if module is None:
+            # Such a PIC, or a serial-less intermediate container (e.g. a
+            # built-in PIC/MIC with a part-number but empty serial), which
+            # _validate_bay would drop anyway. Its optic CHILDREN do have
+            # serials: HOIST them to the nearest emittable ancestor rather than
+            # dropping the whole subtree, which also keeps the optics within
+            # MAX_BAY_DEPTH. A LEAF without children stays skipped.
+            out.extend(sub_bays)
+            continue
+        module.sub_bays = sub_bays
+        bay_name = place + name if full_names or is_optic else name
+        if is_optic:
             bay_name = _junos_optic_bay_name(
-                position, fpc=fpc, pic=pic,
+                bay_name, position, fpc=fpc, pic=pic,
                 coord_to_ifname=coord_to_ifname, self_routes=self_routes,
             )
-        else:
-            bay_name = name
         out.append(_ModuleBay(name=bay_name, position=position, module=module))
     return out
 
 
+def _junos_fpc_number(name: str) -> int | None:
+    """Return N of ``FPC N``, and None for a Routing Engine, whose number is no FPC slot."""
+    return _maybe_int(name.split()[-1]) if name.startswith("FPC ") else None
+
+
+def _junos_interface_slots(cards: list[int], slots: list[int] | None) -> dict[int, int]:
+    """
+    Map the FPC numbers of one member of a modular pair to slots in interface names.
+
+    The names number the slots across the members: ``xe-12/0/0`` is in the first
+    slot of a member that has 12 to 23, which are its ``slots``. Its inventory
+    can say ``FPC 12`` or count from 0 again, the same way for all its ``cards``.
+
+    Returns an empty map if that leaves open in which slots they are.
+    """
+    if not slots:
+        return {}
+    first, last = slots
+    fits = {n for n in (0, first) if all(first <= card + n <= last for card in cards)}
+    return {card: card + n for n in fits for card in cards} if len(fits) == 1 else {}
+
+
+def _junos_shorten_optic_bays(bays: list[_ModuleBay]) -> None:
+    """
+    Name the optics of the only line card ``Xcvr N`` instead of after their place.
+
+    That is for those without a listed port, such as the cables in stacking
+    ports. Two with the same number keep their longer names.
+    """
+    optics: dict[str, list[_ModuleBay]] = {}
+    todo = list(bays)
+    while todo:
+        bay = todo.pop()
+        todo += bay.module.sub_bays
+        if " Xcvr " in bay.name:
+            optics.setdefault(f"Xcvr {bay.position}", []).append(bay)
+    for name, same in optics.items():
+        if len(same) == 1:
+            same[0].name = name
+
+
 def _junos_parse_chassis(
     chassis_elem,
-    coord_to_ifname: dict[tuple[int, int, int], str],
+    coord_to_ifname: dict[tuple[int, int, int], str] | None,
     self_routes: list[tuple[int, str]],
+    interface_slots: dict[int, int] | None = None,
 ) -> list[_ModuleBay]:
     """
     Top-level: enumerate FPC / Routing Engine modules under one <chassis>.
 
-    For each FPC bay at slot F, threads ``fpc=F`` into the sub-bay walk so
-    optic sub-bays can be named by their canonical ifname. ``self_routes``
-    accumulates ``(fpc, ifname)`` pairs the caller routes into the owning
-    member's interfaces_by_bay.
+    For each FPC bay, threads the slot it has in interface names as ``fpc``
+    into the sub-bay walk so optic sub-bays can be named by their canonical
+    ifname. ``self_routes`` accumulates ``(fpc, ifname)`` pairs the caller
+    routes into the owning member's interfaces_by_bay.
+
+    ``interface_slots`` has these slots for a member of a modular pair (see
+    _junos_interface_slots), whose parts are also named after their FPC. It is
+    None where the FPC has the same slot in the names.
     """
     bays: list[_ModuleBay] = []
     for module_elem in _find_children(chassis_elem, "chassis-module"):
@@ -693,35 +741,45 @@ def _junos_parse_chassis(
         if not (lname.startswith("fpc ") or lname.startswith("routing engine ")):
             continue
         position = name.split()[-1] if name.split() else name
-        # Only FPC bays carry optics with (fpc,pic,port) coords; a Routing
-        # Engine bay's position is not an FPC slot, so leave fpc=None there.
-        fpc = _maybe_int(position) if name.startswith("FPC ") else None
+        # Only FPC bays carry optics with (fpc,pic,port) coords.
+        fpc = _junos_fpc_number(name)
+        if interface_slots is not None:
+            fpc = interface_slots.get(fpc)
         module = _junos_extract_module_from_elem(module_elem)
         if module is None:
             continue
         module.sub_bays = _junos_walk_sub_bays(
             module_elem, depth=2, fpc=fpc, pic=None,
+            place=f"{name} ", full_names=interface_slots is not None,
             coord_to_ifname=coord_to_ifname, self_routes=self_routes,
         )
         bays.append(_ModuleBay(name=name, position=position, module=module))
+    if interface_slots is None and sum(_junos_fpc_number(bay.name) is not None for bay in bays) == 1:
+        _junos_shorten_optic_bays(bays)
     return bays
 
 
-# Junos ifname: <media>-<fpc>/<pic>/<port>(.unit)? — e.g. xe-0/1/3, et-12/0/0.
-_JUNOS_IFNAME_RE = re.compile(r"^[a-z]+-(\d+)/(\d+)/(\d+)(?:\.\d+)?$")
+# A port that can hold an optic: <media>-<fpc>/<pic>/<port>(.unit)? — e.g.
+# xe-0/1/3, et-12/0/0. Interfaces of the line card itself, such as lc-1/0/0 or
+# pfe-1/0/0, can have the numbers of its first port.
+_JUNOS_IFNAME_RE = re.compile(r"^(?:at|et|fc|fe|fte|ge|mge|ot|so|vcp|xe|xle)-(\d+)/(\d+)/(\d+)(?:\.\d+)?$")
 
 
-def _junos_terse_coords(raw: str) -> dict[tuple[int, int, int], str]:
+def _junos_terse_coords(raw: str) -> dict[tuple[int, int, int], str] | None:
     """
     Parse ``show interfaces terse`` into a (fpc,pic,port)→base-ifname map.
+
+    Returns None without any output (see _junos_fetch_terse).
 
     The base ifname strips any ``.unit`` so an optic correlates to the
     physical interface (``xe-0/1/3``) rather than a logical unit
     (``xe-0/1/3.0``). The first physical match for a coordinate wins; later
     logical-unit lines for the same physical port don't overwrite it.
     """
+    if not raw:
+        return None
     coords: dict[tuple[int, int, int], str] = {}
-    for line in (raw or "").splitlines():
+    for line in raw.splitlines():
         token = line.split(" ", 1)[0].strip()
         m = _JUNOS_IFNAME_RE.match(token)
         if not m:
@@ -733,10 +791,10 @@ def _junos_terse_coords(raw: str) -> dict[tuple[int, int, int], str]:
 
 
 def _junos_terse_fpc_ifnames(
-    raw: str, fpc_to_member: dict[int, int] | None
+    raw: str, fpc_bays: dict[int, tuple[int, str]] | None
 ) -> dict[int | None, dict[str, list[str]]]:
     """
-    Group terse ifnames by (member_id, ``"FPC <slot>"``) for the FPC linecard.
+    Group terse ifnames by (member_id, ``"FPC <n>"``) for the FPC linecard.
 
     In Junos the ifname like ``ge-1/0/3`` encodes (FPC slot 1, PIC 0, port
     3). The leading integer is the GLOBAL FPC slot in both modes — it is NOT
@@ -744,18 +802,17 @@ def _junos_terse_fpc_ifnames(
     0-11, member 1: FPC 12-23, ...), so ``xe-12/0/0`` is member 1's line
     card, not member 12.
 
-    ``fpc_to_member is None`` selects standalone mode: a single chassis keyed
-    ``None``. ``fpc_to_member`` (FPC slot -> VC member id) selects VC mode:
-    each interface is routed to the member that owns its FPC; an interface
-    whose FPC is in no member's inventory (empty slot) is SKIPPED rather than
-    attached to a phantom member.
+    ``fpc_bays is None`` selects standalone mode: a single chassis keyed
+    ``None``. ``fpc_bays`` (FPC slot -> VC member id and bay name) selects VC
+    mode: each interface is routed to the member that owns its FPC; an
+    interface whose FPC is in no member's inventory (empty slot) is SKIPPED
+    rather than attached to a phantom member.
 
-    The returned bay key is the ACTUAL ``"FPC <slot>"``, matching the ``name``
+    The returned bay key is the ACTUAL ``"FPC <n>"``, matching the ``name``
     field on the top-level ``_ModuleBay``. The translator keys
     ``interfaces_by_bay`` lookups by ``bay_data["name"]``, so a mismatched key
     silently produces zero interface-to-module links.
     """
-    vc_mode = fpc_to_member is not None
     ifaces_by_member: dict[int | None, dict[str, list[str]]] = {}
     for line in (raw or "").splitlines():
         token = line.split(" ", 1)[0].strip()
@@ -766,107 +823,153 @@ def _junos_terse_fpc_ifnames(
             slot = int(token.split("-", 1)[1].split("/", 1)[0])
         except (ValueError, IndexError):
             continue
-        if vc_mode:
-            member_key = fpc_to_member.get(slot)
+        if fpc_bays is None:
+            member_key, bay_name = None, f"FPC {slot}"
+        elif slot in fpc_bays:
+            member_key, bay_name = fpc_bays[slot]
+        else:
             # FPC not in any member's inventory (empty slot / parse gap):
             # don't attach to a phantom member.
-            if member_key is None:
-                continue
-        else:
-            member_key = None
-        bay_name = f"FPC {slot}"
+            continue
         ifaces_by_member.setdefault(member_key, {}).setdefault(bay_name, []).append(token)
     return ifaces_by_member
 
 
+# A row of ``show interfaces terse``: an interface and its admin state.
+_JUNOS_TERSE_ROW_RE = re.compile(r"^\S+ +(?:up|down)\b", re.MULTILINE)
+
+
 def _junos_fetch_terse(driver) -> str:
-    """Run ``show interfaces terse``; return raw text ("" on failure)."""
+    """Run ``show interfaces terse``; return raw text ("" if it lists no interface)."""
     try:
-        return driver.device.cli("show interfaces terse") or ""
+        raw = driver.device.cli("show interfaces terse") or ""
+        if _JUNOS_TERSE_ROW_RE.search(raw):
+            return raw
+        failure = raw.strip() or "no output"
     except Exception as e:
-        logger.warning("junos.get_modules: show interfaces terse failed: %s", e)
-        return ""
+        failure = e
+    logger.warning("junos.get_modules: show interfaces terse failed, leaving out the optics: %s", failure)
+    return ""
 
 
 def _junos_merge_self_routes(
     ifaces_by_member: dict[int | None, dict[str, list[str]]],
     self_routes: list[tuple[int, str]],
-    fpc_to_member: dict[int, int] | None,
+    fpc_bays: dict[int, tuple[int, str]] | None,
 ) -> None:
     """
     Add ``ifname -> [ifname]`` self-routes into the owning member's bucket.
 
     Each self-route carries the optic's FPC. In standalone mode every route
-    lands in the ``None`` bucket; in VC mode it routes to
-    ``fpc_to_member[fpc]`` so an optic on FPC 12 lands in member 1 (offset-FPC
+    lands in the ``None`` bucket; in VC mode it routes to the member in
+    ``fpc_bays[fpc]`` so an optic on FPC 12 lands in member 1 (offset-FPC
     member mapping preserved). The translator's deepest-wins logic then links
     the interface to the transceiver rather than the FPC linecard.
     """
     for fpc, ifname in self_routes:
-        if fpc_to_member is None:
+        if fpc_bays is None:
             member_key: int | None = None
+        elif fpc in fpc_bays:
+            member_key, _ = fpc_bays[fpc]
         else:
-            member_key = fpc_to_member.get(fpc)
-            if member_key is None:
-                continue
+            continue
         ifaces_by_member.setdefault(member_key, {})[ifname] = [ifname]
 
 
-def _junos_fpc_to_member(member_bays: dict[int, list[_ModuleBay]]) -> dict[int, int]:
-    """
-    Map global FPC slot -> VC member id from each member's chassis bays.
-
-    ``bay.position`` is the trailing FPC integer (``_junos_parse_chassis``
-    sets it via ``name.split()[-1]``). Gate on "FPC " so a Routing Engine
-    bay (position like "0") is never mistaken for an FPC slot.
-    """
-    fpc_to_member: dict[int, int] = {}
+def _junos_fpc_bays(
+    member_bays: dict[int, list[_ModuleBay]], interface_slots: dict[int, dict[int, int]]
+) -> dict[int, tuple[int, str]]:
+    """Map the FPC slot in interface names -> VC member id and name of the FPC's bay."""
+    fpc_bays: dict[int, tuple[int, str]] = {}
     for member_id, bays in member_bays.items():
         for bay in bays:
-            if bay.name.startswith("FPC "):
-                try:
-                    fpc_to_member[int(bay.position)] = member_id
-                except (ValueError, TypeError):
-                    continue
-    return fpc_to_member
+            fpc = _junos_fpc_number(bay.name)
+            if member_id in interface_slots:
+                fpc = interface_slots[member_id].get(fpc)
+            if fpc is not None:
+                fpc_bays[fpc] = (member_id, bay.name)
+    return fpc_bays
 
 
-def _junos_modules_from_vc(driver, rpc_root) -> dict | None:
+def _junos_pair_interface_slots(members: list[dict], chassis_by_member: dict) -> dict[int, dict[int, int]]:
+    """Run _junos_interface_slots for each member of a modular pair."""
+    slots = {m["id"]: m.get("slots") for m in members}
+    interface_slots: dict[int, dict[int, int]] = {}
+    for member_id, chassis in chassis_by_member.items():
+        names = (_text(_find_child(m, "name")).strip() for m in _find_children(chassis, "chassis-module"))
+        cards = [n for n in map(_junos_fpc_number, names) if n is not None]
+        interface_slots[member_id] = _junos_interface_slots(cards, slots.get(member_id))
+        if cards and not interface_slots[member_id]:
+            logger.warning(
+                "junos.get_modules: the modules of member %d get no interfaces: "
+                "cannot tell the slots of its FPCs %s from the range it has (%s)",
+                member_id, cards, slots.get(member_id) or "not reported",
+            )
+    return interface_slots
+
+
+# How a multi-routing-engine reply names a virtual chassis member: "fpc1", or
+# "member1" where the members are modular chassis.
+_JUNOS_MEMBER_RE = re.compile(r"(fpc|member)(\d+)")
+
+
+def _junos_vc_chassis(rpc_root) -> tuple[dict, bool]:
     """
-    Build the module envelope for the VC-of-modular path.
+    Map VC member id -> its ``<chassis>``, and tell if the reply says ``memberN``.
 
     Iterates ``<multi-routing-engine-item>`` children; each carries its
     own ``<chassis-inventory><chassis>`` subtree and an ``<re-name>``
-    (``fpcN``) whose trailing integer is the dispatch member id.
+    (``_JUNOS_MEMBER_RE``) whose trailing integer is the dispatch member id.
     """
-    # Parse terse FIRST so the chassis walk can name optic sub-bays by their
-    # canonical ifname (the coord map doesn't depend on fpc_to_member).
-    raw = _junos_fetch_terse(driver)
-    coord_to_ifname = _junos_terse_coords(raw)
-    self_routes: list[tuple[int, str]] = []
-    member_bays: dict[int, list[_ModuleBay]] = {}
+    chassis_by_member = {}
+    modular = False
     for item in _find_children(rpc_root, "multi-routing-engine-item"):
-        re_name = _text(_find_child(item, "re-name")).strip()
-        # Pattern: "fpc0" / "fpc1" / ...; the trailing integer is the
-        # member id we'll use as the dispatch key.
-        try:
-            member_id = int(re_name.removeprefix("fpc"))
-        except ValueError:
+        re_name = _JUNOS_MEMBER_RE.fullmatch(_text(_find_child(item, "re-name")).strip())
+        if re_name is None:
             continue
         ci = _find_child(item, "chassis-inventory")
         if ci is None:
             continue
         chassis = _find_child(ci, "chassis")
-        if chassis is None:
+        # An item without modules must not hide those of the same member.
+        if chassis is None or not _find_children(chassis, "chassis-module"):
             continue
-        bays = _junos_parse_chassis(chassis, coord_to_ifname, self_routes)
+        chassis_by_member[int(re_name[2])] = chassis
+        modular = modular or re_name[1] == "member"
+    return chassis_by_member, modular
+
+
+def _junos_modules_from_vc(driver, rpc_root) -> dict | None:
+    """Build the module envelope for the VC-of-modular path."""
+    chassis_by_member, modular = _junos_vc_chassis(rpc_root)
+    raw = _junos_fetch_terse(driver)
+    if modular:
+        # The ports between the members have the slot of their own chassis, so
+        # those of both can have the same name.
+        raw = "\n".join(line for line in raw.splitlines() if not line.startswith("vcp-"))
+    # Parse terse FIRST so the chassis walk can name optic sub-bays by their
+    # canonical ifname (the coord map doesn't depend on fpc_bays).
+    coord_to_ifname = _junos_terse_coords(raw)
+    interface_slots: dict[int, dict[int, int]] = {}
+    if modular:
+        reported = _junos_get_chassis_members_impl(driver)
+        if reported is None:
+            logger.warning("junos.get_modules: no Virtual Chassis members reported, leaving out the optics")
+            coord_to_ifname = None
+        interface_slots = _junos_pair_interface_slots(
+            reported["members"] if reported else [], chassis_by_member
+        )
+    self_routes: list[tuple[int, str]] = []
+    member_bays: dict[int, list[_ModuleBay]] = {}
+    for member_id, chassis in chassis_by_member.items():
+        bays = _junos_parse_chassis(chassis, coord_to_ifname, self_routes, interface_slots.get(member_id))
         if bays:
             member_bays[member_id] = bays
     if not member_bays:
         return None
-    fpc_to_member = _junos_fpc_to_member(member_bays)
-    ifaces_by_member = _junos_terse_fpc_ifnames(raw, fpc_to_member)
-    _junos_merge_self_routes(ifaces_by_member, self_routes, fpc_to_member)
+    fpc_bays = _junos_fpc_bays(member_bays, interface_slots)
+    ifaces_by_member = _junos_terse_fpc_ifnames(raw, fpc_bays)
+    _junos_merge_self_routes(ifaces_by_member, self_routes, fpc_bays)
     return _modules_to_payload({
         member_id: _MemberModules(
             bays=bays,

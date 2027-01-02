@@ -30,6 +30,17 @@
                         "type": "transceiver",
                         "sub_bays": []
                       }
+                    },
+                    {
+                      "name": "vcp-0/0/1",
+                      "position": "1",
+                      "module": {
+                        "model": "SFP-10G-SR",
+                        "serial": "OPTM01P0X1",
+                        "description": "SFP+-10G-SR",
+                        "type": "transceiver",
+                        "sub_bays": []
+                      }
                     }
                   ]
                 }
@@ -39,8 +50,9 @@
         }
       ],
       "interfaces_by_bay": {
-        "FPC 0": ["xe-0/0/0"],
-        "xe-0/0/0": ["xe-0/0/0"]
+        "FPC 0": ["xe-0/0/0", "vcp-0/0/1"],
+        "xe-0/0/0": ["xe-0/0/0"],
+        "vcp-0/0/1": ["vcp-0/0/1"]
       }
     },
     "1": {
