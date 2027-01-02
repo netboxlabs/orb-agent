@@ -1310,12 +1310,17 @@ func TranslateAsStack(
 	// 4. Re-route Interface.Device for member-owned ports, without those
 	//    of a dropped id and their dependent IPs/MACs. What is on no
 	//    member is the master's: LAGs, SVIs, loopbacks, mgmt ports.
+	//    A parent is on the same member, unless PruneNestedRefs finds
+	//    the only port of its name on another.
 	entities, unitOf := newChassisRouter(inv, oids, logger).withoutPortsOf(inv.DroppedIDs, entities, ifIndexByIface)
 	for _, e := range entities {
 		if iface := interfaceOf(e); iface != nil {
 			iface.Device = master
 			if member, ok := memberByID[unitOf[iface]]; ok {
 				iface.Device = member
+			}
+			if iface.Parent != nil {
+				iface.Parent.Device = iface.Device
 			}
 		}
 	}

@@ -1061,6 +1061,7 @@ func TestTranslateAsStack_NothingNamesAPortLeftOut(t *testing.T) {
 			line := iface.GetName() + " " + *iface.Device.Name
 			if iface.Parent != nil {
 				line += " of " + *iface.Parent.Name
+				assert.Equal(t, *iface.Device.Name, *iface.Parent.Device.Name, line)
 			}
 			sent = append(sent, line)
 		}

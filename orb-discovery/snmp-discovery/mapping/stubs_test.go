@@ -1036,6 +1036,19 @@ func TestPruneNestedRefs_ParentWithAddressesIsOnItsMember(t *testing.T) {
 	assert.Equal(t, "stack", *units["me0"].Parent.Device.Name, "a name on two members tells of neither")
 }
 
+// An address stays on the member of its interface when another member has one of that
+// name without an address.
+func TestPruneNestedRefs_AddressStaysOnItsMember(t *testing.T) {
+	master, member := &diode.Device{Name: strPtr("stack")}, &diode.Device{Name: strPtr("stack-2")}
+	for _, tt := range []struct{ with, without *diode.Device }{{master, member}, {member, master}} {
+		ip := &diode.IPAddress{Address: strPtr("192.0.2.1/24"), AssignedObject: &diode.Interface{Name: strPtr("me0"), Device: tt.with}}
+
+		PruneNestedRefs([]diode.Entity{master, member, &diode.Interface{Name: strPtr("me0"), Device: tt.without}, ip}, master, nil)
+
+		assert.Equal(t, *tt.with.Name, *ip.AssignedObject.(*diode.Interface).Device.Name)
+	}
+}
+
 // The cycle-closer branch on a stack: the unit keeps its primary-carrying
 // device stub, the parent gets the plain cached one for the same member.
 func TestPruneNestedRefs_IPAssignedStubParentOnStackCycleCloser(t *testing.T) {

@@ -382,11 +382,14 @@ func PruneNestedRefs(entities []diode.Entity, currentDevice *diode.Device, prima
 		return newInterfaceStub(ref, stubFor(resolveIfaceOwner(ref)))
 	}
 
-	// unitOwner is the device an IP-assigned interface was routed to. The
-	// interface is not in the top-level index, so resolveIfaceOwner answers
-	// with its own Device, which TranslateAsStack has already routed;
+	// unitOwner is the device an IP-assigned interface was routed to: its own
+	// Device, which TranslateAsStack has already routed. A snapshot's copy of
+	// it is resolved by name instead, as its Device is from before that.
 	// currentDevice is the fallback the cycle-closer path always applied.
 	unitOwner := func(iface *diode.Interface) *diode.Device {
+		if iface.Device != nil && slices.Contains(assignedByName[strDeref(iface.Name)], iface) {
+			return iface.Device
+		}
 		if owner := resolveIfaceOwner(iface); owner != nil {
 			return owner
 		}
