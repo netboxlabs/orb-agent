@@ -38,20 +38,19 @@ var memberPortRe = regexp.MustCompile(`^(?:\d*[A-Za-z][A-Za-z-]*|\d*[A-Za-z-]*(?
 // `strings.HasPrefix` would also swallow legitimate stack 3-tuple
 // names like "FastEthernet0/0/0" (member 0, slot 0, port 0). Non-stack
 // 2-tuple physical ports fail to parse a member id via memberPortRe
-// and routeInterface's fallback routes them to master anyway.
+// and TranslateAsStack routes them to master anyway.
 var masterOnlyPrefixes = []string{
 	"Vlan", "Loopback", "Lo", "Port-channel", "Po",
 	"Tunnel", "Tu", "BVI", "Bundle-Ether", "Null",
-	"mgmt", "Management", "ManagementEthernet",
+	"mgmt", "Management", "ManagementEthernet", "MEth0/",
 }
 
 // ParseMemberID extracts the stack-member id from ifName, the name of a
 // physical port or of a subinterface or lane of one (see memberPortRe).
 // Returns ok=false for names of two numbers or fewer, LAGs, SVIs,
 // loopbacks, tunnels, BVIs, Bundle-Ether, Null, and mgmt interfaces —
-// callers should route those to master. The id can be no member's, as in
-// "MEth0/0/1" or in the name of a FEX port ("Gi101/1/0/1"): callers should
-// route these to master too.
+// callers should route those to master. The id can be no member's, as in the
+// name of a FEX port ("Gi101/1/0/1"): callers should route these to master too.
 func ParseMemberID(ifName string) (int, bool) {
 	for _, p := range masterOnlyPrefixes {
 		if strings.HasPrefix(ifName, p) {
@@ -154,7 +153,7 @@ func newChassisRouter(inv ChassisInventory, oids ObjectIDValueMap, logger *slog.
 			}
 			ifIdxStr := strings.TrimPrefix(val, oidIfEntryIfIndexNoDot)
 			ifIdx, err := strconv.Atoi(ifIdxStr)
-			if err != nil {
+			if err != nil || ifIdx <= 0 {
 				continue
 			}
 			candidates[ifIdx] = append(candidates[ifIdx], aliasRow{
@@ -248,62 +247,71 @@ func (r *chassisRouter) chassisOf(ent string) (id int, isMember, ok bool) {
 	return 0, false, false
 }
 
-// unitOf gives the number of the unit an interface is on: that of the chassis
-// entAliasMappingTable puts it on, which needs no name, or the one in its name. It
-// can be that of no member.
-func (r *chassisRouter) unitOf(iface *diode.Interface, ifIndex int) (int, bool) {
-	if ifIndex > 0 {
-		if id, ok := r.routeIfIndex(ifIndex); ok {
-			return id, true
-		}
-	}
-	return ParseMemberID(strDeref(iface.Name))
-}
-
 // withoutPortsOf leaves the interfaces of units out of entities, with one warning for
-// each unit. Their subinterfaces go with them, and so do their addresses, even as the
-// primary address of the device. One that is left out has no device then: nothing that
-// is sent may name it.
-func (r *chassisRouter) withoutPortsOf(units map[int]struct{}, entities []diode.Entity, ifIndexByIface map[*diode.Interface]int) []diode.Entity {
-	out := map[*diode.Interface]bool{} // whether each is left out
+// each unit, and gives the numbers of the units the others are on. The addresses on an
+// interface that is left out go with it, even as the primary address of the device. It
+// has no device then: nothing that is sent may name it.
+//
+// The unit of an interface is that of the chassis entAliasMappingTable puts it on, which
+// needs no name, or else that of its port, or else the one in its name. It can be that of
+// no member.
+func (r *chassisRouter) withoutPortsOf(units map[int]struct{}, entities []diode.Entity, ifIndexByIface map[*diode.Interface]int) ([]diode.Entity, map[*diode.Interface]int) {
+	ifaces := map[*diode.Interface]struct{}{}
 	for _, e := range entities {
 		if iface := interfaceOf(e); iface != nil {
-			out[iface] = false
+			ifaces[iface] = struct{}{}
 		}
 	}
 	// By name, which puts a port before its subinterfaces.
 	byName := func(a, b *diode.Interface) int { return strings.Compare(strDeref(a.Name), strDeref(b.Name)) }
 
-	kept, unitOfPort, count := map[string]bool{}, map[string]int{}, map[int]int{}
-	for _, iface := range slices.SortedFunc(maps.Keys(out), byName) {
+	const none = -1
+	isOut := func(unit int) bool { _, listed := units[unit]; return listed }
+	// Of several ports with one name, a subinterface goes with one that is sent, and with
+	// the one of the lowest unit.
+	isBefore := func(a, b int) bool { return isOut(b) && !isOut(a) || isOut(a) == isOut(b) && a < b }
+	unitOf, ports, count := map[*diode.Interface]int{}, map[string]int{}, map[int]int{}
+	for _, iface := range slices.SortedFunc(maps.Keys(ifaces), byName) {
 		name := strDeref(iface.Name)
-		id, ok := r.unitOf(iface, ifIndexByIface[iface])
-		if port := ExtractParentInterfaceName(name); !ok && port != "" && !kept[port] {
-			id, ok = unitOfPort[port]
+		port, hasPort := ports[ExtractParentInterfaceName(name)]
+		unit, ok := r.routeIfIndex(ifIndexByIface[iface])
+		if !ok && hasPort {
+			unit, ok = port, true
+		} else if !ok {
+			unit, ok = ParseMemberID(name)
 		}
-		if _, listed := units[id]; !ok || !listed {
-			kept[name] = true
+		if !ok {
+			unit = none
+		}
+		if other, seen := ports[name]; name != "" && (!seen || isBefore(unit, other)) {
+			ports[name] = unit
+		}
+		if isOut(unit) {
+			count[unit]++
+			iface.Device = nil
+			r.logger.Debug("interface of a dropped chassis row skipped", "ifName", name, "member_id", unit)
 			continue
 		}
-		out[iface], unitOfPort[name] = true, id
-		count[id]++
-		iface.Device = nil
-		r.logger.Debug("interface of a dropped chassis row skipped", "ifName", name, "member_id", id)
+		unitOf[iface] = unit
+		if hasPort && isOut(port) {
+			iface.Parent = nil
+		}
 	}
-	for _, id := range slices.Sorted(maps.Keys(count)) {
-		r.logger.Warn("interfaces of a dropped chassis row skipped", "member_id", id, "interfaces", count[id])
+	for _, unit := range slices.Sorted(maps.Keys(count)) {
+		r.logger.Warn("interfaces of a dropped chassis row skipped", "member_id", unit, "interfaces", count[unit])
 	}
 
 	device := CurrentDeviceFrom(entities)
 	sent := make([]diode.Entity, 0, len(entities))
 	for _, e := range entities {
-		if !out[interfaceOf(e)] {
+		iface := interfaceOf(e)
+		if _, kept := unitOf[iface]; kept || iface == nil {
 			sent = append(sent, e)
 		} else if ip, isIP := e.(*diode.IPAddress); isIP {
 			unsetPrimary(device, ip)
 		}
 	}
-	return sent
+	return sent, unitOf
 }
 
 // unsetPrimary keeps device from naming ip as a primary address of its own.

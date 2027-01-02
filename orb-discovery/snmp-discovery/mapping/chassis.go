@@ -1232,10 +1232,20 @@ func TranslateAsStack(
 		if tag, ok := assetTags[inv.Members[0].ID]; ok && master.AssetTag == nil && claim(tag) {
 			master.AssetTag = StringPtr(tag)
 		}
-		if len(inv.Vacant) == 0 {
+		// When no port has the number of this unit in its name, the names are not numbered
+		// as the rows are.
+		if len(inv.Vacant) == 0 || !slices.ContainsFunc(entities, func(e diode.Entity) bool {
+			iface := interfaceOf(e)
+			if iface == nil {
+				return false
+			}
+			id, ok := ParseMemberID(strDeref(iface.Name))
+			return ok && id == inv.Members[0].ID
+		}) {
 			return entities
 		}
-		return newChassisRouter(inv, oids, logger).withoutPortsOf(inv.Vacant, entities, ifIndexByIface)
+		entities, _ = newChassisRouter(inv, oids, logger).withoutPortsOf(inv.Vacant, entities, ifIndexByIface)
+		return entities
 	}
 
 	// Stack (>= 2 chassis rows): full emission.
@@ -1297,15 +1307,16 @@ func TranslateAsStack(
 		memberDevices = append(memberDevices, dev)
 	}
 
-	// 4. Re-route Interface.Device for member-owned ports.
-	//    Routing precedence: entAliasMappingTable -> ParseMemberID
-	//    fallback. Dropped-id ports are skipped (excluded from output)
-	//    along with their dependent IPs/MACs.
-	router := newChassisRouter(inv, oids, logger)
-	entities = router.withoutPortsOf(inv.DroppedIDs, entities, ifIndexByIface)
+	// 4. Re-route Interface.Device for member-owned ports, without those
+	//    of a dropped id and their dependent IPs/MACs. What is on no
+	//    member is the master's: LAGs, SVIs, loopbacks, mgmt ports.
+	entities, unitOf := newChassisRouter(inv, oids, logger).withoutPortsOf(inv.DroppedIDs, entities, ifIndexByIface)
 	for _, e := range entities {
 		if iface := interfaceOf(e); iface != nil {
-			iface.Device = memberByID[routeInterface(iface, ifIndexByIface, router, inv, memberByID)]
+			iface.Device = master
+			if member, ok := memberByID[unitOf[iface]]; ok {
+				iface.Device = member
+			}
 		}
 	}
 
@@ -1397,22 +1408,6 @@ func TranslateAsStack(
 	}
 	out = append(out, others...)
 	return out
-}
-
-// routeInterface gives the member an interface belongs to, and the lowest one,
-// the master, when nothing tells of a member: LAGs, SVIs, loopbacks, mgmt ports.
-func routeInterface(
-	iface *diode.Interface,
-	ifIndexByIface map[*diode.Interface]int,
-	router *chassisRouter,
-	inv ChassisInventory,
-	memberByID map[int]*diode.Device,
-) int {
-	id, _ := router.unitOf(iface, ifIndexByIface[iface])
-	if _, isMember := memberByID[id]; isMember {
-		return id
-	}
-	return inv.Members[0].ID
 }
 
 // interfaceOf gives the interface e is, or the one e, an address, is on, and nil

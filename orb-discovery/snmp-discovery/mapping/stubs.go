@@ -6,6 +6,7 @@
 package mapping
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/netboxlabs/diode-sdk-go/diode"
@@ -309,7 +310,7 @@ func PruneNestedRefs(entities []diode.Entity, currentDevice *diode.Device, prima
 				if v.Address != nil {
 					liveIfaceByAddr[*v.Address] = append(liveIfaceByAddr[*v.Address], i)
 				}
-				if i.Name != nil {
+				if i.Name != nil && !slices.Contains(assignedByName[*i.Name], i) {
 					assignedByName[*i.Name] = append(assignedByName[*i.Name], i)
 				}
 			}
@@ -348,11 +349,11 @@ func PruneNestedRefs(entities []diode.Entity, currentDevice *diode.Device, prima
 	}
 
 	// resolveIfaceOwner returns the owner Device for a nested Interface
-	// ref, re-resolving by NAME against the top-level Interface index
-	// (when one exists) so a stale Parent.Device (set by
-	// ResolveSubinterfaceParents before TranslateAsStack) is corrected
-	// to the current owner. Only rewrites the owner when the top-level
-	// lookup is unambiguous: if multiple top-level interfaces share the
+	// ref, re-resolving by NAME against the top-level Interface index,
+	// or else the IP-assigned interfaces, so a stale Parent.Device (set
+	// by ResolveSubinterfaceParents before TranslateAsStack) is corrected
+	// to the current owner. Only rewrites the owner when the
+	// lookup is unambiguous: if multiple interfaces share the
 	// same name (cross-member duplicates like `me0`/`mgmt0` on Junos VC
 	// / Cisco StackWise), the lookup cannot tell which member owns this
 	// particular ref — keeping ref.Device preserves whatever upstream
@@ -362,8 +363,12 @@ func PruneNestedRefs(entities []diode.Entity, currentDevice *diode.Device, prima
 	resolveIfaceOwner := func(ref *diode.Interface) *diode.Device {
 		owner := ref.Device
 		if ref.Name != nil {
-			if tops, ok := ifaceByName[*ref.Name]; ok && len(tops) == 1 && tops[0].Device != nil {
-				owner = tops[0].Device
+			named := ifaceByName[*ref.Name]
+			if len(named) == 0 {
+				named = assignedByName[*ref.Name]
+			}
+			if len(named) == 1 && named[0].Device != nil {
+				owner = named[0].Device
 			}
 		}
 		return owner

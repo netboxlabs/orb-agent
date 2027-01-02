@@ -259,7 +259,7 @@ func TestParseMemberID(t *testing.T) {
 		{"FastEthernet1/0/24", 1, true},
 		{"Fa2/0/1", 2, true},
 		// Non-stack 2-tuple FastEthernet0/0 (e.g. Cisco router mgmt
-		// port) — must fail to parse a member id; routeInterface
+		// port) — must fail to parse a member id; TranslateAsStack
 		// fallback then routes it to master.
 		{"FastEthernet0/0", 0, false},
 		{"Fa0/0", 0, false},
@@ -324,6 +324,7 @@ func TestParseMemberID(t *testing.T) {
 		{"1/1/4, 10-Gig Ethernet, to pe1 1/1/5", 0, false},
 		{"Tunnel0/0/1", 0, false},
 		{"MgmtEth0/RP0/CPU0/0", 0, false},
+		{"MEth0/0/1", 0, false},
 		{"unit 2 port 1/0/1", 0, false},
 		{"uplink 3/0/1", 0, false}, // a label gives the port at the other end
 		{"edge 3/0/1", 0, false},
@@ -362,7 +363,7 @@ func TestTranslateAsStack_PortsPlacedByTheirNames(t *testing.T) {
 	}
 	ifIndexByIface := map[*diode.Interface]int{}
 	for name := range want {
-		iface := &diode.Interface{Name: strPtr(name), Device: master}
+		iface := &diode.Interface{Name: strPtr(name)}
 		ifIndexByIface[iface] = 100 + len(ifIndexByIface)
 		entities = append(entities, iface)
 	}
@@ -394,21 +395,17 @@ func TestRouteInterface_AliasTablePathPrecedesEmptyName(t *testing.T) {
 	inv := extractInventory(oids, logger)
 	router := newChassisRouter(inv, oids, logger)
 
-	master := &diode.Device{Name: strPtr("3850-stack")}
-	member := &diode.Device{Name: strPtr("3850-stack-2")}
-	memberByID := map[int]*diode.Device{1: master, 2: member}
-
 	// Interface with NO Name but with a known ifIndex → alias table
 	// must still resolve it to member 2, not fall through to master.
 	ifaceNoName := &diode.Interface{Name: nil}
 	ifIndexByIface := map[*diode.Interface]int{ifaceNoName: 10201}
 
-	got := routeInterface(ifaceNoName, ifIndexByIface, router, inv, memberByID)
-	assert.Equal(t, 2, got, "alias-table should route nameless iface to member 2, not master")
+	_, unitOf := router.withoutPortsOf(nil, []diode.Entity{ifaceNoName}, ifIndexByIface)
+	assert.Equal(t, 2, unitOf[ifaceNoName], "alias-table should route nameless iface to member 2, not master")
 
 	// Empty string Name path — same behavior.
 	ifaceEmpty := &diode.Interface{Name: strPtr("")}
 	ifIndexByIface[ifaceEmpty] = 10201
-	got = routeInterface(ifaceEmpty, ifIndexByIface, router, inv, memberByID)
-	assert.Equal(t, 2, got, "alias-table should route empty-name iface to member 2")
+	_, unitOf = router.withoutPortsOf(nil, []diode.Entity{ifaceEmpty}, ifIndexByIface)
+	assert.Equal(t, 2, unitOf[ifaceEmpty], "alias-table should route empty-name iface to member 2")
 }

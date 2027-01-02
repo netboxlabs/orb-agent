@@ -1014,6 +1014,28 @@ func TestPruneNestedRefs_IPAssignedStubParentStaysOnUnitDevice(t *testing.T) {
 	}
 }
 
+// The parent ref of a unit without an address is corrected to the member of its port
+// too, and the port can be one that is sent with its addresses alone.
+func TestPruneNestedRefs_ParentWithAddressesIsOnItsMember(t *testing.T) {
+	master, member := &diode.Device{Name: strPtr("stack")}, &diode.Device{Name: strPtr("stack-2")}
+	entities := []diode.Entity{master, member}
+	units := map[string]*diode.Interface{}
+	for name, devices := range map[string][]*diode.Device{"ge-1/0/0": {member}, "me0": {member, master}} {
+		for _, dev := range devices {
+			port := &diode.Interface{Name: strPtr(name), Device: dev}
+			entities = append(entities, &diode.IPAddress{Address: strPtr("192.0.2.1/24"), AssignedObject: port},
+				&diode.IPAddress{Address: strPtr("2001:db8::1/64"), AssignedObject: port})
+		}
+		units[name] = &diode.Interface{Name: strPtr(name + ".0"), Device: member, Parent: &diode.Interface{Name: strPtr(name), Device: master}}
+		entities = append(entities, units[name])
+	}
+
+	PruneNestedRefs(entities, master, nil)
+
+	assert.Equal(t, "stack-2", *units["ge-1/0/0"].Parent.Device.Name)
+	assert.Equal(t, "stack", *units["me0"].Parent.Device.Name, "a name on two members tells of neither")
+}
+
 // The cycle-closer branch on a stack: the unit keeps its primary-carrying
 // device stub, the parent gets the plain cached one for the same member.
 func TestPruneNestedRefs_IPAssignedStubParentOnStackCycleCloser(t *testing.T) {
