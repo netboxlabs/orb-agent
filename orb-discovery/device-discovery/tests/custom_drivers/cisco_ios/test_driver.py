@@ -3,7 +3,16 @@
 import re
 from pathlib import Path
 
-from custom_napalm.ios import IOSDriver, _maybe_int, _parse_not_present_interfaces
+import pytest
+from napalm.base.helpers import canonical_interface_name
+
+from custom_napalm.ios import (
+    _INVENTORY_IFNAME_RE,
+    _IOS_ADDL_NAME_MAP,
+    IOSDriver,
+    _maybe_int,
+    _parse_not_present_interfaces,
+)
 from tests.custom_drivers.base_test import BaseDriverTest
 from tests.custom_drivers.mock_device import FakeCLIDevice
 
@@ -137,10 +146,6 @@ class TestIOSDriver(BaseDriverTest):
         narrower assertion fires before the integration test does — making
         the root cause obvious from the failure alone.
         """
-        from napalm.base.helpers import canonical_interface_name
-
-        from custom_napalm.ios import _IOS_ADDL_NAME_MAP
-
         assert canonical_interface_name(
             "Fi3/0/1", addl_name_map=_IOS_ADDL_NAME_MAP
         ) == "FiveGigabitEthernet3/0/1"
@@ -157,6 +162,20 @@ class TestIOSDriver(BaseDriverTest):
         assert canonical_interface_name(
             "Twe1/0/1", addl_name_map=_IOS_ADDL_NAME_MAP
         ) == "TwentyFiveGigE1/0/1"
+
+    @pytest.mark.parametrize("name,spellings", [
+        ("FiftyGigE", ["Fif", "FiftyGigabitEthernet"]),
+        ("HundredGigE", ["Hu", "HundredGigabitEthernet"]),
+        ("TwoHundredGigE", ["TwoH", "TwoHundredGigabitEthernet"]),
+        ("FourHundredGigE", ["Fou", "FourHundredGigabitEthernet"]),
+    ])
+    def test_each_spelling_of_a_fast_port_gets_the_name_of_the_port(self, name, spellings) -> None:
+        """An inventory row is matched to the port that ``show interfaces`` calls ``name``."""
+        for spelling in [name, *spellings]:
+            assert _INVENTORY_IFNAME_RE.match(f"{spelling}1/0/1")
+            assert canonical_interface_name(
+                f"{spelling}1/0/1", addl_name_map=_IOS_ADDL_NAME_MAP
+            ) == f"{name}1/0/1"
 
     def test_expand_vlan_range_string_clamps_huge_range(self) -> None:
         """A range like 1-100000 is clamped to 1..4094 (then collapsed to wildcard)."""
@@ -592,12 +611,12 @@ class TestIOSDriver(BaseDriverTest):
             b for b in result["members"][1]["bays"] if b["module"]["model"] == "C9400-SUP-1"
         )
         assert sup_bay["module"]["type"] == "supervisor"
-        # 4-tuple ifname routes to member 1 slot 2 (canonicalized long form).
+        # 4-tuple ifname routes to member 1 slot 2 (as get_interfaces names it).
         m1_slot2 = result["members"][1]["interfaces_by_bay"].get("2", [])
-        assert "HundredGigabitEthernet1/2/0/1" in m1_slot2
+        assert "HundredGigE1/2/0/1" in m1_slot2
         # And member 2 slot 1 carries its supervisor's port too.
         m2_slot1 = result["members"][2]["interfaces_by_bay"].get("1", [])
-        assert "HundredGigabitEthernet2/1/0/1" in m2_slot1
+        assert "HundredGigE2/1/0/1" in m2_slot1
 
     def test_get_modules_declines_promotion_onto_unusable_fru_row(self, caplog) -> None:
         """

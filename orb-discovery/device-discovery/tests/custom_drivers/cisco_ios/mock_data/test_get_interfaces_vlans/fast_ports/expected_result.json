@@ -1,0 +1,53 @@
+{
+  "TenGigabitEthernet1/0/1": {
+    "mode": "access",
+    "tagged": [],
+    "untagged": 20
+  },
+  "TwentyFiveGigE1/0/2": {
+    "mode": "access",
+    "tagged": [],
+    "untagged": 21
+  },
+  "FortyGigabitEthernet1/0/3": {
+    "mode": "access",
+    "tagged": [],
+    "untagged": 22
+  },
+  "FiftyGigE1/0/4": {
+    "mode": "access",
+    "tagged": [],
+    "untagged": 23
+  },
+  "HundredGigE1/0/5": {
+    "mode": "access",
+    "tagged": [],
+    "untagged": 24
+  },
+  "TwoHundredGigE1/0/6": {
+    "mode": "access",
+    "tagged": [],
+    "untagged": 25
+  },
+  "FourHundredGigE1/0/7": {
+    "mode": "access",
+    "tagged": [],
+    "untagged": 26
+  },
+  "HundredGigE2/0/5": {
+    "mode": "trunk",
+    "tagged": [
+      30,
+      47
+    ],
+    "untagged": 99
+  },
+  "FourHundredGigE2/0/7": {
+    "mode": "trunk",
+    "tagged": [
+      30,
+      48
+    ],
+    "untagged": 99
+  }
+}

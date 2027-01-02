@@ -23,8 +23,8 @@
             "type": "linecard",
             "sub_bays": [
               {
-                "name": "HundredGigabitEthernet1/2/0/1",
-                "position": "HundredGigabitEthernet1/2/0/1",
+                "name": "HundredGigE1/2/0/1",
+                "position": "HundredGigE1/2/0/1",
                 "module": {
                   "model": "QSFP-100G-SR4",
                   "serial": "FNS2501Q001",
@@ -39,14 +39,14 @@
       ],
       "interfaces_by_bay": {
         "1": [
-          "HundredGigabitEthernet1/1/0/1"
+          "HundredGigE1/1/0/1"
         ],
         "2": [
-          "HundredGigabitEthernet1/2/0/1",
-          "HundredGigabitEthernet1/2/0/2"
+          "HundredGigE1/2/0/1",
+          "HundredGigE1/2/0/2"
         ],
-        "HundredGigabitEthernet1/2/0/1": [
-          "HundredGigabitEthernet1/2/0/1"
+        "HundredGigE1/2/0/1": [
+          "HundredGigE1/2/0/1"
         ]
       }
     },
@@ -77,10 +77,10 @@
       ],
       "interfaces_by_bay": {
         "1": [
-          "HundredGigabitEthernet2/1/0/1"
+          "HundredGigE2/1/0/1"
         ],
         "2": [
-          "HundredGigabitEthernet2/2/0/1"
+          "HundredGigE2/2/0/1"
         ]
       }
     }

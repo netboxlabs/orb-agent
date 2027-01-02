@@ -1,0 +1,9 @@
+Interface              IP-Address      OK? Method Status                Protocol
+FiftyGigE1/0/1         unassigned      YES unset  up                    up
+FiftyGigE1/0/2         unassigned      YES unset  up                    up
+HundredGigE1/0/3       unassigned      YES unset  up                    up
+HundredGigE1/0/4       unassigned      YES unset  up                    up
+TwoHundredGigE1/0/5    unassigned      YES unset  up                    up
+TwoHundredGigE1/0/6    unassigned      YES unset  up                    up
+FourHundredGigE1/0/7   unassigned      YES unset  up                    up
+FourHundredGigE1/0/8   unassigned      YES unset  up                    up

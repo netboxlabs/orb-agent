@@ -42,20 +42,34 @@ from custom_napalm._vlan import SwitchportInfo, classify_switchport, parse_vlan_
 logger = logging.getLogger(__name__)
 
 
-# Cisco IOS / IOS-XE Catalyst multigig short-form override.
+# Cisco IOS / IOS-XE names that napalm.base.helpers.canonical_interface_name
+# does not give as the device does.
 #
-# netutils.constants.BASE_INTERFACES (the table backing
-# napalm.base.helpers.canonical_interface_name) maps "Fi" to
-# "FiftyGigabitEthernet". On the IOS Catalyst platforms this driver targets,
-# "Fi" is the short form of FiveGigabitEthernet (5GBASE-T multigig). Without
-# this override, `show interfaces switchport` rows for 5G ports canonicalize
-# to "FiftyGigabitEthernet*/..." and fail to match the long-form
-# "FiveGigabitEthernet*/..." names emitted by NAPALM's get_interfaces(), so
-# the translator silently drops VLAN data for every 5G port.
+# The rows of `show interfaces switchport` and `show inventory` must come out
+# under the names NAPALM's get_interfaces() has, those of `show interfaces`:
+# the translator matches them exactly, and silently drops the VLANs and the
+# module of a port it does not find.
+#
+#   - "Fi" is FiveGigabitEthernet (5GBASE-T multigig) on the Catalyst platforms
+#     this driver targets. NAPALM's map has it for 50G.
+#   - Ports of 50, 100, 200 and 400G are named "...GigE", where the map says
+#     "...GigabitEthernet". It does not know "Fif", "TwoH" and "Fou".
 _IOS_ADDL_NAME_MAP = {
     "Fi": "FiveGigabitEthernet",
     "FI": "FiveGigabitEthernet",
     "fi": "FiveGigabitEthernet",
+    "Fif": "FiftyGigE",
+    "FiftyGigE": "FiftyGigE",
+    "FiftyGigabitEthernet": "FiftyGigE",
+    "Hu": "HundredGigE",
+    "HundredGigE": "HundredGigE",
+    "HundredGigabitEthernet": "HundredGigE",
+    "TwoH": "TwoHundredGigE",
+    "TwoHundredGigE": "TwoHundredGigE",
+    "TwoHundredGigabitEthernet": "TwoHundredGigE",
+    "Fou": "FourHundredGigE",
+    "FourHundredGigE": "FourHundredGigE",
+    "FourHundredGigabitEthernet": "FourHundredGigE",
 }
 
 # ``show interfaces`` on a Catalyst lists every uplink its network-module slot
@@ -637,10 +651,9 @@ def _ios_get_chassis_members_impl(driver) -> dict | None:
 #
 # Plus transceiver rows whose NAME is an interface short / long form, e.g.
 # "Te1/0/1" (standalone modular 3-tuple), "TenGigabitEthernet1/0/1"
-# (canonical long form), or "HundredGigE1/2/0/1" / its long form
-# "HundredGigabitEthernet1/2/0/1" (Cat 9400/9500 SVL 4-tuple). The 4-tuple
-# member dimension is the leading integer; transceivers attach as sub-bays
-# of their member's parent slot.
+# (canonical long form), or "HundredGigE1/2/0/1" (Cat 9400/9500 SVL
+# 4-tuple). The 4-tuple member dimension is the leading integer;
+# transceivers attach as sub-bays of their member's parent slot.
 #
 # IMPORTANT: only ``Slot N`` is matched here. The earlier ``module|Module``
 # alternation also caught ``"module 0"`` rows emitted by non-modular
@@ -686,7 +699,7 @@ _INVENTORY_VC_FRU_RE = re.compile(
 # 4-tuple (HundredGigE1/2/0/1 — Cat 9400/9500 SVL) Cisco ifnames.
 #
 # The prefix vocabulary is that of parse_member_id's _CISCO_IOS_RE, less the
-# 50, 200 and 400G ports and the app-hosting one, PLUS ``Ethernet|Eth``. The
+# app-hosting ports, PLUS ``Ethernet|Eth``. The
 # extra prefix is intentional here — inventory rows on older Catalyst
 # chassis and some IOS-XE platforms can name transceiver-bearing ports with
 # bare ``Ethernet`` even when parse_member_id never sees that form (its job is
@@ -713,6 +726,9 @@ _INVENTORY_IFNAME_RE = re.compile(
        | TwentyFiveGigE | Twe
        | TwoGigabitEthernet | Tw
        | FiveGigabitEthernet | Fi
+       | Fif(?:tyGigE|tyGigabitEthernet)?
+       | TwoH(?:undredGigE|undredGigabitEthernet)?
+       | Fou(?:rHundredGigE|rHundredGigabitEthernet)?
        | FastEthernet | Fa
        | Ethernet | Eth
     )
