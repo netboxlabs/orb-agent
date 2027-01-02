@@ -153,9 +153,9 @@ func lagMemberTarget(
 // including ones excluded from top-level emission.
 //
 // Nothing is created: an aggregator that is not in the walk, that is
-// excluded, or that the mapper did not type as lag, leaves its members
-// untouched with a warning, as does a member that cannot be normalised to an
-// eligible interface (see lagMemberTarget). Several logical units of one
+// excluded, that the mapper did not type as lag, or that is on a dropped
+// chassis row, leaves its members untouched with a warning, as does a member
+// that cannot be normalised to an eligible interface (see lagMemberTarget). Several logical units of one
 // physical port attached to the same aggregate collapse to one reference; a
 // physical port whose units name two different aggregates is contradictory
 // and is left without a lag rather than picking one.
@@ -211,6 +211,11 @@ func AttachLagMembership(
 			logger.Warn("lag: aggregate interface is not typed lag; skipping member",
 				"member", strDeref(member.Name), "aggregate", strDeref(agg.Name),
 				"aggregate_type", strDeref(agg.Type))
+			continue
+		}
+		if agg.Device == nil {
+			logger.Warn("lag: aggregate interface is on a dropped chassis row; skipping member",
+				"member", strDeref(member.Name), "aggregate", strDeref(agg.Name))
 			continue
 		}
 		target, reason := lagMemberTarget(member, ifTypes[memberIdx], byName)

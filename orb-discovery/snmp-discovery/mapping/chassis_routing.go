@@ -2,10 +2,13 @@ package mapping
 
 import (
 	"log/slog"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/netboxlabs/diode-sdk-go/diode"
 )
 
 const (
@@ -19,70 +22,47 @@ const (
 	oidIfEntryIfIndexNoDot = "1.3.6.1.2.1.2.2.1.1."
 )
 
-// Cisco IOS / IOS-XE / NX-OS stack-style names that begin with a known
-// physical-port type prefix followed by digits/0/digits (or digits/digits).
-// Captures the leading member id.
-var cisco3TupleRe = regexp.MustCompile(
-	`^(?:Gi(?:gabitEthernet)?|Te(?:nGigE|nGigabitEthernet)?|Twe(?:ntyFiveGigE|ntyFiveGigabitEthernet)?|Fo(?:rtyGigE|rtyGigabitEthernet)?|Hu(?:ndredGigE|ndredGigabitEthernet)?|Tw(?:oGigabitEthernet)?|Fi(?:veGigabitEthernet)?|mGig|Fa(?:stEthernet)?|Et(?:hernet)?)(\d+)/\d+/\d+$`)
-
-// Junos FPC pattern (xe-X/Y/Z, ge-X/Y/Z, et-X/Y/Z, mge-X/Y/Z, ...).
-var junosFpcRe = regexp.MustCompile(`^[a-z]{2,4}-(\d+)/\d+/\d+$`)
-
-// Aruba CX / HP/H3C Comware "X/Y/Z" numeric form (no alpha prefix).
-var numeric3TupleRe = regexp.MustCompile(`^(\d+)/\d+/\d+$`)
-
-// HP/H3C dashed long form.
-var h3cDashRe = regexp.MustCompile(`^(?:Ten-GigabitEthernet|Forty-GigabitEthernet|Hundred-GigabitEthernet)(\d+)/\d+/\d+$`)
+// memberPortRe reads the member from the name of a port, where it is the first
+// number: after a type, if there is one, come three numbers ("Gi2/0/24", "xe-2/0/1",
+// "10GE2/0/1", "2/1/24"), or four in a chassis with slots ("Te2/1/0/5"). A space can
+// follow an Ethernet type ("fortyGigE 2/24/1"), or the types NI, GNI and XNI with words
+// before them ("Switch NI 2/1/4"). After any other word and a space the numbers can be
+// those of the port at the far end ("uplink 3/0/1").
+// The lane of a split port has a number more ("Hu2/6/0/1/1"), a letter ("2/2/4A") or a
+// number after a colon ("et-1/0/1:0"). Last is the number of a subinterface.
+var memberPortRe = regexp.MustCompile(`^(?:\d*[A-Za-z][A-Za-z-]*|\d*[A-Za-z-]*(?i:ethernet|gige) |(?:[A-Za-z][\w-]* )+[GX]?NI (?:VFL )?)?(\d+)(?:/\d+){2,4}[A-Z]?(?::\d+)?(?:\.\d+)?$`)
 
 // Names that must route to master regardless of trailing digits.
 //
 // Do NOT add 2-tuple physical-port prefixes (e.g. "FastEthernet0/0").
 // `strings.HasPrefix` would also swallow legitimate stack 3-tuple
 // names like "FastEthernet0/0/0" (member 0, slot 0, port 0). Non-stack
-// 2-tuple physical ports fail to parse a member id via cisco3TupleRe
-// and routeInterface's fallback routes them to master anyway.
+// 2-tuple physical ports fail to parse a member id via memberPortRe
+// and TranslateAsStack routes them to master anyway.
 var masterOnlyPrefixes = []string{
 	"Vlan", "Loopback", "Lo", "Port-channel", "Po",
 	"Tunnel", "Tu", "BVI", "Bundle-Ether", "Null",
-	"mgmt", "Management", "ManagementEthernet",
+	"mgmt", "Management", "ManagementEthernet", "MEth0/",
 }
 
-// ParseMemberID extracts the leading stack-member id from ifName per
-// the vendor conventions listed in chassis_routing.go (Cisco IOS/IOS-XE
-// stack 3-tuple incl. mGig families; Junos FPC; Aruba CX / Comware
-// numeric 3-tuple; HP/H3C dashed long form). Returns ok=false for
-// LAGs, SVIs, loopbacks, tunnels, BVIs, Bundle-Ether, Null, and mgmt
-// interfaces — callers should route those to master.
+// ParseMemberID extracts the stack-member id from ifName, the name of a
+// physical port or of a subinterface or lane of one (see memberPortRe).
+// Returns ok=false for names of two numbers or fewer, LAGs, SVIs,
+// loopbacks, tunnels, BVIs, Bundle-Ether, Null, and mgmt interfaces —
+// callers should route those to master. The id can be no member's, as in the
+// name of a FEX port ("Gi101/1/0/1"): callers should route these to master too.
 func ParseMemberID(ifName string) (int, bool) {
-	if ifName == "" {
-		return 0, false
-	}
 	for _, p := range masterOnlyPrefixes {
 		if strings.HasPrefix(ifName, p) {
 			return 0, false
 		}
 	}
-	// Strip subinterface suffix (e.g., "Gi2/0/1.100" -> "Gi2/0/1",
-	// "xe-2/0/0.0" -> "xe-2/0/0") so the leading member id is reachable
-	// by the parent-interface regexes below.
-	name := ifName
-	if idx := strings.LastIndexByte(name, '.'); idx > 0 {
-		unit := name[idx+1:]
-		allDigits := unit != "" && strings.IndexFunc(unit, func(r rune) bool {
-			return r < '0' || r > '9'
-		}) == -1
-		if allDigits {
-			name = name[:idx]
-		}
+	m := memberPortRe.FindStringSubmatch(ifName)
+	if m == nil {
+		return 0, false
 	}
-	for _, re := range []*regexp.Regexp{cisco3TupleRe, h3cDashRe, junosFpcRe, numeric3TupleRe} {
-		if m := re.FindStringSubmatch(name); m != nil {
-			if id, err := strconv.Atoi(m[1]); err == nil {
-				return id, true
-			}
-		}
-	}
-	return 0, false
+	id, err := strconv.Atoi(m[1])
+	return id, err == nil
 }
 
 // chassisRouter answers "which member owns ifIndex N?" by combining
@@ -173,7 +153,7 @@ func newChassisRouter(inv ChassisInventory, oids ObjectIDValueMap, logger *slog.
 			}
 			ifIdxStr := strings.TrimPrefix(val, oidIfEntryIfIndexNoDot)
 			ifIdx, err := strconv.Atoi(ifIdxStr)
-			if err != nil {
+			if err != nil || ifIdx <= 0 {
 				continue
 			}
 			candidates[ifIdx] = append(candidates[ifIdx], aliasRow{
@@ -219,6 +199,15 @@ func newChassisRouter(inv ChassisInventory, oids ObjectIDValueMap, logger *slog.
 			return a.entInt - b.entInt
 		})
 		r.ifIndexToEnt[ifIdx] = rows[0].ent
+		// One of several units, such as a management port or a LAG, is not
+		// on a dropped one when another is a member.
+		if _, isMember, ok := r.chassisOf(rows[0].ent); ok && !isMember {
+			onMember := slices.IndexFunc(rows, func(row aliasRow) bool {
+				_, isMember, _ := r.chassisOf(row.ent)
+				return isMember
+			})
+			r.ifIndexToEnt[ifIdx] = rows[max(onMember, 0)].ent
+		}
 	}
 	return r
 }
@@ -232,21 +221,104 @@ func (r *chassisRouter) routeIfIndex(ifIndex int) (int, bool) {
 	if !ok {
 		return 0, false
 	}
+	id, _, ok := r.chassisOf(ent)
+	return id, ok
+}
+
+// chassisOf walks the containedIn chain from ent to an inventoried chassis
+// row. It gives its id, and whether it is that of a member or a dropped one.
+func (r *chassisRouter) chassisOf(ent string) (id int, isMember, ok bool) {
 	// Bounded walk: at most 32 hops up the containedIn chain.
 	for hop := 0; hop < 32; hop++ {
 		if id, isMember := r.memberByEntIdx[ent]; isMember {
-			return id, true
+			return id, true, true
 		}
 		// Also surface dropped chassis rows so the caller's skip-with-warn
 		// path fires instead of falling through to ParseMemberID.
 		if id, isDropped := r.droppedByEntIdx[ent]; isDropped {
-			return id, true
+			return id, false, true
 		}
 		parent, has := r.containedIn[ent]
 		if !has || parent == "" || parent == "0" || parent == ent {
-			return 0, false
+			return 0, false, false
 		}
 		ent = parent
 	}
-	return 0, false
+	return 0, false, false
+}
+
+// withoutPortsOf leaves the interfaces of units out of entities, with one warning for
+// each unit, and gives the numbers of the units the others are on. The addresses on an
+// interface that is left out go with it, even as the primary address of the device. It
+// has no device then: nothing that is sent may name it.
+//
+// The unit of an interface is that of the chassis entAliasMappingTable puts it on, which
+// needs no name, or else that of its port, or else the one in its name. It can be that of
+// no member.
+func (r *chassisRouter) withoutPortsOf(units map[int]struct{}, entities []diode.Entity, ifIndexByIface map[*diode.Interface]int) ([]diode.Entity, map[*diode.Interface]int) {
+	ifaces := map[*diode.Interface]struct{}{}
+	for _, e := range entities {
+		if iface := interfaceOf(e); iface != nil {
+			ifaces[iface] = struct{}{}
+		}
+	}
+	// By name, which puts a port before its subinterfaces.
+	byName := func(a, b *diode.Interface) int { return strings.Compare(strDeref(a.Name), strDeref(b.Name)) }
+
+	const none = -1
+	isOut := func(unit int) bool { _, listed := units[unit]; return listed }
+	// Of several ports with one name, a subinterface goes with one that is sent, and with
+	// the one of the lowest unit.
+	isBefore := func(a, b int) bool { return isOut(b) && !isOut(a) || isOut(a) == isOut(b) && a < b }
+	unitOf, ports, count := map[*diode.Interface]int{}, map[string]int{}, map[int]int{}
+	for _, iface := range slices.SortedFunc(maps.Keys(ifaces), byName) {
+		name := strDeref(iface.Name)
+		port, hasPort := ports[ExtractParentInterfaceName(name)]
+		unit, ok := r.routeIfIndex(ifIndexByIface[iface])
+		if !ok && hasPort {
+			unit, ok = port, true
+		} else if !ok {
+			unit, ok = ParseMemberID(name)
+		}
+		if !ok {
+			unit = none
+		}
+		if other, seen := ports[name]; name != "" && (!seen || isBefore(unit, other)) {
+			ports[name] = unit
+		}
+		if isOut(unit) {
+			count[unit]++
+			iface.Device = nil
+			r.logger.Debug("interface of a dropped chassis row skipped", "ifName", name, "member_id", unit)
+			continue
+		}
+		unitOf[iface] = unit
+		if hasPort && isOut(port) {
+			iface.Parent = nil
+		}
+	}
+	for _, unit := range slices.Sorted(maps.Keys(count)) {
+		r.logger.Warn("interfaces of a dropped chassis row skipped", "member_id", unit, "interfaces", count[unit])
+	}
+
+	device := CurrentDeviceFrom(entities)
+	sent := make([]diode.Entity, 0, len(entities))
+	for _, e := range entities {
+		iface := interfaceOf(e)
+		if _, kept := unitOf[iface]; kept || iface == nil {
+			sent = append(sent, e)
+		} else if ip, isIP := e.(*diode.IPAddress); isIP {
+			unsetPrimary(device, ip)
+		}
+	}
+	return sent, unitOf
+}
+
+// unsetPrimary keeps device from naming ip as a primary address of its own.
+func unsetPrimary(device *diode.Device, ip *diode.IPAddress) {
+	for _, primary := range []**diode.IPAddress{&device.PrimaryIp4, &device.PrimaryIp6} {
+		if *primary != nil && strDeref((*primary).Address) == strDeref(ip.Address) {
+			*primary = nil
+		}
+	}
 }

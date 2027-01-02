@@ -1,10 +1,14 @@
 package mapping
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -745,6 +749,379 @@ func TestTranslateAsStack_DroppedMemberIfaceSkippedWithWarn(t *testing.T) {
 	assert.True(t, found, "member-3 port must remain in the output")
 }
 
+// A chassis row without a serial number is no member of the stack, and the ports
+// of its unit are not the master's. Some switches have such a row, and ports, for
+// every unit a stack could have. A single device keeps those of a unit that is there.
+func TestTranslateAsStack_PortsOfAUnitWithoutASerialAreSkipped(t *testing.T) {
+	type row struct{ position, name, model, serial string }
+	unit1, unit2 := row{"1", "Unit 1", "M-24", "S1"}, row{"2", "Unit 2", "M-24", "S2"}
+	all := map[string]string{"gi1/0/1": "sw", "gi2/0/1": "sw-2", "gi3/0/1": "sw", "gi3/0/2.5": "sw", "gi4/0/1": "sw", "MEth0/0/1": "sw", "Po1": "sw"}
+	onOne := maps.Clone(all)
+	onOne["gi2/0/1"] = "sw"
+	without := func(from map[string]string, names ...string) map[string]string {
+		left := maps.Clone(from)
+		for _, name := range names {
+			delete(left, name)
+		}
+		return left
+	}
+	for name, tt := range map[string]struct {
+		rows    []row
+		want    map[string]string // the device of each interface sent
+		skipped string
+	}{
+		"two units that are not there": {
+			rows:    []row{unit1, unit2, {position: "3"}, {position: "4"}},
+			want:    without(all, "gi3/0/1", "gi3/0/2.5", "gi4/0/1"),
+			skipped: "3: 2, 4: 1",
+		},
+		"a unit that tells no serial number": {
+			rows:    []row{unit1, unit2, {"3", "Unit 3", "M-24", ""}},
+			want:    without(all, "gi3/0/1", "gi3/0/2.5"),
+			skipped: "3: 2",
+		},
+		"units numbered by their names, their positions begin at 0": {
+			rows:    []row{{"0", "Unit 1", "M-24", "S1"}, {"1", "Unit 2", "M-24", "S2"}, {"2", "Unit 3", "M-24", ""}},
+			want:    without(all, "gi3/0/1", "gi3/0/2.5"),
+			skipped: "3: 2",
+		},
+		"a row at the position of a member": {rows: []row{unit1, unit2, {"2", "", "", ""}}, want: all},
+		"a row at the position of a member without a name": {
+			rows: []row{{"1", "", "M-24", "S1"}, {"2", "", "M-24", "S2"}, {position: "2"}},
+			want: all,
+		},
+		"a unit with another number in its name than that of its position": {
+			rows:    []row{unit1, unit2, {"4", "Unit 3", "M-24", ""}},
+			want:    without(all, "gi4/0/1"),
+			skipped: "4: 1",
+		},
+		"a row without a position": {rows: []row{unit1, unit2, {"0", "", "", ""}, {"-1", "", "", ""}}, want: all},
+		"a row with the name of a member": {
+			rows: []row{{"0", "Unit 1", "M-24", "S1"}, {"1", "Unit 2", "M-24", "S2"}, {"2", "Unit 2", "M-24", ""}},
+			want: all,
+		},
+		"a name with a number of another kind": {
+			rows: []row{{"1", "Slot 5", "M-24", "S1"}, {"2", "Slot 6", "M-24", "S2"}, {"0", "Slot 2", "M-24", ""}},
+			want: all,
+		},
+		"a unit at the position of a member, with a name of its own": {
+			rows:    []row{unit1, unit2, {"2", "Unit 3", "M-24", ""}},
+			want:    without(all, "gi3/0/1", "gi3/0/2.5"),
+			skipped: "3: 2",
+		},
+		"a unit 0, which is not that of a name without a number": {
+			rows: []row{{"0", "Unit 1", "M-24", "S1"}, {"0", "Unit 2", "M-24", "S2"}, {"0", "Unit 0", "M-24", ""}},
+			want: all,
+		},
+		"a row whose position is the number in the name of a member": {
+			rows: []row{{"0", "Unit 1", "M-24", ""}, {"1", "Unit 2", "M-24", "S2"}, {"2", "Unit 3", "M-24", "S3"}, {"3", "Unit 4", "M-24", ""}},
+			want: all,
+		},
+		"an empty row whose position is the number in the name of one member": {
+			rows: []row{{position: "1"}, {"2", "Unit 1", "M-24", "S1"}, {"3", "Chassis", "M-24", "S2"}},
+			want: map[string]string{"gi1/0/1": "sw", "gi2/0/1": "sw", "gi3/0/1": "sw-3", "gi3/0/2.5": "sw-3", "gi4/0/1": "sw", "MEth0/0/1": "sw", "Po1": "sw"},
+		},
+		"units numbered by the order of their rows, one of which repeats a serial number": {
+			rows:    []row{{"5", "", "M-24", "S1"}, {"7", "", "M-24", "S2"}, {position: "2"}, {"0", "", "M-24", "S1"}},
+			want:    without(all, "gi3/0/1", "gi3/0/2.5"),
+			skipped: "3: 2",
+		},
+		"one unit, and two that are not there": {
+			rows:    []row{unit1, {position: "2"}, {position: "3"}},
+			want:    without(onOne, "gi2/0/1", "gi3/0/1", "gi3/0/2.5"),
+			skipped: "2: 1, 3: 2",
+		},
+		"one unit, two that tell no serial number, and one that is not there": {
+			rows:    []row{unit1, {"2", "Unit 2", "", ""}, {position: "3"}, {"4", "", "M-24", ""}},
+			want:    without(onOne, "gi3/0/1", "gi3/0/2.5"),
+			skipped: "3: 2",
+		},
+		"one unit that has two rows, and one that is not there": {
+			rows:    []row{unit1, {"2", "", "", "S1"}, {position: "3"}},
+			want:    without(onOne, "gi3/0/1", "gi3/0/2.5"),
+			skipped: "3: 2",
+		},
+		"one unit, and an empty row whose position is the number in its name": {
+			rows: []row{{position: "1"}, {"2", "Unit 1", "M-24", "S1"}},
+			want: onOne,
+		},
+		"one unit, and an empty row beside that of a unit that tells no serial number": {
+			rows: []row{unit1, {position: "2"}, {"2", "Unit 2", "", ""}, {position: "2"}},
+			want: onOne,
+		},
+		"one unit that has two rows, and an empty row beside the second": {
+			rows: []row{unit1, {position: "2"}, {"2", "", "", "S1"}},
+			want: onOne,
+		},
+		"no unit with a serial number": {rows: []row{{position: "1"}, {position: "2"}}, want: onOne},
+	} {
+		t.Run(name, func(t *testing.T) {
+			oids := ObjectIDValueMap{}
+			for i, r := range tt.rows {
+				idx := strconv.Itoa(1000 * (i + 1))
+				oids[oidEntPhysicalClass+idx] = Value{Value: entPhysicalClassChassis}
+				oids[oidEntPhysicalContainedIn+idx] = Value{Value: "0"}
+				oids[oidEntPhysicalParentRel+idx] = Value{Value: r.position}
+				oids[oidEntPhysicalName+idx] = Value{Value: r.name}
+				oids[oidEntPhysicalModelName+idx] = Value{Value: r.model}
+				oids[oidEntPhysicalSerialNum+idx] = Value{Value: r.serial}
+			}
+			master := &diode.Device{Name: strPtr("sw")}
+			entities := []diode.Entity{master}
+			for name := range all {
+				iface := &diode.Interface{Name: strPtr(name), Device: master}
+				entities = append(entities, iface,
+					&diode.IPAddress{Address: strPtr("192.0.2.1/32"), AssignedObject: iface},
+					&diode.MACAddress{MacAddress: strPtr("00:00:5E:00:53:01"), AssignedObject: iface})
+			}
+			logs := &bytes.Buffer{}
+			out := TranslateAsStack(entities, oids, nil, nil, "", ModelNotPinned, slog.New(slog.NewJSONHandler(logs, nil)))
+
+			sent := map[string]string{}
+			addresses, macs := 0, 0
+			for _, e := range out {
+				switch v := e.(type) {
+				case *diode.Interface:
+					sent[*v.Name] = *v.Device.Name
+				case *diode.IPAddress:
+					addresses++
+				case *diode.MACAddress:
+					macs++
+				}
+			}
+			assert.Equal(t, tt.want, sent)
+			assert.Equal(t, [2]int{len(tt.want), len(tt.want)}, [2]int{addresses, macs})
+			var skipped []string
+			for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+				var record struct {
+					Msg        string `json:"msg"`
+					Member     int    `json:"member_id"`
+					Interfaces int    `json:"interfaces"`
+				}
+				if json.Unmarshal([]byte(line), &record) == nil && record.Interfaces > 0 {
+					skipped = append(skipped, fmt.Sprintf("%d: %d", record.Member, record.Interfaces))
+				}
+			}
+			assert.Equal(t, tt.skipped, strings.Join(skipped, ", "), "one warning for a unit")
+		})
+	}
+}
+
+// A single device keeps its ports when they do not have the number of its row, but that
+// of an empty one.
+func TestTranslateAsStack_PortsNumberedUnlikeTheirUnitAreKept(t *testing.T) {
+	oids := ObjectIDValueMap{}
+	for idx, row := range map[string][2]string{"1000": {"1", ""}, "2000": {"2", "S1"}} {
+		oids[oidEntPhysicalClass+idx] = Value{Value: entPhysicalClassChassis}
+		oids[oidEntPhysicalContainedIn+idx] = Value{Value: "0"}
+		oids[oidEntPhysicalParentRel+idx] = Value{Value: row[0]}
+		oids[oidEntPhysicalSerialNum+idx] = Value{Value: row[1]}
+	}
+	for _, tt := range []struct{ names, want []string }{
+		{[]string{"gi1/0/1", "gi1/0/2", "Vlan1"}, []string{"gi1/0/1", "gi1/0/2", "Vlan1"}},
+		{[]string{"gi1/0/1", "gi2/0/1", "Vlan1"}, []string{"gi2/0/1", "Vlan1"}},
+	} {
+		master := &diode.Device{Name: strPtr("sw")}
+		entities := []diode.Entity{master}
+		for _, name := range tt.names {
+			entities = append(entities, &diode.Interface{Name: strPtr(name), Device: master})
+		}
+		var sent []string
+		for _, e := range TranslateAsStack(entities, oids, nil, nil, "", ModelNotPinned, slog.New(slog.DiscardHandler))[1:] {
+			sent = append(sent, *e.(*diode.Interface).Name)
+		}
+		assert.Equal(t, tt.want, sent)
+	}
+}
+
+// The alias table puts a port on a unit whatever its name.
+func TestTranslateAsStack_AliasedPortsOfAUnitWithoutASerial(t *testing.T) {
+	oids := fixtureCisco3850TwoMemberStack()
+	for idx, position := range map[string]string{"2000": "3", "3000": "1"} { // a unit's row, and one that repeats a member's position
+		oids[oidEntPhysicalClass+idx] = Value{Value: entPhysicalClassChassis}
+		oids[oidEntPhysicalContainedIn+idx] = Value{Value: "0"}
+		oids[oidEntPhysicalParentRel+idx] = Value{Value: position}
+	}
+	oids[".1.3.6.1.2.1.47.1.3.2.1.2.2000.0"] = Value{Value: ".1.3.6.1.2.1.2.2.1.1.5"}
+	oids[".1.3.6.1.2.1.47.1.3.2.1.2.3000.0"] = Value{Value: ".1.3.6.1.2.1.2.2.1.1.6"}
+	master := &diode.Device{Name: strPtr("sw")}
+	on3, on1 := &diode.Interface{Name: strPtr("Port 5"), Device: master}, &diode.Interface{Name: strPtr("Port 6"), Device: master}
+
+	out := TranslateAsStack([]diode.Entity{master, on3, on1}, oids, map[*diode.Interface]int{on3: 5, on1: 6}, nil, "", ModelNotPinned, slog.New(slog.DiscardHandler))
+
+	assert.NotContains(t, out, diode.Entity(on3))
+	assert.Contains(t, out, diode.Entity(on1))
+
+	// An interface whose ifIndex is not known is not the one of a row that tells 0.
+	oids[".1.3.6.1.2.1.47.1.3.2.1.2.2000.0"] = Value{Value: ".1.3.6.1.2.1.2.2.1.1.0"}
+	out = TranslateAsStack([]diode.Entity{master, on3}, oids, nil, nil, "", ModelNotPinned, slog.New(slog.DiscardHandler))
+	assert.Contains(t, out, diode.Entity(on3))
+}
+
+// unitWithoutASerial adds a third unit, without a serial number, to
+// fixtureCisco3850TwoMemberStack, at an entPhysicalIndex between those of the members.
+func unitWithoutASerial() ObjectIDValueMap {
+	oids := fixtureCisco3850TwoMemberStack()
+	oids[oidEntPhysicalClass+"500"] = Value{Value: entPhysicalClassChassis}
+	oids[oidEntPhysicalContainedIn+"500"] = Value{Value: "0"}
+	oids[oidEntPhysicalParentRel+"500"] = Value{Value: "3"}
+	oids[oidEntPhysicalName+"500"] = Value{Value: "Switch 3"}
+	return oids
+}
+
+// aliasOn lists the interface with an ifIndex in entAliasMappingTable, for an entity in
+// each of chassis.
+func aliasOn(oids ObjectIDValueMap, ifIndex int, chassis ...string) {
+	for _, in := range chassis {
+		entity := fmt.Sprintf("%s%02d", in, ifIndex)
+		oids[oidEntPhysicalContainedIn+entity] = Value{Value: in}
+		oids[oidEntAliasMappingIdent+entity+".0"] = Value{Value: "." + oidIfEntryIfIndexNoDot + strconv.Itoa(ifIndex)}
+	}
+}
+
+// An interface that the alias table lists on several units is on the first of them
+// that is a member, and left out when none is.
+func TestTranslateAsStack_InterfacesAliasedToSeveralUnits(t *testing.T) {
+	oids := unitWithoutASerial()
+	master := &diode.Device{Name: strPtr("sw")}
+	ifaces := map[*diode.Interface]int{}
+	entities := []diode.Entity{master}
+	for i, tt := range []struct {
+		name    string
+		chassis []string // 400 and 700 are none
+	}{
+		{"MEth0/0/0", []string{"500", "1000"}},
+		{"Eth-Trunk1", []string{"500", "700", "1000"}},
+		{"Eth-Trunk2", []string{"1", "500"}},
+		{"Eth-Trunk3", []string{"500"}},
+		{"Eth-Trunk4", []string{"500", "700"}},
+		{"Eth-Trunk5", []string{"400", "1000"}},
+	} {
+		aliasOn(oids, i+1, tt.chassis...)
+		iface := &diode.Interface{Name: strPtr(tt.name), Device: master}
+		ifaces[iface] = i + 1
+		entities = append(entities, iface)
+	}
+
+	sent := map[string]string{}
+	for _, e := range TranslateAsStack(entities, oids, ifaces, nil, "", ModelNotPinned, slog.New(slog.DiscardHandler)) {
+		if iface, ok := e.(*diode.Interface); ok {
+			sent[*iface.Name] = *iface.Device.Name
+		}
+	}
+
+	assert.Equal(t, map[string]string{"MEth0/0/0": "sw-2", "Eth-Trunk1": "sw-2", "Eth-Trunk2": "sw", "Eth-Trunk5": "sw"}, sent)
+}
+
+// Nothing that is sent names an interface that is left out.
+func TestTranslateAsStack_NothingNamesAPortLeftOut(t *testing.T) {
+	oids := unitWithoutASerial()
+	master := &diode.Device{Name: strPtr("sw")}
+	ifaces := map[*diode.Interface]int{}
+	entities := []diode.Entity{master}
+	add := func(name, typ string, chassis ...string) *diode.Interface {
+		iface := &diode.Interface{Name: strPtr(name), Type: strPtr(typ), Device: master}
+		if parent := ExtractParentInterfaceName(name); parent != "" {
+			iface.Parent = &diode.Interface{Name: strPtr(parent), Device: master}
+		}
+		if name == "" {
+			iface.Name = nil
+		}
+		ifaces[iface] = len(ifaces) + 1
+		aliasOn(oids, ifaces[iface], chassis...)
+		entities = append(entities, iface)
+		return iface
+	}
+	port := add("Ethernet2/1", "1000base-t", "1000")
+	add("Ethernet2/1.100", "virtual")
+	add("Ethernet3/1", "1000base-t", "500")
+	add("Ethernet3/1.100", "virtual")
+	add("Ethernet3/1.100.7", "virtual")
+	add("Ethernet3/1.200", "virtual", "1000") // the table tells otherwise
+	add("gi1/0/1", "1000base-t", "500")       // another number than that of its unit
+	add("gi1/0/1.100", "virtual")
+	add("gi3/0/1", "1000base-t", "1000")
+	add("gi3/0/1.100", "virtual")
+	lag := add("Eth-Trunk1", "lag", "500")
+	add("mgmt0", "1000base-t", "500")
+	add("mgmt0", "1000base-t", "1")
+	add("mgmt0.5", "virtual")
+	add("me0", "1000base-t", "1000")
+	add("me0", "1000base-t", "1")
+	add("me0.0", "virtual")
+	add("gi101/1/0/1", "1000base-t", "500")
+	add("gi101/1/0/1", "1000base-t")
+	add("gi101/1/0/1.5", "virtual")
+	add("", "1000base-t", "500")
+	add("Vlan10", "virtual")
+
+	var sent []string
+	for _, e := range TranslateAsStack(entities, oids, ifaces, nil, "", ModelNotPinned, slog.New(slog.DiscardHandler)) {
+		if iface, ok := e.(*diode.Interface); ok {
+			line := iface.GetName() + " " + *iface.Device.Name
+			if iface.Parent != nil {
+				line += " of " + *iface.Parent.Name
+				assert.Equal(t, *iface.Device.Name, *iface.Parent.Device.Name, line)
+			}
+			sent = append(sent, line)
+		}
+	}
+	slices.Sort(sent)
+	assert.Equal(t, []string{
+		"Ethernet2/1 sw-2", "Ethernet2/1.100 sw-2 of Ethernet2/1", "Ethernet3/1.200 sw-2", "Vlan10 sw",
+		"gi101/1/0/1 sw", "gi101/1/0/1.5 sw of gi101/1/0/1", "gi3/0/1 sw-2", "gi3/0/1.100 sw-2 of gi3/0/1", "me0 sw", "me0 sw-2", "me0.0 sw of me0", "mgmt0 sw", "mgmt0.5 sw of mgmt0",
+	}, sent)
+
+	oids[oidDot3adAggPortAttachedAggID+strconv.Itoa(ifaces[port])] = Value{Value: strconv.Itoa(ifaces[lag])}
+	AttachLagMembership(oids, ifaces, func(string) bool { return false }, slog.New(slog.DiscardHandler))
+	assert.Nil(t, port.Lag)
+}
+
+// The stack has no primary address when it is on a port that is left out.
+func TestTranslateAsStack_PrimaryAddressOnAPortLeftOut(t *testing.T) {
+	for _, tt := range []struct {
+		primary4, primary6 string // the ports they are on
+	}{
+		{"gi3/0/1", "gi1/0/1"},
+		{"gi1/0/1", "gi3/0/1"},
+		{"gi2/0/1", ""},
+	} {
+		master := &diode.Device{Name: strPtr("sw")}
+		entities := []diode.Entity{master}
+		on := map[string]string{}
+		for address, port := range map[string]string{"192.0.2.7/24": tt.primary4, "2001:db8::7/64": tt.primary6} {
+			if port != "" {
+				on[address] = port
+				entities = append(entities, &diode.IPAddress{Address: strPtr(address), AssignedObject: &diode.Interface{Name: strPtr(port), Device: master}})
+			}
+		}
+		for _, e := range entities[1:] {
+			if ip := e.(*diode.IPAddress); strings.Contains(*ip.Address, ":") {
+				master.PrimaryIp6 = detachForPrimaryIP6(ip, master)
+			} else {
+				master.PrimaryIp4 = detachForPrimaryIP(ip, master)
+			}
+		}
+		entities = append(entities, &diode.IPAddress{Address: strPtr("198.51.100.7/24"), AssignedObject: &diode.Interface{Name: strPtr("gi3/0/2"), Device: master}})
+
+		TranslateAsStack(entities, unitWithoutASerial(), nil, nil, "", ModelNotPinned, slog.New(slog.DiscardHandler))
+
+		delete(on, "198.51.100.7/24")
+		for address, port := range on {
+			if port == "gi3/0/1" {
+				delete(on, address)
+			}
+		}
+		primary := map[string]string{}
+		for _, ip := range []*diode.IPAddress{master.PrimaryIp4, master.PrimaryIp6} {
+			if ip != nil {
+				primary[*ip.Address] = *interfaceOf(ip).Name
+			}
+		}
+		assert.Equal(t, on, primary)
+	}
+}
+
 // TestTranslateAsStack_IPRoutedToMemberViaAssignedObject guards
 // finding #12: MapObjectIDsToEntity drops IP-assigned interfaces from
 // top-level emission, so member-owned interfaces visible only through
@@ -861,6 +1238,24 @@ func TestTranslateAsStack_IndistinctChassisRowsResolvedByDescendants(t *testing.
 	assert.Equal(t, "SWITCH-48G-4SFP", *master.DeviceType.Model)
 	assert.Equal(t, "SWITCH-48G-4SFP", *members[0].DeviceType.Model)
 	assert.Equal(t, "Example Networks", *master.DeviceType.Manufacturer.Name)
+}
+
+// The unit of a row without a serial number goes by its ports where the members do.
+func TestTranslateAsStack_PortsOfAUnitNumberedByThemAreSkipped(t *testing.T) {
+	master := &diode.Device{Name: strPtr("sw")}
+	entities := []diode.Entity{master}
+	for _, name := range []string{"1/1/1", "2/1/1", "3/1/1", "4/1/1"} {
+		entities = append(entities, &diode.Interface{Name: strPtr(name), Device: master})
+	}
+
+	sent := map[string]string{}
+	for _, e := range TranslateAsStack(entities, fixtureIndistinctChassisRowsStackN(3, 2), nil, nil, "", ModelNotPinned, slog.New(slog.DiscardHandler)) {
+		if iface, ok := e.(*diode.Interface); ok {
+			sent[*iface.Name] = *iface.Device.Name
+		}
+	}
+
+	assert.Equal(t, map[string]string{"1/1/1": "sw", "2/1/1": "sw-2", "4/1/1": "sw"}, sent)
 }
 
 func TestExtractInventory_IndistinctChassisRowsNumberedByDescendants(t *testing.T) {

@@ -1,6 +1,7 @@
 package mapping
 
 import (
+	"bytes"
 	"log/slog"
 	"os"
 	"strconv"
@@ -187,6 +188,26 @@ func TestAttachLagMembership_RefusesWhatItCannotResolve(t *testing.T) {
 	assert.Equal(t, 0, AttachLagMembership(oids, byIface, noneExcluded, slog.Default()))
 	for _, i := range []*diode.Interface{phys, orphanUnit, loop, notLag, ae1} {
 		assert.Nil(t, i.Lag, "%s must stay untouched", *i.Name)
+	}
+}
+
+// The ports of a dropped chassis row have no device, and neither has an interface the
+// walk tells only an address of.
+func TestAttachLagMembership_SaysWhyAnAggregateIsRefused(t *testing.T) {
+	for typ, want := range map[string]string{
+		"lag": "lag: aggregate interface is on a dropped chassis row; skipping member",
+		"":    "lag: aggregate interface is not typed lag; skipping member",
+	} {
+		agg := lagIface("ae1", typ, nil)
+		if typ == "" {
+			agg.Type = nil
+		}
+		member := lagIface("xe-0/0/1", "10gbase-x-sfpp", &diode.Device{Name: strPtr("sw")})
+		logs := &bytes.Buffer{}
+		attached := AttachLagMembership(ObjectIDValueMap{oidDot3adAggPortAttachedAggID + "1": {Value: "9"}},
+			map[*diode.Interface]int{member: 1, agg: 9}, noneExcluded, slog.New(slog.NewTextHandler(logs, nil)))
+		assert.Zero(t, attached)
+		assert.Contains(t, logs.String(), want)
 	}
 }
 

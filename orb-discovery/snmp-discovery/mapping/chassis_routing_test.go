@@ -259,7 +259,7 @@ func TestParseMemberID(t *testing.T) {
 		{"FastEthernet1/0/24", 1, true},
 		{"Fa2/0/1", 2, true},
 		// Non-stack 2-tuple FastEthernet0/0 (e.g. Cisco router mgmt
-		// port) — must fail to parse a member id; routeInterface
+		// port) — must fail to parse a member id; TranslateAsStack
 		// fallback then routes it to master.
 		{"FastEthernet0/0", 0, false},
 		{"Fa0/0", 0, false},
@@ -270,6 +270,71 @@ func TestParseMemberID(t *testing.T) {
 		{"xe-2/0/0.0", 2, true},
 		{"ge-3/1/0.500", 3, true},
 		{"2/1/24.100", 2, true},
+
+		// Four numbers on a chassis with slots (StackWise Virtual, IRF).
+		{"GigabitEthernet2/1/0/16", 2, true},
+		{"Te2/1/0/3", 2, true},
+		{"TwentyFiveGigE2/1/0/46", 2, true},
+		{"Ten-GigabitEthernet2/3/0/25.100", 2, true},
+
+		// The lanes of a split port: a fifth number, or one after a colon.
+		{"HundredGigE2/6/0/1/1", 2, true},
+		{"Fou1/1/0/25/2", 1, true},
+		{"et-1/0/1:0", 1, true},
+		{"xe-1/0/48:3.100", 1, true},
+		{"2/1/49:1", 2, true},
+		{"Ten-GigabitEthernet2/0/49:1", 2, true},
+		{"10GE2/0/1:12", 2, true},
+		{"1/2:1", 0, false},
+		{"2:1/0/1", 0, false},
+		{"HundredGigE2/6/0/1/1/1", 0, false},
+
+		// More types of ports.
+		{"FiftyGigE2/0/10", 2, true},
+		{"TwoHundredGigE2/1/0/49", 2, true},
+		{"FourHundredGigE2/0/32", 2, true},
+		{"AppGigabitEthernet2/0/1", 2, true},
+		{"Twenty-FiveGigE2/0/1", 2, true},
+		{"XGigabitEthernet2/0/1", 2, true},
+		{"100GE2/0/1", 2, true},
+		{"MultiGE1/0/5", 1, true},
+		{"mge-7/0/1", 7, true},
+		{"gi2/0/3", 2, true},
+		{"tengigabitethernet2/0/4", 2, true},
+		{"10GigabitEthernet2/2/1", 2, true},
+
+		// A space after the type or after a description, and lanes with a letter.
+		{"TenGigabitEthernet 2/0/1", 2, true},
+		{"gigabitEthernet 2/0/28.100", 2, true},
+		{"fortyGigE 2/24/1", 2, true},
+		{"Ethernet 2/0/1", 2, true},
+		{"tengigabitethernet 2/0/1", 2, true},
+		{"Ten-GigabitEthernet 2/0/1", 2, true},
+		{"10GigabitEthernet 2/0/1", 2, true},
+		{"Rack-Switch S6860 XNI VFL 2/1/54", 2, true},
+		{"Switch NI 2/2/4A", 2, true},
+		{"Switch S6860 GNI 2/1/4", 2, true},
+		{"2/2/4D", 2, true},
+		{"2/2/4AB", 0, false},
+
+		// Numbers that say nothing of a member.
+		{"Port20-TX-10/100/1000", 0, false},
+		{"Port 4 - ETH10/100/1000", 0, false},
+		{"tap of core-sw1 Gi1/9/17", 0, false},
+		{"1/1/4, 10-Gig Ethernet, to pe1 1/1/5", 0, false},
+		{"Tunnel0/0/1", 0, false},
+		{"MgmtEth0/RP0/CPU0/0", 0, false},
+		{"MEth0/0/1", 0, false},
+		{"unit 2 port 1/0/1", 0, false},
+		{"uplink 3/0/1", 0, false}, // a label gives the port at the other end
+		{"edge 3/0/1", 0, false},
+		{"edge2-GigabitEthernet 3/0/1", 0, false},
+		{"uplink to core 3/0/1", 0, false},
+		{"to core GigabitEthernet 3/0/1", 0, false},
+		{"site-a UNI 3/0/1", 0, false},
+		{"Switch NI VFL VFL 2/1/54", 0, false},
+		{"99999999999999999999/0/1", 0, false},
+
 		// Non-digit suffix → leave name alone, then no match (Vlan10.foo, etc.).
 		{"Vlan10.foo", 0, false},
 		// Edge: trailing dot with no digits, should not strip.
@@ -284,6 +349,32 @@ func TestParseMemberID(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A stack that maps no port to a chassis has the names of its ports to go by.
+func TestTranslateAsStack_PortsPlacedByTheirNames(t *testing.T) {
+	master := &diode.Device{Name: strPtr("sw")}
+	entities := []diode.Entity{master}
+	want := map[string]string{
+		"TwentyFiveGigE1/1/0/46": "sw", "TwentyFiveGigE2/1/0/46": "sw-2",
+		"HundredGigE1/6/0/1/1": "sw", "HundredGigE2/6/0/1/1": "sw-2",
+		"et-1/0/1:0": "sw", "et-2/0/1:0": "sw-2", "et-2/0/1:0.100": "sw-2",
+		"et-3/0/1:0": "sw", "Port-channel2": "sw",
+	}
+	ifIndexByIface := map[*diode.Interface]int{}
+	for name := range want {
+		iface := &diode.Interface{Name: strPtr(name)}
+		ifIndexByIface[iface] = 100 + len(ifIndexByIface)
+		entities = append(entities, iface)
+	}
+
+	got := map[string]string{}
+	for _, e := range TranslateAsStack(entities, fixtureCisco3850TwoMemberStack(), ifIndexByIface, nil, "", ModelNotPinned, slog.New(slog.DiscardHandler)) {
+		if iface, ok := e.(*diode.Interface); ok {
+			got[*iface.Name] = *iface.Device.Name
+		}
+	}
+	assert.Equal(t, want, got)
 }
 
 // TestRouteInterface_AliasTablePathPrecedesEmptyName guards the
@@ -304,21 +395,17 @@ func TestRouteInterface_AliasTablePathPrecedesEmptyName(t *testing.T) {
 	inv := extractInventory(oids, logger)
 	router := newChassisRouter(inv, oids, logger)
 
-	master := &diode.Device{Name: strPtr("3850-stack")}
-	member := &diode.Device{Name: strPtr("3850-stack-2")}
-	memberByID := map[int]*diode.Device{1: master, 2: member}
-
 	// Interface with NO Name but with a known ifIndex → alias table
 	// must still resolve it to member 2, not fall through to master.
 	ifaceNoName := &diode.Interface{Name: nil}
 	ifIndexByIface := map[*diode.Interface]int{ifaceNoName: 10201}
 
-	got := routeInterface(ifaceNoName, ifIndexByIface, router, inv, memberByID, logger)
-	assert.Equal(t, 2, got, "alias-table should route nameless iface to member 2, not master")
+	_, unitOf := router.withoutPortsOf(nil, []diode.Entity{ifaceNoName}, ifIndexByIface)
+	assert.Equal(t, 2, unitOf[ifaceNoName], "alias-table should route nameless iface to member 2, not master")
 
 	// Empty string Name path — same behavior.
 	ifaceEmpty := &diode.Interface{Name: strPtr("")}
 	ifIndexByIface[ifaceEmpty] = 10201
-	got = routeInterface(ifaceEmpty, ifIndexByIface, router, inv, memberByID, logger)
-	assert.Equal(t, 2, got, "alias-table should route empty-name iface to member 2")
+	_, unitOf = router.withoutPortsOf(nil, []diode.Entity{ifaceEmpty}, ifIndexByIface)
+	assert.Equal(t, 2, unitOf[ifaceEmpty], "alias-table should route empty-name iface to member 2")
 }
