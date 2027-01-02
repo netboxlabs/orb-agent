@@ -1470,6 +1470,42 @@ func TestFleetConfigManager_ALostConnectionPausesTheBridgeUntilTheNextIsReady(t 
 	assert.True(t, fleetManager.otlpBridge.HasPublisher())
 }
 
+// The agent takes the bridge's publisher away before it closes a connection, and
+// not only once that has ended, which is when the down hooks run.
+func TestFleetConfigManager_AClosedConnectionPausesTheBridge(t *testing.T) {
+	for name, closing := range map[string]func(*FleetConfigManager) error{
+		"by a reset": func(mgr *FleetConfigManager) error {
+			mgr.resetConnection(time.Second)
+			return nil
+		},
+		"by a refresh": func(mgr *FleetConfigManager) error {
+			return mgr.refreshAndReconnect(context.Background(), time.Second)
+		},
+		"after a refresh that failed": func(mgr *FleetConfigManager) error {
+			return mgr.disconnectAfterFailedRefresh(context.Background(), time.Second)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mockConn := &fleet.MockMQTTConnection{}
+			mgr := startedOnMockConnection(t, mockConn)
+			mockConn.TriggerOnReadyHook(&autopaho.ConnectionManager{}, fleet.TokenResponseTopics{Ingest: "ingest", Telemetry: "telemetry"})
+			require.True(t, mgr.otlpBridge.HasPublisher())
+			closed := 0
+			check := func() {
+				closed++
+				assert.False(t, mgr.otlpBridge.HasPublisher())
+			}
+			mockConn.OnDisconnect = func(context.Context) { check() }
+			mockConn.OnReconnect = func(fleet.ConnectionDetails) { check() }
+
+			require.NoError(t, closing(mgr))
+
+			assert.Equal(t, 1, closed)
+			mockConn.OnDisconnect = nil // the cleanup stops the manager
+		})
+	}
+}
+
 // startedOnMockConnection is a fleet manager started on mockConn, with a token
 // server that grants a valid token and the bridge on ephemeral ports. It is
 // stopped when the test ends.
@@ -1630,6 +1666,7 @@ func newReconnectWorkerManager(t *testing.T, mockConn *fleet.MockMQTTConnection,
 
 	// Set a heartbeat topic so Disconnect has a valid topic string.
 	mgr.connectionDetails = fleet.ConnectionDetails{
+		TokenExpiresAt: mgr.authTokenManager.GetTokenExpiryTime(),
 		Topics: fleet.TokenResponseTopics{
 			Heartbeat: "agents/test-agent/heartbeat",
 		},
@@ -1682,7 +1719,8 @@ func TestFleetConfigManager_ReconnectWorker_RetriesOnTransientFailure(t *testing
 }
 
 // TestFleetConfigManager_ReconnectWorker_DisconnectsAfterAllRetriesFail verifies that when the
-// token endpoint fails on every request, the worker calls Disconnect after exhausting maxRetries.
+// token endpoint fails on every request and the agent's token expires soon, the worker calls
+// Disconnect after exhausting maxRetries.
 func TestFleetConfigManager_ReconnectWorker_DisconnectsAfterAllRetriesFail(t *testing.T) {
 	// Token server always fails (failForCount > maxRetries).
 	server, _ := newControlledTokenServer(t, 100)
@@ -1690,6 +1728,7 @@ func TestFleetConfigManager_ReconnectWorker_DisconnectsAfterAllRetriesFail(t *te
 
 	mockConn := &fleet.MockMQTTConnection{}
 	mgr := newReconnectWorkerManager(t, mockConn, server.URL)
+	withExpiringToken(mgr)
 
 	// Override the token URL with the always-failing server AFTER priming credentials,
 	// so RefreshToken uses this URL.
@@ -1807,52 +1846,17 @@ func TestFleetConfigManager_ReconnectWorker_AfterFuncSuppressedOnContextCancel(t
 }
 
 // TestFleetConfigManager_ResetGoroutine_UsesLatestConnectionDetails verifies that the reset
-// goroutine reads the current fleetManager.connectionDetails rather than the stale closure
-// values captured at Start() time.
+// goroutine reads the current fleetManager.connectionDetails rather than the values it had
+// when Start() ran.
 func TestFleetConfigManager_ResetGoroutine_UsesLatestConnectionDetails(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
-	mockPMgr := &mockPolicyManagerForFleet{}
-
 	mockConn := &fleet.MockMQTTConnection{}
-	mgr := newFleetConfigManagerWithConnection(logger, mockPMgr, &mockBackendState{}, mockConn)
+	mgr := newResetHandlerManager(t, mockConn)
+	mgr.connectionDetails.Token = "initial-token"
+	go mgr.runResetHandler(5 * time.Second)
 
-	// Simulate Start() having stored an initial set of connection details.
-	initialDetails := fleet.ConnectionDetails{
-		Token: "initial-token",
-		Topics: fleet.TokenResponseTopics{
-			Heartbeat: "agents/test-agent/heartbeat",
-		},
-	}
-	mgr.connectionDetails = initialDetails
-	mgr.backends = make(map[string]backend.Backend)
-	mgr.labels = map[string]string{"env": "test"}
-	mgr.configYaml = "initial-config"
-
-	// Launch the reset goroutine (mirrors what Start() does, including the connMu snapshot).
-	timeout := 5 * time.Second
-	go func() {
-		for range mgr.resetChan {
-			mgr.connMu.RLock()
-			details := mgr.connectionDetails
-			mgr.connMu.RUnlock()
-
-			disconnectCtx, cancel := context.WithTimeout(context.Background(), timeout)
-			_ = mgr.connection.Disconnect(disconnectCtx, details.Topics.Heartbeat)
-			cancel()
-			connectCtx := context.Background()
-			_ = mgr.connection.Connect(connectCtx, connectCtx, details, mgr.backends, mgr.labels, mgr.configYaml)
-		}
-	}()
-
-	// Simulate a successful token refresh updating connectionDetails on the struct.
-	refreshedDetails := fleet.ConnectionDetails{
-		Token: "refreshed-token",
-		Topics: fleet.TokenResponseTopics{
-			Heartbeat: "agents/test-agent/heartbeat",
-		},
-	}
+	// What a token refresh stores.
 	mgr.connMu.Lock()
-	mgr.connectionDetails = refreshedDetails
+	mgr.connectionDetails.Token = "refreshed-token"
 	mgr.connMu.Unlock()
 
 	// Signal a reset and wait for the goroutine to call Connect.
@@ -1902,6 +1906,7 @@ func newResetHandlerManager(t *testing.T, mockConn *fleet.MockMQTTConnection) *F
 	t.Cleanup(mgr.connCancel)
 
 	mgr.connectionDetails = fleet.ConnectionDetails{
+		TokenExpiresAt: time.Now().Add(time.Hour),
 		Topics: fleet.TokenResponseTopics{
 			Heartbeat: "agents/test/heartbeat",
 		},
@@ -2325,8 +2330,8 @@ func TestFleetConfigManager_RefreshAndReconnect_KeepsSkipTLS(t *testing.T) {
 
 	require.NoError(t, fleetManager.refreshAndReconnect(context.Background(), time.Second))
 
-	fleetManager.connMu.RLock()
-	defer fleetManager.connMu.RUnlock()
+	fleetManager.connMu.Lock()
+	defer fleetManager.connMu.Unlock()
 	assert.True(t, fleetManager.connectionDetails.TLS.ClientConfig().InsecureSkipVerify,
 		"a token refresh should reconnect to MQTT with the Fleet source's skip_tls")
 }
@@ -2378,8 +2383,8 @@ func TestFleetConfigManager_CABundle_CoversTokenEndpointAndMQTT(t *testing.T) {
 	assert.NoError(t, err, "the MQTT roots should be the bundle's")
 
 	require.NoError(t, fleetManager.refreshAndReconnect(context.Background(), time.Second))
-	fleetManager.connMu.RLock()
-	defer fleetManager.connMu.RUnlock()
+	fleetManager.connMu.Lock()
+	defer fleetManager.connMu.Unlock()
 	assert.NotNil(t, fleetManager.connectionDetails.TLS.ClientConfig().RootCAs, "a token refresh should keep the bundle's roots")
 }
 
@@ -2553,8 +2558,8 @@ func TestFleetConfigManager_RefreshAndReconnect_CABundle_RefusedBrokerKeepsConne
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "ca_bundle")
-	fleetManager.connMu.RLock()
-	defer fleetManager.connMu.RUnlock()
+	fleetManager.connMu.Lock()
+	defer fleetManager.connMu.Unlock()
 	assert.Equal(t, "mqtts://test.example.com:8883", fleetManager.connectionDetails.MQTTURL,
 		"the connection details stay those of the working session")
 }

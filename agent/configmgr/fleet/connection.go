@@ -25,6 +25,9 @@ import (
 // before dialing. autopaho calls ReconnectBackoff before every attempt.
 var mqttReconnectBackoff = autopaho.NewConstantBackoff(10 * time.Second)
 
+// newConnectionManager starts a connection manager. Tests hold back its return.
+var newConnectionManager = autopaho.NewConnection
+
 // groupMembershipsRequestDelay is how long after sending its capabilities a
 // new connection asks for its group memberships, so Fleet has handled the
 // capabilities first. Tests shorten it before creating the connection, which
@@ -50,21 +53,21 @@ type dispatchJob struct {
 
 // MQTTConnection manages the MQTT connection
 type MQTTConnection struct {
-	logger                   *slog.Logger
-	connectionManager        *autopaho.ConnectionManager
+	logger *slog.Logger
+	// connectionManager is the last connection's, nil before the first. The
+	// heartbeats and the dispatch worker use it on their own goroutines.
+	connectionManager        atomic.Pointer[autopaho.ConnectionManager]
 	heartbeater              *heartbeater
 	messaging                *Messaging
 	resetChan                chan struct{}
 	onReadyHooks             []func(cm *autopaho.ConnectionManager, topics TokenResponseTopics)
 	onDownHooks              []func()
 	topicHandlers            map[string]TopicMessageHandler
-	connectionTopics         TokenResponseTopics
 	reconnectChan            chan struct{}
 	dispatchQueue            chan dispatchJob
 	dispatchWorkerDone       chan struct{}
 	dispatchMu               sync.Mutex // guards shuttingDown + dispatchQueue close
 	shuttingDown             bool
-	capabilitiesFailCount    int
 	groupMembershipFailCount atomic.Int32 // the group memberships request and Reconnect run on different goroutines
 	heartbeatFailCount       atomic.Int32 // the heartbeats and the offline one publish on different goroutines
 	mu                       sync.Mutex
@@ -91,7 +94,6 @@ type MQTTConnection struct {
 func NewMQTTConnection(logger *slog.Logger, pMgr policymgr.PolicyManager, resetChan chan struct{}, reconnectChan chan struct{}, backendState backend.StateRetriever, filesManager filesmgr.Manager) *MQTTConnection {
 	groupManager := newGroupManager()
 	return &MQTTConnection{
-		connectionManager:  nil,
 		logger:             logger,
 		heartbeater:        newHeartbeater(logger, backendState, pMgr, &groupManager, filesManager),
 		messaging:          NewMessaging(logger, pMgr, resetChan, &groupManager, filesManager),
@@ -114,7 +116,8 @@ func (connection *MQTTConnection) AddOnReadyHook(fn func(cm *autopaho.Connection
 // about to reconnect on its own. The hooks run in order on the client's
 // goroutine, before it reconnects, so they must not block: autopaho makes the
 // next connection live before OnConnectionUp, and whatever must not reach it
-// until its ready hooks have run is stopped here.
+// until its ready hooks have run is stopped here. They also run once the agent
+// has closed a connection (see closeManager).
 func (connection *MQTTConnection) AddOnDownHook(fn func()) {
 	connection.onDownHooks = append(connection.onDownHooks, fn)
 }
@@ -170,17 +173,23 @@ type TopicActions struct {
 
 // ConnectionDetails contains the details needed to connect to the MQTT broker
 type ConnectionDetails struct {
-	MQTTURL  string
-	Token    string
-	AgentID  string
-	Topics   TokenResponseTopics
-	ClientID string
-	Zone     string
+	MQTTURL string
+	Token   string
+	// TokenExpiresAt is when the agent takes Token for expired, a little
+	// before it is. When nothing tells it is zero: expired already.
+	TokenExpiresAt time.Time
+	AgentID        string
+	Topics         TokenResponseTopics
+	ClientID       string
+	Zone           string
 	// TLS is how the broker is trusted, which is how the token endpoint is.
 	TLS TLSPolicy
 }
 
 // MQTTConnector defines the interface for MQTT connection operations.
+//
+// Connect, Disconnect and Reconnect replace the one connection there is, so the
+// caller never runs two of them at once.
 //
 // Connect and Reconnect take two distinct contexts:
 //   - ctx (lifecycle): the parent of the context passed to
@@ -195,7 +204,8 @@ type MQTTConnector interface {
 	Reconnect(ctx context.Context, waitCtx context.Context, details ConnectionDetails, backends map[string]backend.Backend, labels map[string]string, configFile string, timeout time.Duration) error
 	AddOnReadyHook(fn func(cm *autopaho.ConnectionManager, topics TokenResponseTopics))
 	// AddOnDownHook registers a callback run when the client loses the
-	// connection, before it reconnects on its own.
+	// connection, before it reconnects on its own, and when the agent has
+	// closed it.
 	AddOnDownHook(fn func())
 	RegisterTopicHandler(topic string, handler TopicMessageHandler)
 	// SetResetter installs the resetter a full agent reset restarts through.
@@ -341,7 +351,9 @@ func (connection *MQTTConnection) stopDispatchWorker() {
 
 // Connect connects to the MQTT broker. It is safe to call after a previous
 // failed Connect (e.g. from a startup retry loop): any existing dispatch
-// worker and connection manager are torn down before reinitializing.
+// worker and connection manager are torn down before reinitializing. A Connect
+// that gives up waiting for the broker leaves both running: the connection can
+// still come up, until the agent disconnects it or connects again.
 func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.Context, details ConnectionDetails, backends map[string]backend.Backend, labels map[string]string, configFile string) error {
 	// Parse the ORB URL
 	serverURL, err := url.Parse(details.MQTTURL)
@@ -356,13 +368,10 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 
 	// Tear down any prior state so repeated Connect calls don't leak goroutines.
 	// Only needed when a previous Connect left a running connection manager.
-	if connection.connectionManager != nil {
-		connection.managerCancel()
-		teardownCtx, teardownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = connection.connectionManager.Disconnect(teardownCtx)
+	if connection.connectionManager.Load() != nil {
+		teardownCtx, teardownCancel := context.WithTimeout(waitCtx, 5*time.Second)
+		_ = connection.closeManager(teardownCtx)
 		teardownCancel()
-		connection.connectionManager = nil
-		connection.stopDispatchWorker()
 	}
 	managerCtx, managerCancel := context.WithCancel(ctx)
 	connection.managerCtx, connection.managerCancel = managerCtx, managerCancel
@@ -370,8 +379,9 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 	connection.heartbeatsCancel = heartbeatsCancel
 	// connDown ends what runs for the connection that is up, when it goes
 	// down. autopaho runs OnConnectionUp and OnConnectionDown on one
-	// goroutine, so it needs no lock.
+	// goroutine, so neither it nor capabilitiesFailCount needs a lock.
 	var connDown context.CancelFunc
+	var capabilitiesFailCount int
 
 	// Reinitialize dispatch channels after validation and teardown.
 	connection.dispatchMu.Lock()
@@ -379,9 +389,6 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 	connection.dispatchWorkerDone = make(chan struct{})
 	connection.shuttingDown = false
 	connection.dispatchMu.Unlock()
-
-	// Store topics for hook callbacks
-	connection.connectionTopics = details.Topics
 
 	// Start the dispatch worker to process incoming messages sequentially
 	connection.startDispatchWorker()
@@ -396,6 +403,8 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 		ConnectTimeout:                10 * time.Second,
 		ReconnectBackoff:              mqttReconnectBackoff,
 		OnConnectionUp: func(cm *autopaho.ConnectionManager, connack *paho.Connack) {
+			// The connection can be up before Connect has its manager.
+			connection.connectionManager.Store(cm)
 			connCtx, cancel := context.WithCancel(managerCtx)
 			connDown = cancel
 			connection.logger.Info("MQTT connection established", "server", serverURL.String())
@@ -406,6 +415,11 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 					{Topic: details.Topics.Inbox, QoS: 1},
 				},
 			})
+			// The agent can close the connection while it subscribes. What
+			// follows would then take from the next one what is its own.
+			if managerCtx.Err() != nil {
+				return
+			}
 			if err != nil {
 				connection.logger.Error("failed to subscribe", "topic", details.Topics.Inbox, "error", err)
 			} else {
@@ -415,7 +429,7 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 			// Call onReady hooks
 			for _, hook := range connection.onReadyHooks {
 				go func(h func(cm *autopaho.ConnectionManager, topics TokenResponseTopics)) {
-					h(cm, connection.connectionTopics)
+					h(cm, details.Topics)
 				}(hook)
 			}
 
@@ -447,26 +461,26 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 					Retain:  false,
 				})
 				if err != nil {
-					connection.capabilitiesFailCount++
+					capabilitiesFailCount++
 					connection.logger.Error("failed to publish capabilities",
 						"error", err,
-						"fail_count", connection.capabilitiesFailCount)
+						"fail_count", capabilitiesFailCount)
 
 					// After 1 retry (2 failures), trigger reconnect
-					if connection.capabilitiesFailCount >= 2 {
+					if capabilitiesFailCount >= 2 {
 						connection.logger.Warn("capabilities publish failed twice, triggering JWT refresh and reconnect")
 						select {
 						case connection.reconnectChan <- struct{}{}:
 						default:
 							connection.logger.Debug("reconnect already in progress")
 						}
-						connection.capabilitiesFailCount = 0
+						capabilitiesFailCount = 0
 					}
 					return err
 				}
 
 				// Reset counter on success
-				connection.capabilitiesFailCount = 0
+				capabilitiesFailCount = 0
 				connection.logger.Debug("capabilities sent",
 					"topic", details.Topics.Capabilities,
 					"payload", string(payload),
@@ -479,6 +493,12 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 		OnConnectionDown: func() bool {
 			if connDown != nil {
 				connDown()
+			}
+			// A connection the agent closed can be lost while it ends, when
+			// the next one may be up already: the down hooks would stop what
+			// belongs to that one. closeManager runs them.
+			if managerCtx.Err() != nil {
+				return false
 			}
 			return connection.onConnectionDown()
 		},
@@ -505,23 +525,23 @@ func (connection *MQTTConnection) Connect(ctx context.Context, waitCtx context.C
 
 	// Create and start the connection manager under its own context, a child
 	// of the long-lived one.
-	connection.connectionManager, err = autopaho.NewConnection(managerCtx, cfg)
+	cm, err := newConnectionManager(managerCtx, cfg)
 	if err != nil {
 		connection.logger.Error("failed to create MQTT connection", "error", err)
 		managerCancel()
 		connection.stopDispatchWorker()
 		return err
 	}
+	connection.connectionManager.Store(cm)
 
 	// Wait for the initial connection using waitCtx so the caller can interrupt
 	// this wait independently of the connection's lifecycle context.
 	awaitCtx, cancel := context.WithTimeout(waitCtx, 30*time.Second)
 	defer cancel()
 
-	err = connection.connectionManager.AwaitConnection(awaitCtx)
+	err = cm.AwaitConnection(awaitCtx)
 	if err != nil {
 		connection.logger.Error("failed to establish initial MQTT connection", "error", err)
-		connection.stopDispatchWorker()
 		return err
 	}
 
@@ -548,18 +568,15 @@ func (connection *MQTTConnection) Reconnect(ctx context.Context, waitCtx context
 		disconnectCtx, cancel := context.WithTimeout(waitCtx, timeout)
 		connection.heartbeatsCancel()
 		connection.heartbeater.stop(details.Topics.Heartbeat, connection.publishToTopic)
-		connection.managerCancel()
-		err := connection.connectionManager.Disconnect(disconnectCtx)
+		err := connection.closeManager(disconnectCtx)
 		cancel()
 		if err != nil {
 			connection.logger.Error("failed to disconnect during reconnect", "error", err)
 			// Continue anyway to try to establish new connection
 		}
-		connection.stopDispatchWorker()
 	}
 
 	// Reset failure counters
-	connection.capabilitiesFailCount = 0
 	connection.groupMembershipFailCount.Store(0)
 	connection.heartbeatFailCount.Store(0)
 
@@ -579,7 +596,7 @@ func (connection *MQTTConnection) Reconnect(ctx context.Context, waitCtx context
 // after that.
 func (connection *MQTTConnection) Disconnect(ctx context.Context, heartbeatTopic string) error {
 	if !connection.managerOpen() {
-		if connection.connectionManager != nil {
+		if connection.connectionManager.Load() != nil {
 			connection.logger.Debug("MQTT connection already closed")
 		}
 		return nil
@@ -591,9 +608,19 @@ func (connection *MQTTConnection) Disconnect(ctx context.Context, heartbeatTopic
 	if heartbeatTopic != "" {
 		connection.heartbeater.stop(heartbeatTopic, connection.publishToTopic)
 	}
-	// Disconnect first to stop receiving new messages, then stop the worker
+	return connection.closeManager(ctx)
+}
+
+// closeManager closes the connection and waits for it to end, until ctx does.
+// Its ready hooks can run during that wait, so the down hooks come after it:
+// what the ready hooks started would use the closed connection. The dispatch
+// worker stops last, when no new message can come.
+func (connection *MQTTConnection) closeManager(ctx context.Context) error {
 	connection.managerCancel()
-	err := connection.connectionManager.Disconnect(ctx)
+	err := connection.connectionManager.Load().Disconnect(ctx)
+	for _, hook := range connection.onDownHooks {
+		hook()
+	}
 	connection.stopDispatchWorker()
 	return err
 }
@@ -601,7 +628,7 @@ func (connection *MQTTConnection) Disconnect(ctx context.Context, heartbeatTopic
 // managerOpen reports whether there is a connection manager the agent has not
 // closed.
 func (connection *MQTTConnection) managerOpen() bool {
-	return connection.connectionManager != nil && connection.managerCtx.Err() == nil
+	return connection.connectionManager.Load() != nil && connection.managerCtx.Err() == nil
 }
 
 // requestGroupMemberships asks Fleet for the agent's group memberships on cm
@@ -652,7 +679,7 @@ func (connection *MQTTConnection) requestGroupMemberships(connCtx context.Contex
 }
 
 func (connection *MQTTConnection) subscribeToTopic(topic string) error {
-	_, err := connection.connectionManager.Subscribe(context.Background(), &paho.Subscribe{
+	_, err := connection.connectionManager.Load().Subscribe(context.Background(), &paho.Subscribe{
 		Subscriptions: []paho.SubscribeOptions{
 			{Topic: topic, QoS: 1},
 		},
@@ -661,7 +688,7 @@ func (connection *MQTTConnection) subscribeToTopic(topic string) error {
 }
 
 func (connection *MQTTConnection) unsubscribeFromTopic(topic string) error {
-	_, err := connection.connectionManager.Unsubscribe(context.Background(), &paho.Unsubscribe{
+	_, err := connection.connectionManager.Load().Unsubscribe(context.Background(), &paho.Unsubscribe{
 		Topics: []string{topic},
 	})
 	return err
@@ -669,7 +696,7 @@ func (connection *MQTTConnection) unsubscribeFromTopic(topic string) error {
 
 func (connection *MQTTConnection) publishToTopic(ctx context.Context, topic string, payload []byte) error {
 	connection.logger.Debug("publishing to topic", "topic", topic, "payload", string(payload))
-	_, err := connection.connectionManager.Publish(ctx, &paho.Publish{
+	_, err := connection.connectionManager.Load().Publish(ctx, &paho.Publish{
 		Topic:   topic,
 		Payload: payload,
 		QoS:     0,
