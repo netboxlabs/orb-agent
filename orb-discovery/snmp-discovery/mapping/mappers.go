@@ -550,12 +550,13 @@ func (m *IPAddressMapper) Map(values map[ObjectIDIndex]*ObjectIDValue, mappingEn
 			m.logger.Debug("dropping non-unicast row", "addrType", addrType, "address", derefAddr(ipAddress.Address))
 			return nil
 		}
-		// Accept preferred(1), deprecated(2), and optimistic(8). The
-		// last is "may be used freely with caveats" per RFC 4862;
-		// rejecting it while keeping deprecated would be inconsistent.
-		// Reject tentative(6) / invalid(3) / inaccessible(4) /
-		// unknown(5) / duplicate(7).
-		if addrStatus != 1 && addrStatus != 2 && addrStatus != 8 {
+		// Accept preferred(1), deprecated(2), inaccessible(4) and
+		// optimistic(8). An inaccessible address is still configured,
+		// its interface is only down; ipAddrTable has no status and
+		// lists such addresses too. An optimistic one is in use while
+		// its uniqueness is being verified (RFC 4429). Reject
+		// invalid(3) / unknown(5) / tentative(6) / duplicate(7).
+		if addrStatus != 1 && addrStatus != 2 && addrStatus != 4 && addrStatus != 8 {
 			m.logger.Debug("dropping row by status", "status", addrStatus, "address", derefAddr(ipAddress.Address))
 			return nil
 		}
@@ -582,6 +583,9 @@ func (m *IPAddressMapper) Map(values map[ObjectIDIndex]*ObjectIDValue, mappingEn
 		source = "modern"
 	}
 	entityRegistry.MarkIPSource(&ipAddress, source)
+	if isInetAddress && addrStatus == 4 {
+		entityRegistry.MarkIPInaccessible(&ipAddress)
+	}
 
 	return &ipAddress
 }
@@ -666,9 +670,16 @@ func addressInsidePrefix(canonical string, networkBytes []byte, prefixLen int) b
 // pointed-to ifIndex, and network bytes from an ipAddressPrefix
 // RowPointer value (.5 column of ipAddressTable).
 //
-// Expected shape (RFC 4293):
+// The pointer should name a column of ipAddressPrefixTable and the full
+// row index, but some devices leave out the address length, or both the
+// column and the address length:
 //
 //	.1.3.6.1.2.1.4.32.1.5.<ifIndex>.<addrType>.<addrLen>.<addrBytes...>.<prefixLen>
+//	.1.3.6.1.2.1.4.32.1.5.<ifIndex>.<addrType>.<addrBytes...>.<prefixLen>
+//	.1.3.6.1.2.1.4.32.1.<ifIndex>.<addrType>.<addrBytes...>.<prefixLen>
+//
+// The number of sub-identifiers tells the three apart in either
+// family, so an ifIndex of 5 is never taken for the column.
 //
 // Per RFC 4293 the addrBytes are the prefix's network address — i.e.
 // the row's address with the host bits zeroed. Callers can use the
@@ -680,81 +691,69 @@ func addressInsidePrefix(canonical string, networkBytes []byte, prefixLen int) b
 // silently pick up another interface's prefix length when subnets
 // overlap.
 //
-// Returns ok=false for:
-//   - "0.0" / ".0.0" (zeroDotZero — RFC 4293 sentinel for "no prefix
-//     row exists")
-//   - any pointer that does not begin with .1.3.6.1.2.1.4.32.1.5
-//   - the bare column OID with no row index appended
-//   - empty / non-numeric tail
-//   - addrType not in {1 (ipv4), 2 (ipv6)}, addrLen mismatch with the
-//     declared family, or a byte-count that doesn't match addrLen.
-//     Only structurally valid pointers are accepted; misshapen ones
-//     fall back to the host-route default upstream rather than
-//     silently producing a bogus prefix length.
+// Returns ok=false for "0.0" (zeroDotZero, the RFC 4293 sentinel for
+// "no prefix row exists"), for a pointer outside ipAddressPrefixTable
+// or to another of its columns, for an index that fits none of the
+// layouts above with addrType 1 (ipv4) or 2 (ipv6), and for a prefix
+// length of 0, which maskToPrefixSize refuses too. Those fall back to
+// the host-route default upstream rather than silently producing a
+// bogus prefix length.
 func parseAddressPrefixRowPointer(pointer string) (prefixLen int, isV6 bool, ifIndex string, networkBytes []byte, ok bool) {
-	if pointer == "" {
+	const prefixTableEntry = "1.3.6.1.2.1.4.32.1."
+	index, found := strings.CutPrefix(strings.TrimPrefix(pointer, "."), prefixTableEntry)
+	if !found {
 		return 0, false, "", nil, false
 	}
-	trimmed := strings.TrimPrefix(pointer, ".")
-	if trimmed == "0.0" || trimmed == "" {
+	parts := strings.Split(index, ".")
+
+	// The longest IPv4 layout has 9 sub-identifiers, the shortest IPv6
+	// one 19.
+	addrLen, wantType := net.IPv4len, "1"
+	if len(parts) > 9 {
+		addrLen, wantType = net.IPv6len, "2"
+	}
+	// Besides the address: ifIndex, addrType and prefixLen in every
+	// layout, then the column, then the address length.
+	besides := len(parts) - addrLen
+	if besides < 3 || besides > 5 {
 		return 0, false, "", nil, false
 	}
-	const prefixTablePrefix = "1.3.6.1.2.1.4.32.1.5"
-	if !strings.HasPrefix(trimmed, prefixTablePrefix+".") {
-		return 0, false, "", nil, false
-	}
-	suffix := trimmed[len(prefixTablePrefix)+1:]
-	suffixParts := strings.Split(suffix, ".")
-	// Layout positions: [0]=ifIndex, [1]=addrType, [2]=addrLen,
-	// [3 .. 3+addrLen-1]=addrBytes, [last]=prefixLen.
-	if len(suffixParts) < 4 {
-		return 0, false, "", nil, false
-	}
-	// Validate ifIndex parses as a non-negative integer. We surface
-	// the textual form so callers can compare it against the row's
-	// own ipAddressIfIndex value, which is also a string.
-	if iv, err := strconv.Atoi(suffixParts[0]); err != nil || iv < 0 {
-		return 0, false, "", nil, false
-	}
-	addrType, err := strconv.Atoi(suffixParts[1])
-	if err != nil {
-		return 0, false, "", nil, false
-	}
-	addrLen, err := strconv.Atoi(suffixParts[2])
-	if err != nil {
-		return 0, false, "", nil, false
-	}
-	// Reject scoped (3=ipv4z, 4=ipv6z) and dns(16); their lengths are
-	// not 4 or 16 and the spec already excludes them from the modern
-	// ipAddressTable handling we support.
-	var pointerIsV6 bool
-	switch {
-	case addrType == 1 && addrLen == 4:
-		pointerIsV6 = false
-	case addrType == 2 && addrLen == 16:
-		pointerIsV6 = true
-	default:
-		return 0, false, "", nil, false
-	}
-	// Total expected sub-OIDs: 1 ifIndex + 1 addrType + 1 addrLen +
-	// addrLen address bytes + 1 prefixLen.
-	if len(suffixParts) != addrLen+4 {
-		return 0, false, "", nil, false
-	}
-	tail := suffixParts[len(suffixParts)-1]
-	n, err := strconv.Atoi(tail)
-	if err != nil || n < 0 {
-		return 0, false, "", nil, false
-	}
-	bytes := make([]byte, addrLen)
-	for i := 0; i < addrLen; i++ {
-		b, err := strconv.Atoi(suffixParts[3+i])
-		if err != nil || b < 0 || b > 255 {
+	hasColumn, hasLength := besides >= 4, besides == 5
+	if hasColumn {
+		if parts[0] != "5" {
 			return 0, false, "", nil, false
 		}
-		bytes[i] = byte(b)
+		parts = parts[1:]
 	}
-	return n, pointerIsV6, suffixParts[0], bytes, true
+	ifIndex, addrType, parts := parts[0], parts[1], parts[2:]
+	if addrType != wantType {
+		return 0, false, "", nil, false
+	}
+	if hasLength {
+		if parts[0] != strconv.Itoa(addrLen) {
+			return 0, false, "", nil, false
+		}
+		parts = parts[1:]
+	}
+
+	// The ifIndex is returned as text so callers can compare it against
+	// the row's own ipAddressIfIndex value, which is also a string.
+	if n, err := strconv.Atoi(ifIndex); err != nil || n < 0 {
+		return 0, false, "", nil, false
+	}
+	prefixLen, err := strconv.Atoi(parts[addrLen])
+	if err != nil || prefixLen < 1 {
+		return 0, false, "", nil, false
+	}
+	networkBytes = make([]byte, addrLen)
+	for i := range networkBytes {
+		b, err := strconv.ParseUint(parts[i], 10, 8)
+		if err != nil {
+			return 0, false, "", nil, false
+		}
+		networkBytes[i] = byte(b)
+	}
+	return prefixLen, addrLen == net.IPv6len, ifIndex, networkBytes, true
 }
 
 func maskToPrefixSize(maskStr string) (int, error) {

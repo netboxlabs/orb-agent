@@ -2635,6 +2635,117 @@ func TestDedup_UnresolvedModernPrefix_TakesLegacyNetmask(t *testing.T) {
 	}
 }
 
+// inaccessibleIPv4PDUs is modernIPv4PDUs for an address whose interface is
+// down, on the given ifIndex, with the given ipAddressPrefix pointer.
+func inaccessibleIPv4PDUs(addr, ifIndex, pointer string) mapping.ObjectIDValueMap {
+	pdus := modernIPv4PDUs(addr, 24)
+	set := func(column, value string, kind mapping.Asn1BER) {
+		pdus[".1.3.6.1.2.1.4.34.1."+column+".1.4."+addr] = mapping.Value{Value: value, Type: kind}
+	}
+	set("3", ifIndex, mapping.Asn1BER(mapping.Integer))
+	set("5", pointer, mapping.Asn1BER(mapping.ObjectIdentifier))
+	set("7", "4", mapping.Asn1BER(mapping.Integer))
+	return pdus
+}
+
+// interfaceByAddress returns the name of the interface each IP address is
+// assigned to, "" for none.
+func interfaceByAddress(entities []diode.Entity) map[string]string {
+	got := map[string]string{}
+	for _, e := range entities {
+		ip, ok := e.(*diode.IPAddress)
+		if !ok {
+			continue
+		}
+		name := ""
+		if iface, ok := ip.AssignedObject.(*diode.Interface); ok && iface.Name != nil {
+			name = *iface.Name
+		}
+		got[*ip.Address] = name
+	}
+	return got
+}
+
+// TestDownInterface_KeepsEveryConfiguredAddress covers a down interface with
+// two addresses. Both are inaccessible in ipAddressTable, and ipAddrTable lists
+// only the second. The device reports the first as a /32.
+func TestDownInterface_KeepsEveryConfiguredAddress(t *testing.T) {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	cfg, err := mapping.NewConfig(primaryIPFixtureBothTablesWithNetmask(), logger, &FakeManufacturers{}, &FakeDeviceLookup{}, nil, config.Options{})
+	assert.NoError(t, err)
+
+	m := mapping.NewObjectIDMapper(cfg, logger, &config.Defaults{}, "")
+	entities := m.MapObjectIDsToEntity(mergeOIDs(
+		legacyIPv4WithNetmaskOIDs("192.0.2.45", "Ethernet1/15", "255.255.255.248"),
+		inaccessibleIPv4PDUs("192.0.2.41", "1", ".1.3.6.1.2.1.4.32.1.1.1.192.0.2.41.32"),
+		inaccessibleIPv4PDUs("192.0.2.45", "1", ".1.3.6.1.2.1.4.32.1.1.1.192.0.2.40.29"),
+	))
+
+	assert.Equal(t, map[string]string{
+		"192.0.2.41/32": "Ethernet1/15",
+		"192.0.2.45/29": "Ethernet1/15",
+	}, interfaceByAddress(entities))
+}
+
+// TestDedup_InaccessibleModernRow_YieldsToLegacy: where ipAddrTable lists the
+// address of an inaccessible row too, its row is kept, unless only the
+// inaccessible row has an interface.
+func TestDedup_InaccessibleModernRow_YieldsToLegacy(t *testing.T) {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	secondInterface := mapping.ObjectIDValueMap{
+		".1.3.6.1.2.1.2.2.1.2.2": mapping.Value{
+			Value: "Gi1", Type: mapping.Asn1BER(mapping.OctetString), IdentifierSize: 1,
+		},
+	}
+	unboundLegacy := legacyIPv4WithNetmaskOIDs("10.0.0.1", "Gi0", "255.255.255.0")
+	delete(unboundLegacy, ".1.3.6.1.2.1.4.20.1.2.10.0.0.1")
+	legacyOnUnknownInterface := legacyIPv4WithNetmaskOIDs("10.0.0.1", "Gi0", "255.255.255.0")
+	legacyOnUnknownInterface[".1.3.6.1.2.1.4.20.1.2.10.0.0.1"] = mapping.Value{
+		Value: "99", Type: mapping.Asn1BER(mapping.Integer), IdentifierSize: 4,
+	}
+
+	tests := []struct {
+		name   string
+		legacy mapping.ObjectIDValueMap
+		modern mapping.ObjectIDValueMap
+		want   map[string]string
+	}{
+		{
+			name:   "the tables name different interfaces",
+			legacy: legacyIPv4WithNetmaskOIDs("10.0.0.1", "Gi0", "255.255.255.0"),
+			modern: inaccessibleIPv4PDUs("10.0.0.1", "2", ".1.3.6.1.2.1.4.32.1.5.2.1.4.10.0.0.0.25"),
+			want:   map[string]string{"10.0.0.1/24": "Gi0"},
+		},
+		{
+			name:   "the tables report different prefixes",
+			legacy: legacyIPv4WithNetmaskOIDs("10.0.0.1", "Gi0", "255.255.255.0"),
+			modern: inaccessibleIPv4PDUs("10.0.0.1", "1", ".1.3.6.1.2.1.4.32.1.5.1.1.4.10.0.0.1.32"),
+			want:   map[string]string{"10.0.0.1/24": "Gi0"},
+		},
+		{
+			name:   "only the inaccessible row has an interface",
+			legacy: unboundLegacy,
+			modern: inaccessibleIPv4PDUs("10.0.0.1", "2", ".0.0"),
+			want:   map[string]string{"10.0.0.1/24": "Gi1"},
+		},
+		{
+			name:   "neither row has an interface the device lists",
+			legacy: legacyOnUnknownInterface,
+			modern: inaccessibleIPv4PDUs("10.0.0.1", "99", ".1.3.6.1.2.1.4.32.1.5.99.1.4.10.0.0.1.32"),
+			want:   map[string]string{"10.0.0.1/24": ""},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := mapping.NewConfig(primaryIPFixtureBothTablesWithNetmask(), logger, &FakeManufacturers{}, &FakeDeviceLookup{}, nil, config.Options{})
+			assert.NoError(t, err)
+			m := mapping.NewObjectIDMapper(cfg, logger, &config.Defaults{}, "")
+			entities := m.MapObjectIDsToEntity(mergeOIDs(tt.legacy, tt.modern, secondInterface))
+			assert.Equal(t, tt.want, interfaceByAddress(entities))
+		})
+	}
+}
+
 // TestDedup_GenuineHostRoute_StaysA32 is the guard that keeps the fix honest.
 //
 // A /32 the device actually reported is a legitimate host route, and must not
